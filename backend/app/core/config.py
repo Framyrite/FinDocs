@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = Field(default="FinDocs Backend", min_length=1)
+    env: Literal["dev", "test", "stand"] = "dev"
     debug: bool = False
 
     data_dir: Path = DEFAULT_DATA_DIR

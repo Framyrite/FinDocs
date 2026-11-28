@@ -1,0 +1,58 @@
+"""Entry point for the Alpha application."""
+
+import httpx
+from fastapi import APIRouter, Depends, FastAPI
+
+from app.api.alpha_health import LlmProbe, PersistenceHealth, PersistenceProbe, build_health_router
+from app.api.alpha_http import configure_alpha_http
+from app.api.v1.security import ActiveSession, SessionResolver, build_route_guard
+from app.core.alpha_config import AlphaSettings
+
+
+async def unavailable_persistence() -> PersistenceHealth:
+    return PersistenceHealth("fail", "fail", "fail")
+
+
+async def unavailable_session(_token: str) -> ActiveSession | None:
+    return None
+
+
+def create_alpha_app(
+    settings: AlphaSettings | None = None,
+    *,
+    check_persistence: PersistenceProbe = unavailable_persistence,
+    check_llm: LlmProbe | None = None,
+    resolve_session: SessionResolver = unavailable_session,
+    routes: tuple[APIRouter, ...] = (),
+) -> FastAPI:
+    config = AlphaSettings() if settings is None else settings
+    if config.auth_mode == "legacy_single_user":
+        raise ValueError("Для legacy_single_user нужна отдельная БД с проверенным маркером режима.")
+
+    async def probe_llm() -> bool:
+        if config.llm_provider == "mock":
+            return True
+        async with httpx.AsyncClient(timeout=2) as client:
+            response = await client.get(f"{str(config.ollama_base_url).rstrip('/')}/api/tags")
+        return response.is_success
+
+    application = FastAPI(
+        title="FinDocs API",
+        version="1.0.0-draft.3",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    configure_alpha_http(application)
+    application.include_router(
+        build_health_router(check_persistence, check_llm if check_llm is not None else probe_llm)
+    )
+    guard = build_route_guard(config.allowed_origins, resolve_session)
+    v1 = APIRouter(prefix="/api/v1", dependencies=[Depends(guard)])
+    for router in routes:
+        v1.include_router(router)
+    application.include_router(v1)
+    return application
+
+
+app = create_alpha_app()

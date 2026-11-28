@@ -33,6 +33,8 @@ def create_app(
 ) -> FastAPI:
     """Create an application with injectable settings and dependencies."""
     config = Settings() if settings is None else settings
+    if config.env == "stand":
+        raise ValueError("Файловое приложение MVP 1.0 разрешено только в dev/test.")
     if llm_adapter is not None:
         adapter = llm_adapter
     elif config.llm_provider == "ollama":
