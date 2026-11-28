@@ -24,6 +24,7 @@ def create_alpha_app(
     check_llm: LlmProbe | None = None,
     resolve_session: SessionResolver = unavailable_session,
     routes: tuple[APIRouter, ...] = (),
+    lifespan=None,
 ) -> FastAPI:
     config = AlphaSettings() if settings is None else settings
     if config.auth_mode == "legacy_single_user":
@@ -42,6 +43,7 @@ def create_alpha_app(
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        lifespan=lifespan,
     )
     configure_alpha_http(application)
     application.include_router(

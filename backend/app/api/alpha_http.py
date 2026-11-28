@@ -14,14 +14,25 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 logger = logging.getLogger(__name__)
 ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 MAX_JSON_BYTES = 1024 * 1024
+MAX_MULTIPART_BYTES = 11 * 1024 * 1024
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, code: str, message: str) -> None:
+    def __init__(
+        self,
+        status: int,
+        code: str,
+        message: str,
+        *,
+        details: dict | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> None:
         super().__init__(message)
         self.status = status
         self.code = code
         self.message = message
+        self.details = details
+        self.headers = headers
 
 
 def _request_id() -> str:
@@ -40,16 +51,16 @@ def _error_response(
             "error": {
                 "code": error.code,
                 "message": error.message,
-                "details": {} if details is None else details,
+                "details": details or error.details or {},
                 "request_id": request.state.request_id,
             }
         },
         status_code=error.status,
-        headers=headers,
+        headers=headers or error.headers,
     )
 
 
-class JsonBodyLimitMiddleware:
+class BodyLimitMiddleware:
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
@@ -60,14 +71,18 @@ class JsonBodyLimitMiddleware:
 
         request = Request(scope, receive)
         media_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
-        if media_type and media_type != "application/json" and not media_type.endswith("+json"):
+        if media_type == "multipart/form-data":
+            limit = MAX_MULTIPART_BYTES
+        elif not media_type or media_type == "application/json" or media_type.endswith("+json"):
+            limit = MAX_JSON_BYTES
+        else:
             await self.app(scope, receive, send)
             return
 
         body = bytearray()
         async for chunk in request.stream():
-            if len(body) + len(chunk) > MAX_JSON_BYTES:
-                error = ApiError(413, "payload_too_large", "Тело запроса превышает 1 МиБ.")
+            if len(body) + len(chunk) > limit:
+                error = ApiError(413, "payload_too_large", "Тело запроса превышает лимит.")
                 await _error_response(request, error)(scope, receive, send)
                 return
             body.extend(chunk)
@@ -85,7 +100,7 @@ class JsonBodyLimitMiddleware:
 
 
 def configure_alpha_http(app: FastAPI) -> None:
-    app.add_middleware(JsonBodyLimitMiddleware)
+    app.add_middleware(BodyLimitMiddleware)
 
     @app.middleware("http")
     async def request_context(request: Request, call_next: RequestResponseEndpoint) -> Response:
@@ -103,7 +118,7 @@ def configure_alpha_http(app: FastAPI) -> None:
             )
 
         response.headers["X-Request-ID"] = request.state.request_id
-        response.headers["Cache-Control"] = "no-store"
+        response.headers.setdefault("Cache-Control", "no-store")
         route = request.scope.get("route")
         logger.info(
             "method=%s route=%s request_id=%s status=%s duration_ms=%.1f",

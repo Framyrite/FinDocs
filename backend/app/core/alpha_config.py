@@ -18,6 +18,8 @@ class AlphaSettings(Settings):
     trusted_proxies: tuple[str, ...] = ()
     cursor_secret: SecretStr | None = None
     argon2_max_concurrency: int = Field(default=2, ge=1)
+    registration_mode: Literal["open", "closed"] = "open"
+    max_users: int = Field(default=50, ge=1)
     llm_max_concurrency: int = Field(default=1, ge=1)
 
     @field_validator("allowed_origins")
