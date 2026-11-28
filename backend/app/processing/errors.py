@@ -13,5 +13,9 @@ class EmptyDocumentError(TxtProcessingError):
     """TXT document is empty or contains only whitespace."""
 
 
+class ContentTooLargeError(TxtProcessingError):
+    """The extracted text exceeds the application limit."""
+
+
 class TokenizerContractError(TxtProcessingError):
     """Tokenizer returned invalid character offsets."""
