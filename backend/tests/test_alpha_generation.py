@@ -1,0 +1,112 @@
+import json
+from dataclasses import replace
+from uuid import uuid4
+
+import httpx
+import pytest
+
+from app.chat.alpha_sources import build_alpha_sources
+from app.core.config import Settings
+from app.domain.processing import Anchor
+from app.domain.retrieval import RetrievedChunk
+from app.llm.errors import LLMTimeout, LLMUnavailable
+from app.llm.generation import (
+    INSUFFICIENT,
+    ContextFragment,
+    GenerationRequest,
+    GenerationResult,
+    HistoryTurn,
+)
+from app.llm.mock import MockLLM
+from app.llm.ollama import OllamaLLMAdapter
+
+
+@pytest.fixture
+def generation_request():
+    text = "🙂 Ставка 7%, сумма 1 000 ₽ на 12.10.2026."
+    chunk = RetrievedChunk(
+        chunk_id=uuid4(),
+        block_id=uuid4(),
+        document_id=uuid4(),
+        run_id=uuid4(),
+        position=0,
+        content=text,
+        start_char=2,
+        end_char=2 + len(text),
+        anchor=Anchor("txt"),
+        score=1.0,
+        rank=1,
+        retriever="lexical",
+    )
+    return GenerationRequest(
+        "Какова\nдоля?",
+        (ContextFragment("F1", chunk, "Решение.txt"),),
+        (HistoryTurn("Доля?", "9%"),),
+    )
+
+
+def ollama_reply(body):
+    def handler(request):
+        payload = json.loads(request.content)
+        assert request.url.path == "/api/chat"
+        assert payload["keep_alive"] == "5m"
+        context = json.loads(payload["messages"][1]["content"])
+        assert [*context] == ["history", "fragments", "question"]
+        assert context["fragments"][0]["id"] == "F1"
+        assert "\n" in context["question"]
+        return httpx.Response(
+            200, json={"done": True, "message": {"role": "assistant", "content": json.dumps(body)}}
+        )
+
+    return OllamaLLMAdapter(Settings(), transport=httpx.MockTransport(handler))
+
+
+@pytest.mark.parametrize(
+    ("status", "answer", "used"),
+    [
+        ("full", "Доля 7%.", ["F9"]),
+        ("full", "Доля 9%.", ["F1"]),
+        ("full", "Дата 10.12.2026.", ["F1"]),
+        ("full", "Сумма 1 000 €.", ["F1"]),
+        ("partial", "Доля 7%.", ["F1"]),
+    ],
+)
+def test_ollama_refuses_unknown_ids_and_unproven_facts(generation_request, status, answer, used):
+    adapter = ollama_reply({"supported": status, "answer": answer, "used_fragments": used})
+    assert adapter.generate(generation_request) == INSUFFICIENT
+
+
+def test_ollama_and_mock_generate_verifiable_run_citations(generation_request):
+    chunk = generation_request.fragments[0].chunk
+    original = "x " + chunk.content
+    adapter = ollama_reply(
+        {"supported": "full", "answer": "Ставка 7%.", "used_fragments": ["F1", "F1"]}
+    )
+    assert adapter.generate(generation_request) == GenerationResult("full", "Ставка 7%.", ("F1",))
+
+    for generator in (adapter, MockLLM()):
+        result = generator.generate(generation_request)
+        names = {chunk.document_id: "source.txt"}
+        (source,) = build_alpha_sources(generation_request, result, {chunk.run_id: original}, names)
+        assert source.quote == original[source.start_char : source.end_char]
+        assert source.location.start_char == source.start_char
+        assert source.run_id == chunk.run_id
+        assert source.id.version == 4
+        assert len(source.model_dump()) == 13
+        assert not build_alpha_sources(generation_request, result, {uuid4(): original}, names)
+        assert not build_alpha_sources(generation_request, result, {chunk.run_id: "wrong"}, names)
+
+
+def test_bad_model_format_and_timeout_are_distinct_from_refusal(generation_request):
+    invalid = ollama_reply({"supported": True, "answer": "7%", "used_fragments": ["F1"]})
+    with pytest.raises(LLMUnavailable):
+        invalid.generate(generation_request)
+
+    def time_out(request):
+        raise httpx.ReadTimeout("Ollama timed out", request=request)
+
+    adapter = OllamaLLMAdapter(Settings(), transport=httpx.MockTransport(time_out))
+    with pytest.raises(LLMTimeout):
+        adapter.generate(generation_request)
+
+    assert adapter.generate(replace(generation_request, fragments=())) == INSUFFICIENT
