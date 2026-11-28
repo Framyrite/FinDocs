@@ -60,7 +60,7 @@ class JsonBodyLimitMiddleware:
 
         request = Request(scope, receive)
         media_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
-        if media_type != "application/json" and not media_type.endswith("+json"):
+        if media_type and media_type != "application/json" and not media_type.endswith("+json"):
             await self.app(scope, receive, send)
             return
 
@@ -136,7 +136,7 @@ def configure_alpha_http(app: FastAPI) -> None:
         if not hasattr(request.state, "request_id"):
             return Response(status_code=exc.status_code, headers=exc.headers)
         code, message = {
-            401: ("unauthorized", "Требуется вход в систему."),
+            401: ("unauthenticated", "Требуется вход в систему."),
             403: ("forbidden", "Доступ запрещён."),
             404: ("not_found", "Ресурс не найден."),
             405: ("method_not_allowed", "Метод не поддерживается."),
