@@ -99,7 +99,7 @@ def test_job_queue_claim_heartbeat_cancel_reap_and_fencing(
         )
         uow.commit()
 
-    # Второй worker захватывает задачу -> старый worker (lease1) больше не может продлить/опубликовать
+    # Второй worker захватывает задачу -> lease1 больше не работает
     with uow_factory.begin_service() as uow:
         lease2 = uow.jobs.claim("worker-2", frozenset({"purge_workspace"}))
         assert lease2 is not None and lease2.job_id == jid
