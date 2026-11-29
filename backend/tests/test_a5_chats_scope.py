@@ -412,9 +412,11 @@ def test_chats_scope_t1_t2_idempotency_isolation_and_redaction(
         assert cc_out == CompleteOutcome.CONTEXT_CHANGED
         uow.commit()
 
-    # delete_chat -> запись в deletion_journal
+    # delete_chat -> запись в deletion_journal (читаем под findocs_worker)
     with uow_factory.begin(u1) as uow:
         uow.chats.delete_chat(uow, ctx1, chat_id)
+        uow.commit()
+    with uow_factory.begin_service() as uow:
         dj = uow.conn.execute(
             text(
                 "SELECT action FROM findocs.deletion_journal "
@@ -423,4 +425,3 @@ def test_chats_scope_t1_t2_idempotency_isolation_and_redaction(
             {"cid": chat_id},
         ).scalar_one()
         assert dj == "deleted"
-        uow.commit()
