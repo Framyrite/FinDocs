@@ -188,7 +188,7 @@ def test_chats_scope_t1_t2_idempotency_isolation_and_redaction(
     with uow_factory.begin() as uow:
         uow.users.create_with_personal_workspace(
             user_id=u1,
-            workspace_id=ws_id,
+            workspace_id=uuid4(),
             email=f"a5-1-{uuid4().hex[:8]}@findocs.example",
             password_hash="argon2id$demo",
             recovery_code_hash=_sha256("K7QM-2XRT-9WHE-4NPA-C8VD"),
@@ -204,13 +204,28 @@ def test_chats_scope_t1_t2_idempotency_isolation_and_redaction(
             display_name="Коллега",
             now=now,
         )
-        # Добавляем u2 в то же пространство, чтобы проверить приватность чатов
+        uow.conn.execute(
+            text("SELECT set_config('findocs.user_id', :uid, true)"),
+            {"uid": str(u1)},
+        )
+        uow.conn.execute(
+            text(
+                "INSERT INTO findocs.workspaces "
+                "(id, name, kind, personal_owner_id, status, created_by) "
+                "VALUES (:ws, 'Общее', 'shared', NULL, 'active', :u1)"
+            ),
+            {"ws": ws_id, "u1": u1},
+        )
+        uow.conn.execute(
+            text("INSERT INTO findocs.workspace_usage (workspace_id) VALUES (:ws)"),
+            {"ws": ws_id},
+        )
         uow.conn.execute(
             text(
                 "INSERT INTO findocs.workspace_members (workspace_id, user_id, role, added_by) "
-                "VALUES (:ws, :u2, 'editor', :u1)"
+                "VALUES (:ws, :u1, 'owner', :u1), (:ws, :u2, 'editor', :u1)"
             ),
-            {"ws": ws_id, "u2": u2, "u1": u1},
+            {"ws": ws_id, "u1": u1, "u2": u2},
         )
         uow.commit()
 
@@ -222,7 +237,8 @@ def test_chats_scope_t1_t2_idempotency_isolation_and_redaction(
     with uow_factory.begin(u1) as uow:
         uow.conn.execute(
             text(
-                "INSERT INTO findocs.folders (id, workspace_id, parent_id, name, depth, created_by) "
+                "INSERT INTO findocs.folders "
+                "(id, workspace_id, parent_id, name, depth, created_by) "
                 "VALUES (:fp, :ws, NULL, 'Договоры', 1, :u1), "
                 "(:fc, :ws, :fp, '2026', 2, :u1)"
             ),
