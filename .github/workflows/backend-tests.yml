@@ -9,6 +9,8 @@ on:
       - '.github/workflows/**'
       - 'tests/**'
       - 'scripts/**'
+      - 'docs/mvp2.0/sql/**'
+      - 'docs/mvp2.0/openapi.yaml'
   pull_request:
     branches:
       - main
@@ -17,6 +19,8 @@ on:
       - '.github/workflows/**'
       - 'tests/**'
       - 'scripts/**'
+      - 'docs/mvp2.0/sql/**'
+      - 'docs/mvp2.0/openapi.yaml'
 
 jobs:
   test:
@@ -54,6 +58,11 @@ jobs:
       - name: Run Ruff Formatter Check
         run: python -m ruff format --check . ../tests/
 
+      - name: Check OpenAPI contract (incremental)
+        run: |
+          python -c "import json; from app.main import create_app; print(json.dumps(create_app().openapi()))" > /tmp/app.json
+          python ../scripts/check_openapi_contract.py --contract ../docs/mvp2.0/openapi.yaml --app-spec /tmp/app.json --require-through none
+
       - name: Download tokenizer for TXT tests
         run: |
           mkdir -p models/multilingual-e5-small
@@ -61,3 +70,58 @@ jobs:
 
       - name: Run all tests (Unit & QA)
         run: PYTHONPATH=.. python -m pytest tests/ ../tests/ -q
+
+  db-migrations:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.0-pg16@sha256:a132765ec351c65111b5b675928a3a0515a466a40f97277329db8b8209ad8bc9
+        env:
+          POSTGRES_PASSWORD: sqlcheck
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install PostgreSQL 16 client & Python deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-client-16
+          python -m pip install -r backend/requirements-dev.txt
+
+      - name: Run 186 SQL checks
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGUSER: postgres
+          PGPASSWORD: sqlcheck
+        run: ./docs/mvp2.0/sql/run_tests.sh
+
+      - name: Verify Alembic upgrade -> downgrade -> upgrade
+        working-directory: backend
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGUSER: postgres
+          PGPASSWORD: sqlcheck
+          FINDOCS_DATABASE_URL: postgresql+psycopg://postgres:sqlcheck@127.0.0.1:5432/findocs
+        run: |
+          psql -v ON_ERROR_STOP=1 -d postgres -c "DROP DATABASE IF EXISTS findocs" -c "CREATE DATABASE findocs"
+          psql -v ON_ERROR_STOP=1 -d findocs -f ../docs/mvp2.0/sql/00_bootstrap.sql
+          alembic upgrade head
+          alembic downgrade base
+          alembic upgrade head
