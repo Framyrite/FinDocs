@@ -3,8 +3,10 @@ from __future__ import annotations
 import hashlib
 import os
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
@@ -14,13 +16,14 @@ from app.domain.blobs import BlobKey
 from app.domain.chats import (
     CompleteOutcome,
     DocumentsScope,
+    FoldersScope,
     GenerationOutput,
     NewSource,
     WorkspaceScope,
 )
 from app.domain.common import AccessContext
 from app.domain.documents import DocumentLimits, NewDocument, ProcessingRunResult
-from app.domain.exceptions import ConflictError
+from app.domain.exceptions import ConflictError, NotFound, VersionConflict
 from app.domain.jobs import JobLease
 from app.domain.processing import Anchor, ExtractedBlock, ExtractedChunk, ProcessingResult
 from app.repositories.blobs import LocalBlobStorage
@@ -32,107 +35,55 @@ def _sha256(val: str) -> bytes:
     return hashlib.sha256(val.encode("utf-8")).digest()
 
 
-@pytest.fixture(scope="module")
-def uow_factory() -> Iterator[UnitOfWorkFactory]:
-    app_url = os.environ.get("FINDOCS_TEST_APP_DATABASE_URL")
-    worker_url = os.environ.get("FINDOCS_TEST_WORKER_DATABASE_URL")
-    if not app_url or not worker_url:
-        pytest.skip("FINDOCS_TEST_APP_DATABASE_URL and FINDOCS_TEST_WORKER_DATABASE_URL required")
-    app_engine = create_db_engine(app_url)
-    worker_engine = create_db_engine(worker_url)
-    try:
-        with app_engine.connect() as c1, worker_engine.connect() as c2:
-            c1.execute(text("SELECT 1"))
-            c2.execute(text("SELECT 1"))
-    except Exception as exc:
-        app_engine.dispose()
-        worker_engine.dispose()
-        pytest.skip(f"PostgreSQL unavailable: {exc}")
-    yield UnitOfWorkFactory(app_engine, worker_engine)
-    app_engine.dispose()
-    worker_engine.dispose()
-
-
-def test_scope_chats_generation_and_redaction(
-    uow_factory: UnitOfWorkFactory, tmp_path: Path
-) -> None:
-    uid = uuid4()
-    ws_id = uuid4()
-    doc_id = uuid4()
+def _publish_txt(
+    uow_factory: UnitOfWorkFactory,
+    storage: LocalBlobStorage,
+    ctx: AccessContext,
+    doc_id,
+    filename: str,
+    raw_text: str,
+    *,
+    folder_id=None,
+) -> tuple:
     now = datetime.now(UTC)
-    raw_text = "Аренда оплачивается до 5 числа каждого месяца."
-
-    with uow_factory.begin() as uow:
-        uow.users.create_with_personal_workspace(
-            user_id=uid,
-            workspace_id=ws_id,
-            email=f"a5-{uuid4().hex[:8]}@findocs.example",
-            password_hash="argon2id$demo",
-            recovery_code_hash=_sha256("K7QM-2XRT-9WHE-4NPA-C8VD"),
-            display_name="Артём",
-            now=now,
-        )
-        uow.commit()
-
-    ctx = AccessContext(user_id=uid, workspace_id=ws_id, role="owner", workspace_status="active")
-    storage = LocalBlobStorage(tmp_path)
-    orig_key = BlobKey(ws_id, doc_id, "original")
-
-    with uow_factory.begin(uid) as uow:
-        uow.blobs.reserve(uow, orig_key, ws_id, timedelta(hours=1))
+    orig_key = BlobKey(ctx.workspace_id, doc_id, "original")
+    with uow_factory.begin(ctx.user_id) as uow:
+        uow.blobs.reserve(uow, orig_key, ctx.workspace_id, timedelta(hours=1))
         uow.commit()
     with storage.open_writer(orig_key, max_bytes=1024) as w:
         w.write(raw_text.encode("utf-8"))
         orig_info = w.finish()
-
-    with uow_factory.begin(uid) as uow:
+    with uow_factory.begin(ctx.user_id) as uow:
         uow.documents.create(
             ctx,
             NewDocument(
                 id=doc_id,
-                workspace_id=ws_id,
-                folder_id=None,
-                uploaded_by=uid,
-                filename="arenda.txt",
+                workspace_id=ctx.workspace_id,
+                folder_id=folder_id,
+                uploaded_by=ctx.user_id,
+                filename=filename,
                 format="txt",
                 blob=orig_info,
             ),
-            DocumentLimits(max_documents=10, max_storage_bytes=102400),
+            DocumentLimits(max_documents=20, max_storage_bytes=102400),
         )
         uow.commit()
 
     run_id = uuid4()
-    lease = (
-        uow_factory.begin_service().__enter__().jobs.claim("w-a5", frozenset({"process_document"}))
-    )
-    assert lease is not None
-    # Если захватилась чужая старая задача, принудительно выставим аренду нашей
-    if lease.document_id != doc_id:
-        with uow_factory.begin_service() as uow:
-            tok = uuid4()
-            jid = uow.conn.execute(
-                text(
-                    "UPDATE findocs.jobs SET status = 'running', lease_token = :tok, "
-                    "lease_until = :lu, attempts = 1 WHERE document_id = :doc_id RETURNING id"
-                ),
-                {"tok": tok, "lu": now + timedelta(minutes=5), "doc_id": doc_id},
-            ).scalar_one()
-            uow.commit()
-        lease = JobLease(
-            job_id=jid,
-            kind="process_document",
-            lease_token=tok,
-            attempt=1,
-            max_attempts=3,
-            lease_until=now + timedelta(minutes=5),
-            workspace_id=ws_id,
-            document_id=doc_id,
-            payload={"mode": "initial"},
-        )
-
-    ext_key = BlobKey(ws_id, doc_id, "extracted_text", run_id=run_id)
+    tok = uuid4()
     with uow_factory.begin_service() as uow:
-        uow.blobs.reserve(uow, ext_key, ws_id, timedelta(hours=1))
+        jid = uow.conn.execute(
+            text(
+                "UPDATE findocs.jobs SET status = 'running', lease_token = :tok, "
+                "lease_until = :lu, attempts = 1 WHERE document_id = :doc_id RETURNING id"
+            ),
+            {"tok": tok, "lu": now + timedelta(minutes=10), "doc_id": doc_id},
+        ).scalar_one()
+        uow.commit()
+
+    ext_key = BlobKey(ctx.workspace_id, doc_id, "extracted_text", run_id=run_id)
+    with uow_factory.begin_service() as uow:
+        uow.blobs.reserve(uow, ext_key, ctx.workspace_id, timedelta(hours=1))
         uow.commit()
     with storage.open_writer(ext_key, max_bytes=4096) as w:
         w.write(raw_text.encode("utf-8"))
@@ -159,7 +110,7 @@ def test_scope_chats_generation_and_redaction(
                 content=raw_text,
                 start_char=0,
                 end_char=len(raw_text),
-                token_count=7,
+                token_count=6,
             ),
         ),
         page_count=None,
@@ -171,6 +122,17 @@ def test_scope_chats_generation_and_redaction(
         chunk_size=350,
         chunk_overlap=50,
     )
+    lease = JobLease(
+        job_id=jid,
+        kind="process_document",
+        lease_token=tok,
+        attempt=1,
+        max_attempts=3,
+        lease_until=now + timedelta(minutes=10),
+        workspace_id=ctx.workspace_id,
+        document_id=doc_id,
+        payload={"mode": "initial"},
+    )
     with uow_factory.begin_service() as uow:
         uow.processing.publish_run(
             uow,
@@ -180,83 +142,262 @@ def test_scope_chats_generation_and_redaction(
                 result=res,
                 extracted_text_blob=ext_info,
                 embeddings={},
-                stats={"blocks": 1, "chunks": 1},
+                stats={},
             ),
         )
         uow.commit()
+    return run_id
 
-    # 1. ScopeResolver + chunks_for_scope
-    with uow_factory.begin(uid) as uow:
-        resolved = uow.scope.resolve(uow, ctx, WorkspaceScope())
-        assert len(resolved.documents) == 1
-        chunks = uow.processing.chunks_for_scope(ctx, resolved)
-        assert len(chunks) == 1 and chunks[0].content == raw_text
 
-        # 2. Chat T1 -> busy -> T2 -> history
-        chat_id = uuid4()
-        uow.chats.create_chat(uow, ctx, chat_id=chat_id, title="Тест чат")
-        cmid = uuid4()
-        ticket = uow.chats.begin_generation(
-            uow,
-            ctx,
-            chat_id,
-            cmid,
-            "Когда платить?",
-            DocumentsScope(document_ids=(doc_id,)),
-            True,
-            _sha256("fp-1"),
-        )
-        with pytest.raises(ConflictError) as busy_exc:
-            uow.chats.begin_generation(
-                uow, ctx, chat_id, uuid4(), "Ещё вопрос", WorkspaceScope(), False, _sha256("fp-2")
+@pytest.fixture(scope="module")
+def uow_factory() -> Iterator[UnitOfWorkFactory]:
+    require_db = os.environ.get("FINDOCS_REQUIRE_DB_TESTS") == "1"
+    app_url = os.environ.get("FINDOCS_TEST_APP_DATABASE_URL")
+    worker_url = os.environ.get("FINDOCS_TEST_WORKER_DATABASE_URL")
+    if not app_url or not worker_url:
+        if require_db:
+            pytest.fail(
+                "FINDOCS_TEST_APP_DATABASE_URL and FINDOCS_TEST_WORKER_DATABASE_URL required"
             )
-        assert busy_exc.value.code == "chat_busy"
+        pytest.skip("FINDOCS_TEST_APP_DATABASE_URL and FINDOCS_TEST_WORKER_DATABASE_URL required")
+    app_engine = create_db_engine(app_url)
+    worker_engine = create_db_engine(worker_url)
+    try:
+        with app_engine.connect() as c1, worker_engine.connect() as c2:
+            c1.execute(text("SELECT 1"))
+            c2.execute(text("SELECT 1"))
+    except Exception as exc:
+        app_engine.dispose()
+        worker_engine.dispose()
+        if require_db or app_url:
+            pytest.fail(f"PostgreSQL unavailable: {exc}")
+        pytest.skip(f"PostgreSQL unavailable: {exc}")
+    yield UnitOfWorkFactory(app_engine, worker_engine)
+    app_engine.dispose()
+    worker_engine.dispose()
 
-        ch = chunks[0]
-        outcome = uow.chats.complete_generation(
+
+def test_chats_scope_t1_t2_idempotency_isolation_and_redaction(
+    uow_factory: UnitOfWorkFactory, tmp_path: Path
+) -> None:
+    u1, u2 = uuid4(), uuid4()
+    ws_id = uuid4()
+    doc1, doc2 = uuid4(), uuid4()
+    now = datetime.now(UTC)
+
+    with uow_factory.begin() as uow:
+        uow.users.create_with_personal_workspace(
+            user_id=u1,
+            workspace_id=ws_id,
+            email=f"a5-1-{uuid4().hex[:8]}@findocs.example",
+            password_hash="argon2id$demo",
+            recovery_code_hash=_sha256("K7QM-2XRT-9WHE-4NPA-C8VD"),
+            display_name="Артём",
+            now=now,
+        )
+        uow.users.create_with_personal_workspace(
+            user_id=u2,
+            workspace_id=uuid4(),
+            email=f"a5-2-{uuid4().hex[:8]}@findocs.example",
+            password_hash="argon2id$demo",
+            recovery_code_hash=_sha256("AAAA-BBBB-CCCC-DDDD-EEEE"),
+            display_name="Коллега",
+            now=now,
+        )
+        # Добавляем u2 в то же пространство, чтобы проверить приватность чатов
+        uow.conn.execute(
+            text(
+                "INSERT INTO findocs.workspace_members (workspace_id, user_id, role, added_by) "
+                "VALUES (:ws, :u2, 'editor', :u1)"
+            ),
+            {"ws": ws_id, "u2": u2, "u1": u1},
+        )
+        uow.commit()
+
+    ctx1 = AccessContext(user_id=u1, workspace_id=ws_id, role="owner", workspace_status="active")
+    ctx2 = AccessContext(user_id=u2, workspace_id=ws_id, role="editor", workspace_status="active")
+    storage = LocalBlobStorage(tmp_path)
+
+    f_parent, f_child = uuid4(), uuid4()
+    with uow_factory.begin(u1) as uow:
+        uow.conn.execute(
+            text(
+                "INSERT INTO findocs.folders (id, workspace_id, parent_id, name, depth, created_by) "
+                "VALUES (:fp, :ws, NULL, 'Договоры', 1, :u1), "
+                "(:fc, :ws, :fp, '2026', 2, :u1)"
+            ),
+            {"fp": f_parent, "fc": f_child, "ws": ws_id, "u1": u1},
+        )
+        uow.commit()
+
+    t1_txt = "Аренда оплачивается до 5 числа."
+    t2_txt = "Штраф за просрочку 0.1% в день."
+    run1 = _publish_txt(uow_factory, storage, ctx1, doc1, "arenda.txt", t1_txt, folder_id=f_child)
+    _publish_txt(uow_factory, storage, ctx1, doc2, "shtraf.txt", t2_txt)
+
+    # Проверяем FoldersScope одним запросом (подпапки включены/выключены)
+    with uow_factory.begin(u1) as uow:
+        res_f = uow.scope.resolve(
+            uow, ctx1, FoldersScope(folder_ids=(f_parent,), include_subfolders=True)
+        )
+        assert [d.document_id for d in res_f.documents] == [doc1]
+        res_ws = uow.scope.resolve(uow, ctx1, WorkspaceScope())
+        assert len(res_ws.documents) == 2
+        chunks = uow.processing.chunks_for_scope(ctx1, res_ws)
+        assert len(chunks) == 2
+
+    # Чаты: создание, список, update + VersionConflict, изоляция u2
+    chat_id = uuid4()
+    with uow_factory.begin(u1) as uow:
+        uow.chats.create_chat(uow, ctx1, chat_id=chat_id, title="Чат 1")
+        uow.commit()
+
+    with pytest.raises(NotFound), uow_factory.begin(u2) as uow:
+        uow.chats.get_chat(uow, ctx2, chat_id)
+    with uow_factory.begin(u2) as uow:
+        assert uow.chats.list_chats(uow, ctx2).items == ()
+
+    with uow_factory.begin(u1) as uow:
+        upd = uow.chats.update_chat(uow, ctx1, chat_id, version=1, title="Аренда 2026")
+        assert upd.version == 2 and upd.title_source == "user"
+        uow.commit()
+    with pytest.raises(VersionConflict), uow_factory.begin(u1) as uow:
+        uow.chats.update_chat(uow, ctx1, chat_id, version=1, title="Устарело")
+
+    # T1 в отдельной транзакции + конкурентная идемпотентность
+    cmid = uuid4()
+    barrier = Barrier(2)
+
+    def _try_begin() -> str:
+        barrier.wait()
+        try:
+            with uow_factory.begin(u1) as uow:
+                uow.chats.begin_generation(
+                    uow,
+                    ctx1,
+                    chat_id,
+                    cmid,
+                    "Когда платить?",
+                    DocumentsScope(document_ids=(doc1, doc2)),
+                    True,
+                    _sha256("fp-1"),
+                )
+                uow.commit()
+            return "ok"
+        except ConflictError:
+            return "conflict"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(lambda _: _try_begin(), range(2)))
+    assert sorted(outcomes) == ["conflict", "ok"]
+
+    # T2 в отдельной транзакции: проверка STALE с чужим attempt, затем STORED с настоящим
+    with uow_factory.begin(u1) as uow:
+        ex = uow.chats.find_by_client_id(uow, ctx1, chat_id, cmid)
+        assert ex is not None
+        ticket_row = uow.conn.execute(
+            text("SELECT id, seq, generation_attempt FROM findocs.chat_messages WHERE id = :aid"),
+            {"aid": ex.assistant_message.id},
+        ).one()
+        stale_ticket = type(
+            "T",
+            (),
+            {
+                "user_message_id": ex.user_message.id,
+                "assistant_message_id": ex.assistant_message.id,
+                "seq": ex.user_message.seq,
+                "attempt": uuid4(),
+                "is_retry": False,
+            },
+        )()
+        ch1 = [c for c in chunks if c.document_id == doc1][0]
+        src_id = uuid4()
+        out = GenerationOutput(
+            answer_status="answered",
+            content="До 5 числа.",
+            context=res_ws.documents,
+            sources=(
+                NewSource(
+                    id=src_id,
+                    document_id=doc1,
+                    run_id=run1,
+                    block_id=ch1.block_id,
+                    chunk_id=ch1.chunk_id,
+                    filename_snapshot="arenda.txt",
+                    format="txt",
+                    quote=t1_txt,
+                    start_char=ch1.start_char,
+                    end_char=ch1.end_char,
+                    anchor=ch1.anchor,
+                    retriever="lexical",
+                    score=1.0,
+                ),
+            ),
+            meta={"llm_model": "mock"},
+        )
+        assert uow.chats.complete_generation(uow, ctx1, stale_ticket, out) == CompleteOutcome.STALE
+
+        good_ticket = type(
+            "T",
+            (),
+            {
+                "user_message_id": ex.user_message.id,
+                "assistant_message_id": ex.assistant_message.id,
+                "seq": ex.user_message.seq,
+                "attempt": ticket_row.generation_attempt,
+                "is_retry": False,
+            },
+        )()
+        assert uow.chats.complete_generation(uow, ctx1, good_ticket, out) == CompleteOutcome.STORED
+        uow.commit()
+
+    # Удаляем doc2 (один из двух в контексте) -> ответ и все его источники скрываются
+    with uow_factory.begin(u1) as uow:
+        uow.documents.soft_delete(ctx1, doc2)
+        uow.commit()
+
+    with uow_factory.begin(u1) as uow:
+        page = uow.chats.list_messages(uow, ctx1, chat_id, limit=10, before=None)
+        assert page.items[1].redacted is True
+        assert page.items[1].sources == ()
+        with pytest.raises(NotFound):
+            uow.chats.get_source(uow, ctx1, chat_id, page.items[1].id, src_id)
+
+    # Проверяем CONTEXT_CHANGED при удалении документа между T1 и T2
+    with uow_factory.begin(u1) as uow:
+        t_ctx = uow.chats.begin_generation(
+            uow, ctx1, chat_id, uuid4(), "Вопрос 2", DocumentsScope((doc1,)), False, _sha256("fp2")
+        )
+        uow.commit()
+    with uow_factory.begin(u1) as uow:
+        uow.documents.soft_delete(ctx1, doc1)
+        uow.commit()
+    with uow_factory.begin(u1) as uow:
+        res_doc1_only = tuple(d for d in res_ws.documents if d.document_id == doc1)
+        cc_out = uow.chats.complete_generation(
             uow,
-            ctx,
-            ticket,
+            ctx1,
+            t_ctx,
             GenerationOutput(
                 answer_status="answered",
-                content="До 5 числа каждого месяца.",
-                context=resolved.documents,
-                sources=(
-                    NewSource(
-                        id=uuid4(),
-                        document_id=doc_id,
-                        run_id=run_id,
-                        block_id=ch.block_id,
-                        chunk_id=ch.chunk_id,
-                        filename_snapshot="arenda.txt",
-                        format="txt",
-                        quote=raw_text,
-                        start_char=ch.start_char,
-                        end_char=ch.end_char,
-                        anchor=ch.anchor,
-                        retriever="lexical",
-                        score=1.0,
-                    ),
-                ),
-                meta={"llm_model": "mock"},
+                content="Не должен сохраниться",
+                context=res_doc1_only,
+                sources=(),
+                meta={},
             ),
         )
-        assert outcome == CompleteOutcome.STORED
+        assert cc_out == CompleteOutcome.CONTEXT_CHANGED
         uow.commit()
 
-    with uow_factory.begin(uid) as uow:
-        hist = uow.chats.history_candidates(uow, ctx, chat_id, before_seq=10)
-        assert len(hist) == 1
-        page = uow.chats.list_messages(uow, ctx, chat_id, limit=10, before=None)
-        assert len(page.items) == 2 and page.items[1].redacted is False
-
-        # 3. Удаляем документ -> ответ скрывается при чтении и пропадает из истории
-        uow.documents.soft_delete(ctx, doc_id)
+    # delete_chat -> запись в deletion_journal
+    with uow_factory.begin(u1) as uow:
+        uow.chats.delete_chat(uow, ctx1, chat_id)
+        dj = uow.conn.execute(
+            text(
+                "SELECT action FROM findocs.deletion_journal "
+                "WHERE entity_type = 'chat' AND entity_id = :cid"
+            ),
+            {"cid": chat_id},
+        ).scalar_one()
+        assert dj == "deleted"
         uow.commit()
-
-    with uow_factory.begin(uid) as uow:
-        assert uow.chats.history_candidates(uow, ctx, chat_id, before_seq=10) == ()
-        page2 = uow.chats.list_messages(uow, ctx, chat_id, limit=10, before=None)
-        assert page2.items[1].redacted is True
-        assert page2.items[1].content == ""
-        assert page2.items[1].sources == ()

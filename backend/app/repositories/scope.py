@@ -108,31 +108,23 @@ class PgScopeResolver:
             if not scope.folder_ids:
                 raise ScopeError("scope_empty", ids=())
             unique_fids = tuple(sorted(set(scope.folder_ids), key=str))
-            existing_fids = set(
-                self._conn.execute(
-                    text(
-                        "SELECT id FROM findocs.folders "
-                        "WHERE workspace_id = :ws AND id = ANY(:fids)"
+            # Единый SQL-запрос проверяет существование всех папок и возвращает ready-документы.
+            rows = self._conn.execute(
+                text(
+                    """
+                    WITH RECURSIVE
+                    existing_roots AS (
+                        SELECT id FROM findocs.folders
+                        WHERE workspace_id = :ws AND id = ANY(:fids)
                     ),
-                    {"ws": ctx.workspace_id, "fids": list(unique_fids)},
-                ).scalars()
-            )
-            missing_fids = tuple(f for f in scope.folder_ids if f not in existing_fids)
-            if missing_fids:
-                raise ScopeError("scope_invalid", ids=missing_fids)
-
-            if scope.include_subfolders:
-                rows = self._conn.execute(
-                    text(
-                        """
-                        WITH RECURSIVE tree AS (
-                            SELECT id FROM findocs.folders
-                            WHERE workspace_id = :ws AND id = ANY(:fids)
-                            UNION ALL
-                            SELECT f.id FROM findocs.folders f
-                            JOIN tree t ON f.parent_id = t.id
-                            WHERE f.workspace_id = :ws
-                        )
+                    tree AS (
+                        SELECT id FROM existing_roots
+                        UNION ALL
+                        SELECT f.id FROM findocs.folders f
+                        JOIN tree t ON f.parent_id = t.id
+                        WHERE :include_sub AND f.workspace_id = :ws
+                    ),
+                    ready_docs AS (
                         SELECT d.id, d.active_run_id, d.filename, d.format
                         FROM findocs.documents d
                         WHERE d.workspace_id = :ws
@@ -140,39 +132,40 @@ class PgScopeResolver:
                           AND d.status = 'ready'
                           AND d.active_run_id IS NOT NULL
                           AND d.folder_id IN (SELECT id FROM tree)
-                        ORDER BY d.id ASC
-                        """
-                    ),
-                    {"ws": ctx.workspace_id, "fids": list(unique_fids)},
-                ).all()
-            else:
-                rows = self._conn.execute(
-                    text(
-                        """
-                        SELECT d.id, d.active_run_id, d.filename, d.format
-                        FROM findocs.documents d
-                        WHERE d.workspace_id = :ws
-                          AND d.deleted_at IS NULL
-                          AND d.status = 'ready'
-                          AND d.active_run_id IS NOT NULL
-                          AND d.folder_id = ANY(:fids)
-                        ORDER BY d.id ASC
-                        """
-                    ),
-                    {"ws": ctx.workspace_id, "fids": list(unique_fids)},
-                ).all()
+                    )
+                    SELECT 'folder' AS row_kind, id AS item_id,
+                           NULL::uuid AS active_run_id, NULL::text AS filename, NULL::text AS format
+                    FROM existing_roots
+                    UNION ALL
+                    SELECT 'doc' AS row_kind, id AS item_id, active_run_id, filename, format
+                    FROM ready_docs
+                    ORDER BY row_kind ASC, item_id ASC
+                    """
+                ),
+                {
+                    "ws": ctx.workspace_id,
+                    "fids": list(unique_fids),
+                    "include_sub": scope.include_subfolders,
+                },
+            ).all()
 
-            if not rows:
-                raise ScopeError("no_ready_documents", ids=())
+            found_folders = {r.item_id for r in rows if r.row_kind == "folder"}
+            missing_fids = tuple(f for f in scope.folder_ids if f not in found_folders)
+            if missing_fids:
+                raise ScopeError("scope_invalid", ids=missing_fids)
+
             docs = tuple(
                 ScopeDocument(
-                    document_id=r.id,
+                    document_id=r.item_id,
                     run_id=r.active_run_id,
                     filename=r.filename,
                     format=r.format,
                 )
                 for r in rows
+                if r.row_kind == "doc"
             )
+            if not docs:
+                raise ScopeError("no_ready_documents", ids=())
             return ResolvedScope(
                 workspace_id=ctx.workspace_id,
                 normalized=FoldersScope(

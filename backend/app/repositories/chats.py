@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from sqlalchemy import text
@@ -24,8 +24,8 @@ from app.domain.chats import (
     StoredExchange,
     WorkspaceScope,
 )
-from app.domain.common import AccessContext, CursorKey, Page
-from app.domain.exceptions import ConflictError, NotFound
+from app.domain.common import UNSET, AccessContext, CursorKey, Page, Unset
+from app.domain.exceptions import ConflictError, NotFound, VersionConflict
 from app.domain.processing import Anchor
 from app.repositories.errors import translate_db_error
 
@@ -102,14 +102,141 @@ class PgChatRepository:
                            WHERE m.chat_id = c.id AND m.generation_status = 'pending'
                        ) AS generating
                 FROM findocs.chats c
-                WHERE c.id = :cid AND c.workspace_id = :ws
+                WHERE c.id = :cid AND c.workspace_id = :ws AND c.owner_id = :owner
                 """
             ),
-            {"cid": chat_id, "ws": ctx.workspace_id},
+            {"cid": chat_id, "ws": ctx.workspace_id, "owner": ctx.user_id},
         ).one_or_none()
         if row is None:
             raise NotFound("chat_not_found", "Чат не найден.")
         return self._row_to_chat(row)
+
+    def list_chats(
+        self,
+        uow: Any,
+        ctx: AccessContext,
+        *,
+        status: Literal["active", "archived"] | None = None,
+        limit: int = 50,
+        after: CursorKey | None = None,
+    ) -> Page[ChatRecord]:
+        where = ["c.workspace_id = :ws", "c.owner_id = :owner"]
+        params: dict[str, Any] = {
+            "ws": ctx.workspace_id,
+            "owner": ctx.user_id,
+            "limit": limit + 1,
+        }
+        if status is not None:
+            where.append("c.status = :status")
+            params["status"] = status
+        if after is not None:
+            where.append(
+                "(COALESCE(c.last_message_at, c.created_at), c.id) < (:after_ts, :after_id)"
+            )
+            params["after_ts"] = after.sort_value
+            params["after_id"] = after.id
+
+        rows = self._conn.execute(
+            text(
+                f"""
+                SELECT c.*,
+                       EXISTS(
+                           SELECT 1 FROM findocs.chat_messages m
+                           WHERE m.chat_id = c.id AND m.generation_status = 'pending'
+                       ) AS generating
+                FROM findocs.chats c
+                WHERE {" AND ".join(where)}
+                ORDER BY COALESCE(c.last_message_at, c.created_at) DESC, c.id DESC
+                LIMIT :limit
+                """
+            ),
+            params,
+        ).all()
+        has_more = len(rows) > limit
+        items = tuple(self._row_to_chat(r) for r in rows[:limit])
+        next_key: CursorKey | None = None
+        if has_more and items:
+            last = items[-1]
+            next_key = CursorKey(
+                sort_value=last.last_message_at or last.created_at,
+                id=last.id,
+            )
+        return Page(items=items, next_key=next_key, total=None)
+
+    def update_chat(
+        self,
+        uow: Any,
+        ctx: AccessContext,
+        chat_id: UUID,
+        version: int,
+        *,
+        title: str | Unset = UNSET,
+        status: Literal["active", "archived"] | Unset = UNSET,
+    ) -> ChatRecord:
+        sets = ["updated_at = :now", "version = version + 1"]
+        params: dict[str, Any] = {
+            "cid": chat_id,
+            "ws": ctx.workspace_id,
+            "owner": ctx.user_id,
+            "version": version,
+            "now": datetime.now(UTC),
+        }
+        if not isinstance(title, Unset):
+            sets.extend(["title = :title", "title_source = 'user'"])
+            params["title"] = title
+        if not isinstance(status, Unset):
+            sets.append("status = :status")
+            params["status"] = status
+
+        try:
+            row = self._conn.execute(
+                text(
+                    f"UPDATE findocs.chats SET {', '.join(sets)} "
+                    "WHERE id = :cid AND workspace_id = :ws AND owner_id = :owner "
+                    "AND version = :version RETURNING id"
+                ),
+                params,
+            ).one_or_none()
+        except DBAPIError as exc:
+            translate_db_error(exc)
+
+        if row is None:
+            cur = self._conn.execute(
+                text(
+                    "SELECT version FROM findocs.chats "
+                    "WHERE id = :cid AND workspace_id = :ws AND owner_id = :owner"
+                ),
+                {"cid": chat_id, "ws": ctx.workspace_id, "owner": ctx.user_id},
+            ).one_or_none()
+            if cur is None:
+                raise NotFound("chat_not_found", "Чат не найден.")
+            raise VersionConflict(current_version=cur.version)
+        return self.get_chat(uow, ctx, chat_id)
+
+    def delete_chat(self, uow: Any, ctx: AccessContext, chat_id: UUID) -> None:
+        now = datetime.now(UTC)
+        try:
+            row = self._conn.execute(
+                text(
+                    "DELETE FROM findocs.chats "
+                    "WHERE id = :cid AND workspace_id = :ws AND owner_id = :owner RETURNING id"
+                ),
+                {"cid": chat_id, "ws": ctx.workspace_id, "owner": ctx.user_id},
+            ).one_or_none()
+            if row is None:
+                raise NotFound("chat_not_found", "Чат не найден.")
+            self._conn.execute(
+                text(
+                    """
+                    INSERT INTO findocs.deletion_journal (
+                        entity_type, entity_id, workspace_id, action, occurred_at
+                    ) VALUES ('chat', :cid, :ws, 'deleted', :now)
+                    """
+                ),
+                {"cid": chat_id, "ws": ctx.workspace_id, "now": now},
+            )
+        except DBAPIError as exc:
+            translate_db_error(exc)
 
     @staticmethod
     def _row_to_chat(row: Row[Any]) -> ChatRecord:
@@ -229,12 +356,18 @@ class PgChatRepository:
         u_row = self._conn.execute(
             text(
                 """
-                SELECT * FROM findocs.chat_messages
-                WHERE chat_id = :cid AND workspace_id = :ws
-                  AND role = 'user' AND client_message_id = :cmid
+                SELECT m.* FROM findocs.chat_messages m
+                JOIN findocs.chats c ON c.id = m.chat_id
+                WHERE m.chat_id = :cid AND m.workspace_id = :ws AND c.owner_id = :owner
+                  AND m.role = 'user' AND m.client_message_id = :cmid
                 """
             ),
-            {"cid": chat_id, "ws": ctx.workspace_id, "cmid": client_message_id},
+            {
+                "cid": chat_id,
+                "ws": ctx.workspace_id,
+                "owner": ctx.user_id,
+                "cmid": client_message_id,
+            },
         ).one_or_none()
         if u_row is None:
             return None
@@ -269,9 +402,9 @@ class PgChatRepository:
         chat_row = self._conn.execute(
             text(
                 "SELECT id, status, next_seq FROM findocs.chats "
-                "WHERE id = :cid AND workspace_id = :ws FOR UPDATE"
+                "WHERE id = :cid AND workspace_id = :ws AND owner_id = :owner FOR UPDATE"
             ),
-            {"cid": chat_id, "ws": ctx.workspace_id},
+            {"cid": chat_id, "ws": ctx.workspace_id, "owner": ctx.user_id},
         ).one_or_none()
         if chat_row is None:
             raise NotFound("chat_not_found", "Чат не найден.")
@@ -370,9 +503,9 @@ class PgChatRepository:
         chat_row = self._conn.execute(
             text(
                 "SELECT id, status FROM findocs.chats "
-                "WHERE id = :cid AND workspace_id = :ws FOR UPDATE"
+                "WHERE id = :cid AND workspace_id = :ws AND owner_id = :owner FOR UPDATE"
             ),
-            {"cid": chat_id, "ws": ctx.workspace_id},
+            {"cid": chat_id, "ws": ctx.workspace_id, "owner": ctx.user_id},
         ).one_or_none()
         if chat_row is None:
             raise NotFound("chat_not_found", "Чат не найден.")
@@ -439,8 +572,10 @@ class PgChatRepository:
                 SELECT u.content AS question, a.content AS answer, a.id AS aid
                 FROM findocs.chat_messages a
                 JOIN findocs.chat_messages u ON u.id = a.reply_to_id
+                JOIN findocs.chats c ON c.id = a.chat_id
                 WHERE a.chat_id = :cid
                   AND a.workspace_id = :ws
+                  AND c.owner_id = :owner
                   AND a.role = 'assistant'
                   AND a.seq < :before_seq
                   AND a.generation_status = 'completed'
@@ -456,7 +591,13 @@ class PgChatRepository:
                 LIMIT :limit
                 """
             ),
-            {"cid": chat_id, "ws": ctx.workspace_id, "before_seq": before_seq, "limit": limit},
+            {
+                "cid": chat_id,
+                "ws": ctx.workspace_id,
+                "owner": ctx.user_id,
+                "before_seq": before_seq,
+                "limit": limit,
+            },
         ).all()
         if not rows:
             return ()
@@ -655,16 +796,23 @@ class PgChatRepository:
     def list_messages(
         self, uow: Any, ctx: AccessContext, chat_id: UUID, limit: int, before: CursorKey | None
     ) -> Page[MessageView]:
-        where = ["chat_id = :cid", "workspace_id = :ws"]
-        params: dict[str, Any] = {"cid": chat_id, "ws": ctx.workspace_id, "limit": limit + 1}
+        where = ["m.chat_id = :cid", "m.workspace_id = :ws", "c.owner_id = :owner"]
+        params: dict[str, Any] = {
+            "cid": chat_id,
+            "ws": ctx.workspace_id,
+            "owner": ctx.user_id,
+            "limit": limit + 1,
+        }
         if before is not None:
-            where.append("seq < :before_seq")
+            where.append("m.seq < :before_seq")
             params["before_seq"] = before.sort_value
 
         rows = self._conn.execute(
             text(
-                f"SELECT * FROM findocs.chat_messages WHERE {' AND '.join(where)} "
-                "ORDER BY seq DESC LIMIT :limit"
+                f"SELECT m.* FROM findocs.chat_messages m "
+                "JOIN findocs.chats c ON c.id = m.chat_id "
+                f"WHERE {' AND '.join(where)} "
+                "ORDER BY m.seq DESC LIMIT :limit"
             ),
             params,
         ).all()
@@ -675,3 +823,54 @@ class PgChatRepository:
             CursorKey(sort_value=items[0].seq, id=items[0].id) if has_more and items else None
         )
         return Page(items=items, next_key=next_key, total=None)
+
+    def get_source(
+        self, uow: Any, ctx: AccessContext, chat_id: UUID, message_id: UUID, source_id: UUID
+    ) -> SourceView:
+        row = self._conn.execute(
+            text(
+                """
+                SELECT s.*, m.content_redacted_at, d.active_run_id, d.deleted_at AS doc_deleted_at
+                FROM findocs.message_sources s
+                JOIN findocs.chat_messages m ON m.id = s.message_id
+                JOIN findocs.chats c ON c.id = m.chat_id
+                LEFT JOIN findocs.documents d ON d.id = s.document_id
+                WHERE s.id = :sid
+                  AND s.message_id = :mid
+                  AND m.chat_id = :cid
+                  AND m.workspace_id = :ws
+                  AND c.owner_id = :owner
+                """
+            ),
+            {
+                "sid": source_id,
+                "mid": message_id,
+                "cid": chat_id,
+                "ws": ctx.workspace_id,
+                "owner": ctx.user_id,
+            },
+        ).one_or_none()
+        if row is None:
+            raise NotFound("source_not_found", "Источник не найден.")
+        if (
+            row.content_redacted_at is not None
+            or row.redacted_at is not None
+            or row.doc_deleted_at is not None
+            or row.message_id in self._redacted_message_ids([row.message_id])
+        ):
+            raise NotFound("source_unavailable", "Источник скрыт после удаления документа.")
+        avail = "available" if row.active_run_id == row.run_id else "reprocessed"
+        return SourceView(
+            id=row.id,
+            document_id=row.document_id,
+            filename=row.filename_snapshot,
+            format=row.format,
+            run_id=row.run_id,
+            block_id=row.block_id,
+            chunk_id=row.chunk_id,
+            start_char=row.start_char,
+            end_char=row.end_char,
+            quote=row.quote,
+            anchor=_anchor_from_json(row.anchor),
+            availability=avail,
+        )

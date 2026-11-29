@@ -7,7 +7,7 @@ from enum import Enum
 from typing import Any, Literal, Protocol
 from uuid import UUID
 
-from app.domain.common import AccessContext, CursorKey, Page
+from app.domain.common import UNSET, AccessContext, CursorKey, Page, Unset
 from app.domain.exceptions import StorageLayerError
 from app.domain.processing import Anchor, DocumentFormat
 
@@ -78,6 +78,21 @@ class RetrievedChunk:
     score: float
     rank: int
     retriever: RetrieverKind
+
+
+@dataclass(frozen=True)
+class RetrievalResult:
+    retriever: RetrieverKind
+    chunks: tuple[RetrievedChunk, ...]
+    degraded: bool
+    embedding_model_id: int | None
+    latency_ms: int
+
+
+class Retriever(Protocol):
+    def search(
+        self, uow: Any, ctx: AccessContext, query: str, scope: ResolvedScope, top_k: int
+    ) -> RetrievalResult: ...
 
 
 @dataclass(frozen=True)
@@ -189,6 +204,26 @@ class ChatRepository(Protocol):
         self, uow: Any, ctx: AccessContext, *, chat_id: UUID, title: str = "Новый чат"
     ) -> ChatRecord: ...
     def get_chat(self, uow: Any, ctx: AccessContext, chat_id: UUID) -> ChatRecord: ...
+    def list_chats(
+        self,
+        uow: Any,
+        ctx: AccessContext,
+        *,
+        status: Literal["active", "archived"] | None = None,
+        limit: int = 50,
+        after: CursorKey | None = None,
+    ) -> Page[ChatRecord]: ...
+    def update_chat(
+        self,
+        uow: Any,
+        ctx: AccessContext,
+        chat_id: UUID,
+        version: int,
+        *,
+        title: str | Unset = UNSET,
+        status: Literal["active", "archived"] | Unset = UNSET,
+    ) -> ChatRecord: ...
+    def delete_chat(self, uow: Any, ctx: AccessContext, chat_id: UUID) -> None: ...
     def find_by_client_id(
         self, uow: Any, ctx: AccessContext, chat_id: UUID, client_message_id: UUID
     ) -> StoredExchange | None: ...
@@ -218,3 +253,6 @@ class ChatRepository(Protocol):
     def list_messages(
         self, uow: Any, ctx: AccessContext, chat_id: UUID, limit: int, before: CursorKey | None
     ) -> Page[MessageView]: ...
+    def get_source(
+        self, uow: Any, ctx: AccessContext, chat_id: UUID, message_id: UUID, source_id: UUID
+    ) -> SourceView: ...

@@ -21,6 +21,8 @@ CONSTRAINT_MAP: dict[str, tuple[type[StorageLayerError], str]] = {
     "jobs_active_dedup_uq": (ConflictError, "document_processing"),
     "documents_folder_same_ws": (NotFound, "folder_not_found"),
     "folders_name_in_parent_uq": (ConflictError, "folder_name_taken"),
+    "chat_messages_idem_uq": (ConflictError, "idempotency_conflict"),
+    "chat_messages_one_pending_uq": (ConflictError, "chat_busy"),
 }
 
 _UNAVAILABLE_SQLSTATES = frozenset({"08000", "08003", "08006", "57P01", "57P02", "57P03"})
