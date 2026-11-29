@@ -15,13 +15,15 @@ from app.repositories.auth import (
 )
 from app.repositories.blobs import PgBlobRecordRepository
 from app.repositories.documents import PgDocumentRepository
+from app.repositories.gc import PgAuditRepository, PgDeletionJournalRepository
+from app.repositories.jobs import PgJobRepository
 from app.repositories.processing import PgProcessingRepository
 
 
 class UnitOfWork:
-    """Единица работы для PR A2 + A4 (одна явная транзакция)."""
+    """Единица работы (одна явная транзакция)."""
 
-    def __init__(self, conn: Connection) -> None:
+    def __init__(self, conn: Connection, *, worker_engine: Engine | None = None) -> None:
         self.conn = conn
         self.users = PgUserRepository(conn)
         self.sessions = PgSessionRepository(conn)
@@ -30,6 +32,9 @@ class UnitOfWork:
         self.blobs = PgBlobRecordRepository(conn)
         self.documents = PgDocumentRepository(conn)
         self.processing = PgProcessingRepository(conn)
+        self.jobs = PgJobRepository(conn, worker_engine=worker_engine)
+        self.audit = PgAuditRepository(conn)
+        self.deletions = PgDeletionJournalRepository(conn)
         self._committed = False
 
     def commit(self) -> None:
@@ -50,7 +55,7 @@ class UnitOfWorkFactory:
     @contextmanager
     def begin(self, user_id: UUID | None = None) -> Iterator[UnitOfWork]:
         with self._app_engine.connect() as conn:
-            uow = UnitOfWork(conn)
+            uow = UnitOfWork(conn, worker_engine=self._worker_engine)
             try:
                 if user_id is not None:
                     conn.execute(
@@ -69,7 +74,7 @@ class UnitOfWorkFactory:
         if self._worker_engine is None:
             raise RuntimeError("worker_engine is not configured")
         with self._worker_engine.connect() as conn:
-            uow = UnitOfWork(conn)
+            uow = UnitOfWork(conn, worker_engine=self._worker_engine)
             try:
                 yield uow
                 if not uow._committed:
