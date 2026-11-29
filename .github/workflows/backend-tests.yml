@@ -131,3 +131,17 @@ jobs:
           alembic upgrade head
           alembic current | grep -q "0003_chats"
           psql -v ON_ERROR_STOP=1 -d findocs -tAc "SELECT to_regclass('findocs.users'), to_regclass('findocs.chats')" | grep -qx "findocs.users|findocs.chats"
+
+      - name: Run DB & Storage integration tests (A2-A5)
+        working-directory: backend
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGUSER: postgres
+          PGPASSWORD: sqlcheck
+          PYTHONPATH: .
+          FINDOCS_TEST_APP_DATABASE_URL: postgresql+psycopg://findocs_app:findocs_app_dev@127.0.0.1:5432/findocs
+          FINDOCS_TEST_WORKER_DATABASE_URL: postgresql+psycopg://findocs_worker:findocs_worker_dev@127.0.0.1:5432/findocs
+        run: |
+          psql -v ON_ERROR_STOP=1 -d findocs -c "ALTER ROLE findocs_app WITH PASSWORD 'findocs_app_dev'; ALTER ROLE findocs_worker WITH PASSWORD 'findocs_worker_dev';"
+          python -m pytest tests/test_auth_repositories.py tests/test_a2_storage.py tests/test_a3_jobs_gc.py tests/test_a5_chats_scope.py -v --strict-markers
