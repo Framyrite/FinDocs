@@ -30,7 +30,7 @@ def run_migrations_online() -> None:
     section = config.get_section(config.config_ini_section, {})
     section["sqlalchemy.url"] = get_url()
     connectable = engine_from_config(section, prefix="sqlalchemy.", poolclass=pool.NullPool)
-    with connectable.connect() as connection:
+    with connectable.begin() as connection:
         connection.exec_driver_sql("SET ROLE findocs_owner")
         context.configure(
             connection=connection,
