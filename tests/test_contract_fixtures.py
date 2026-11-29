@@ -66,7 +66,7 @@ _PARAMS = [
         marks=(
             pytest.mark.xfail(
                 strict=True,
-                reason="openapi.yaml allOf + additionalProperties: false (fix in contract-change PR)",
+                reason="allOf + additionalProperties: false in openapi.yaml",
             )
             if fname in KNOWN_OPENAPI_ALLOF_BUGS
             else ()
