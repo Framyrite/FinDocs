@@ -116,7 +116,7 @@ def test_job_queue_claim_heartbeat_cancel_reap_and_fencing(
 
     with uow_factory.begin_service() as uow:
         assert uow.jobs.heartbeat(lease2) is False
-        # Истекаем аренду при cancel_requested=true -> reap_expired переводит в cancelled, а не queued
+        # Истекаем аренду при cancel_requested=true -> reap_expired переводит в cancelled
         uow.conn.execute(
             text("UPDATE findocs.jobs SET lease_until = :past WHERE id = :jid"),
             {"past": datetime.now(UTC) - timedelta(seconds=10), "jid": jid},
