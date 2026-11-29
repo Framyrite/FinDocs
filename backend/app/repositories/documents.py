@@ -346,6 +346,17 @@ class PgDocumentRepository:
             self._conn.execute(
                 text(
                     """
+                    UPDATE findocs.jobs
+                    SET cancel_requested = true, updated_at = :now
+                    WHERE document_id = :doc_id AND status = 'running'
+                    """
+                ),
+                {"doc_id": document_id, "now": now},
+            )
+
+            self._conn.execute(
+                text(
+                    """
                     UPDATE findocs.workspace_usage
                     SET document_count = GREATEST(0, document_count - 1),
                         storage_bytes = GREATEST(0, storage_bytes - :size)

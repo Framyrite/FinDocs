@@ -3,14 +3,16 @@ from __future__ import annotations
 import hashlib
 import os
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
 
-from app.domain.blobs import BlobKey
+from app.domain.blobs import BlobInfo, BlobKey
 from app.domain.common import AccessContext
 from app.domain.documents import DocumentLimits, DocumentQuery, NewDocument, ProcessingRunResult
 from app.domain.exceptions import (
@@ -30,6 +32,42 @@ from app.repositories.uow import UnitOfWorkFactory
 
 def _sha256(val: str) -> bytes:
     return hashlib.sha256(val.encode("utf-8")).digest()
+
+
+def _make_result(doc_id, raw_text: str) -> ProcessingResult:
+    return ProcessingResult(
+        document_id=doc_id,
+        format="txt",
+        extracted_text=raw_text,
+        blocks=(
+            ExtractedBlock(
+                position=0,
+                block_type="text",
+                content=raw_text,
+                start_char=0,
+                end_char=len(raw_text),
+                anchor=Anchor(kind="txt"),
+            ),
+        ),
+        chunks=(
+            ExtractedChunk(
+                position=0,
+                block_position=0,
+                content=raw_text,
+                start_char=0,
+                end_char=len(raw_text),
+                token_count=6,
+            ),
+        ),
+        page_count=None,
+        warnings=(),
+        parser_name="txt-utf8",
+        parser_version="1.0",
+        pipeline_version=2,
+        tokenizer_sha256="0" * 64,
+        chunk_size=350,
+        chunk_overlap=50,
+    )
 
 
 def test_blob_key_and_local_storage(tmp_path: Path) -> None:
@@ -80,9 +118,14 @@ def test_blob_key_and_local_storage(tmp_path: Path) -> None:
 
 @pytest.fixture(scope="module")
 def uow_factory() -> Iterator[UnitOfWorkFactory]:
+    require_db = os.environ.get("FINDOCS_REQUIRE_DB_TESTS") == "1"
     app_url = os.environ.get("FINDOCS_TEST_APP_DATABASE_URL")
     worker_url = os.environ.get("FINDOCS_TEST_WORKER_DATABASE_URL")
     if not app_url or not worker_url:
+        if require_db:
+            pytest.fail(
+                "FINDOCS_TEST_APP_DATABASE_URL and FINDOCS_TEST_WORKER_DATABASE_URL required"
+            )
         pytest.skip("FINDOCS_TEST_APP_DATABASE_URL and FINDOCS_TEST_WORKER_DATABASE_URL required")
     app_engine = create_db_engine(app_url)
     worker_engine = create_db_engine(worker_url)
@@ -93,6 +136,8 @@ def uow_factory() -> Iterator[UnitOfWorkFactory]:
     except Exception as exc:
         app_engine.dispose()
         worker_engine.dispose()
+        if require_db or app_url:
+            pytest.fail(f"PostgreSQL unavailable: {exc}")
         pytest.skip(f"PostgreSQL unavailable: {exc}")
     yield UnitOfWorkFactory(app_engine, worker_engine)
     app_engine.dispose()
@@ -152,29 +197,6 @@ def test_documents_quotas_versioning_and_processing(
     assert created.status == "uploaded"
     assert created.version == 1
 
-    doc2_id = uuid4()
-    doc2_key = BlobKey(ws_id, doc2_id, "original")
-    with uow_factory.begin(uid) as uow:
-        uow.blobs.reserve(uow, doc2_key, ws_id, timedelta(hours=1))
-        uow.commit()
-    with storage.open_writer(doc2_key, max_bytes=1024) as w:
-        w.write(b"second")
-        doc2_info = w.finish()
-    with pytest.raises(QuotaExceeded), uow_factory.begin(uid) as uow:
-        uow.documents.create(
-            ctx,
-            NewDocument(
-                id=doc2_id,
-                workspace_id=ws_id,
-                folder_id=None,
-                uploaded_by=uid,
-                filename="second.txt",
-                format="txt",
-                blob=doc2_info,
-            ),
-            limits,
-        )
-
     with uow_factory.begin(uid) as uow:
         updated = uow.documents.update(ctx, doc_id, version=1, filename="dogovor_v2.txt")
         uow.commit()
@@ -199,67 +221,9 @@ def test_documents_quotas_versioning_and_processing(
         uow.commit()
 
     ext_key = BlobKey(ws_id, doc_id, "extracted_text", run_id=run_id)
-    with uow_factory.begin_service() as uow:
-        uow.blobs.reserve(uow, ext_key, ws_id, timedelta(hours=1))
-        uow.commit()
     with storage.open_writer(ext_key, max_bytes=4096) as w:
         w.write(raw_text.encode("utf-8"))
         ext_info = w.finish()
-
-    result = ProcessingResult(
-        document_id=doc_id,
-        format="txt",
-        extracted_text=raw_text,
-        blocks=(
-            ExtractedBlock(
-                position=0,
-                block_type="text",
-                content=raw_text,
-                start_char=0,
-                end_char=len(raw_text),
-                anchor=Anchor(kind="txt"),
-            ),
-        ),
-        chunks=(
-            ExtractedChunk(
-                position=0,
-                block_position=0,
-                content=raw_text,
-                start_char=0,
-                end_char=len(raw_text),
-                token_count=6,
-            ),
-        ),
-        page_count=None,
-        warnings=(),
-        parser_name="txt-utf8",
-        parser_version="1.0",
-        pipeline_version=2,
-        tokenizer_sha256="0" * 64,
-        chunk_size=350,
-        chunk_overlap=50,
-    )
-    bad_lease = JobLease(
-        job_id=job_id,
-        kind="process_document",
-        lease_token=uuid4(),
-        attempt=1,
-        max_attempts=3,
-        lease_until=now + timedelta(minutes=5),
-        workspace_id=ws_id,
-        document_id=doc_id,
-        payload={"mode": "initial"},
-    )
-    run_payload = ProcessingRunResult(
-        run_id=run_id,
-        result=result,
-        extracted_text_blob=ext_info,
-        embeddings={},
-        stats={"blocks": 1, "chunks": 1},
-    )
-
-    with pytest.raises(LeaseLost), uow_factory.begin_service() as uow:
-        uow.processing.publish_run(uow, bad_lease, run_payload)
 
     good_lease = JobLease(
         job_id=job_id,
@@ -272,10 +236,63 @@ def test_documents_quotas_versioning_and_processing(
         document_id=doc_id,
         payload={"mode": "initial"},
     )
+    run_payload = ProcessingRunResult(
+        run_id=run_id,
+        result=_make_result(doc_id, raw_text),
+        extracted_text_blob=ext_info,
+        embeddings={},
+        stats={"blocks": 1, "chunks": 1},
+    )
+
+    # Откат неудачной публикации: blob extracted_text ещё не зарезервирован в blob_objects
+    with pytest.raises(NotFound), uow_factory.begin_service() as uow:
+        uow.processing.publish_run(uow, good_lease, run_payload)
+    with uow_factory.begin(uid) as uow:
+        assert uow.documents.get(ctx, doc_id).status == "uploaded"
+
+    # Теперь резервируем blob и проверяем LeaseLost + успешную публикацию
+    with uow_factory.begin_service() as uow:
+        uow.blobs.reserve(uow, ext_key, ws_id, timedelta(hours=1))
+        uow.commit()
+
+    bad_lease = JobLease(
+        job_id=job_id,
+        kind="process_document",
+        lease_token=uuid4(),
+        attempt=1,
+        max_attempts=3,
+        lease_until=now + timedelta(minutes=5),
+        workspace_id=ws_id,
+        document_id=doc_id,
+        payload={"mode": "initial"},
+    )
+    with pytest.raises(LeaseLost), uow_factory.begin_service() as uow:
+        uow.processing.publish_run(uow, bad_lease, run_payload)
+
     with uow_factory.begin_service() as uow:
         outcome = uow.processing.publish_run(uow, good_lease, run_payload)
         uow.commit()
     assert outcome.value == "published"
+
+    # Имитируем running-задачу при soft_delete -> cancel_requested = true
+    with uow_factory.begin_service() as uow:
+        running_jid = uuid4()
+        uow.conn.execute(
+            text(
+                "INSERT INTO findocs.jobs (id, kind, dedup_key, workspace_id, document_id, "
+                "status, lease_token, lease_until) VALUES (:jid, 'process_document', :dk, :ws, "
+                ":doc_id, 'running', :tok, :lu)"
+            ),
+            {
+                "jid": running_jid,
+                "dk": f"reprocess:{doc_id}",
+                "ws": ws_id,
+                "doc_id": doc_id,
+                "tok": uuid4(),
+                "lu": now + timedelta(minutes=5),
+            },
+        )
+        uow.commit()
 
     with uow_factory.begin(uid) as uow:
         ready_doc = uow.documents.get(ctx, doc_id)
@@ -284,5 +301,125 @@ def test_documents_quotas_versioning_and_processing(
         uow.documents.soft_delete(ctx, doc_id)
         uow.commit()
 
+    with uow_factory.begin_service() as uow:
+        cancel_req = uow.conn.execute(
+            text("SELECT cancel_requested FROM findocs.jobs WHERE id = :jid"),
+            {"jid": running_jid},
+        ).scalar_one()
+        assert cancel_req is True
+
     with pytest.raises(NotFound), uow_factory.begin(uid) as uow:
         uow.documents.get(ctx, doc_id)
+
+
+def test_concurrent_quota_and_document_gone(uow_factory: UnitOfWorkFactory, tmp_path: Path) -> None:
+    uid = uuid4()
+    ws_id = uuid4()
+    now = datetime.now(UTC)
+
+    with uow_factory.begin() as uow:
+        uow.users.create_with_personal_workspace(
+            user_id=uid,
+            workspace_id=ws_id,
+            email=f"a2c-{uuid4().hex[:8]}@findocs.example",
+            password_hash="argon2id$demo",
+            recovery_code_hash=_sha256("K7QM-2XRT-9WHE-4NPA-C8VD"),
+            display_name="Конкуренция",
+            now=now,
+        )
+        uow.commit()
+
+    ctx = AccessContext(user_id=uid, workspace_id=ws_id, role="owner", workspace_status="active")
+    storage = LocalBlobStorage(tmp_path)
+    limits = DocumentLimits(max_documents=1, max_storage_bytes=4096)
+
+    d1, d2 = uuid4(), uuid4()
+    infos: list[BlobInfo] = []
+    for did in (d1, d2):
+        key = BlobKey(ws_id, did, "original")
+        with uow_factory.begin(uid) as uow:
+            uow.blobs.reserve(uow, key, ws_id, timedelta(hours=1))
+            uow.commit()
+        with storage.open_writer(key, max_bytes=1024) as w:
+            w.write(b"concurrent doc")
+            infos.append(w.finish())
+
+    barrier = Barrier(2)
+
+    def _try_create(did, info: BlobInfo) -> str:
+        barrier.wait()
+        try:
+            with uow_factory.begin(uid) as uow:
+                uow.documents.create(
+                    ctx,
+                    NewDocument(
+                        id=did,
+                        workspace_id=ws_id,
+                        folder_id=None,
+                        uploaded_by=uid,
+                        filename=f"{did}.txt",
+                        format="txt",
+                        blob=info,
+                    ),
+                    limits,
+                )
+                uow.commit()
+            return "ok"
+        except QuotaExceeded:
+            return "quota"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(_try_create, (d1, d2), infos))
+    assert sorted(results) == ["ok", "quota"]
+
+    # Проверяем DOCUMENT_GONE, если документ удалён до publish_run
+    created_id = d1 if results[0] == "ok" else d2
+    run_id = uuid4()
+    lease_token = uuid4()
+    with uow_factory.begin_service() as uow:
+        jid = uow.conn.execute(
+            text(
+                "UPDATE findocs.jobs SET status = 'running', lease_token = :tok, "
+                "lease_until = :lu, attempts = 1 WHERE document_id = :doc_id RETURNING id"
+            ),
+            {"tok": lease_token, "lu": now + timedelta(minutes=5), "doc_id": created_id},
+        ).scalar_one()
+        uow.commit()
+
+    with uow_factory.begin(uid) as uow:
+        uow.documents.soft_delete(ctx, created_id)
+        uow.commit()
+
+    ext_key = BlobKey(ws_id, created_id, "extracted_text", run_id=run_id)
+    with uow_factory.begin_service() as uow:
+        uow.blobs.reserve(uow, ext_key, ws_id, timedelta(hours=1))
+        uow.commit()
+    with storage.open_writer(ext_key, max_bytes=1024) as w:
+        w.write(b"concurrent doc")
+        ext_info = w.finish()
+
+    lease = JobLease(
+        job_id=jid,
+        kind="process_document",
+        lease_token=lease_token,
+        attempt=1,
+        max_attempts=3,
+        lease_until=now + timedelta(minutes=5),
+        workspace_id=ws_id,
+        document_id=created_id,
+        payload={"mode": "initial"},
+    )
+    with uow_factory.begin_service() as uow:
+        outcome = uow.processing.publish_run(
+            uow,
+            lease,
+            ProcessingRunResult(
+                run_id=run_id,
+                result=_make_result(created_id, "concurrent doc"),
+                extracted_text_blob=ext_info,
+                embeddings={},
+                stats={},
+            ),
+        )
+        uow.commit()
+    assert outcome.value == "document_gone"

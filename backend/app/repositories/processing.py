@@ -13,7 +13,7 @@ from sqlalchemy.exc import DBAPIError
 from app.domain.chats import ResolvedScope, RetrievedChunk
 from app.domain.common import AccessContext
 from app.domain.documents import ProcessingRunResult, PublishOutcome
-from app.domain.exceptions import LeaseLost
+from app.domain.exceptions import IntegrityViolation, LeaseLost, NotFound
 from app.domain.jobs import JobLease
 from app.domain.processing import Anchor
 from app.repositories.errors import translate_db_error
@@ -45,6 +45,23 @@ class PgProcessingRepository:
         self._verify_lease(lease, now)
 
         doc_id = run.result.document_id
+        if lease.document_id is not None and lease.document_id != doc_id:
+            raise IntegrityViolation(
+                "lease_document_mismatch",
+                "document_id в lease не совпадает с ProcessingResult.",
+            )
+
+        ext_key_obj = run.extracted_text_blob.key
+        if (
+            ext_key_obj.kind != "extracted_text"
+            or ext_key_obj.document_id != doc_id
+            or ext_key_obj.run_id != run.run_id
+        ):
+            raise IntegrityViolation(
+                "blob_key_mismatch",
+                "BlobKey extracted_text не соответствует документу или run_id.",
+            )
+
         doc_row = self._conn.execute(
             text(
                 """
@@ -57,7 +74,19 @@ class PgProcessingRepository:
             {"doc_id": doc_id},
         ).one_or_none()
 
-        extracted_key = run.extracted_text_blob.key.path()
+        if doc_row is not None:
+            if lease.workspace_id is not None and lease.workspace_id != doc_row.workspace_id:
+                raise IntegrityViolation(
+                    "lease_workspace_mismatch",
+                    "workspace_id в lease не совпадает с документом.",
+                )
+            if ext_key_obj.workspace_id != doc_row.workspace_id:
+                raise IntegrityViolation(
+                    "blob_key_workspace_mismatch",
+                    "workspace_id в BlobKey не совпадает с документом.",
+                )
+
+        extracted_key = ext_key_obj.path()
 
         try:
             if doc_row is None or doc_row.deleted_at is not None:
@@ -87,7 +116,7 @@ class PgProcessingRepository:
             run.result.validate()
             ws_id = doc_row.workspace_id
 
-            self._conn.execute(
+            blob_res = self._conn.execute(
                 text(
                     """
                     UPDATE findocs.blob_objects
@@ -106,6 +135,11 @@ class PgProcessingRepository:
                     "now": now,
                 },
             )
+            if blob_res.rowcount != 1:
+                raise NotFound(
+                    "blob_record_not_pending",
+                    "Зарезервированный blob extracted_text не найден в состоянии pending.",
+                )
 
             self._conn.execute(
                 text(
@@ -340,18 +374,21 @@ class PgProcessingRepository:
         run_ids = [d.run_id for d in scope.documents]
         if not run_ids:
             return ()
-        rows = self._conn.execute(
-            text(
-                """
-                SELECT id, block_id, document_id, run_id, position,
-                       content, start_char, end_char, anchor
-                FROM findocs.chunks
-                WHERE workspace_id = :ws AND run_id = ANY(:run_ids)
-                ORDER BY document_id ASC, position ASC
-                """
-            ),
-            {"ws": ctx.workspace_id, "run_ids": run_ids},
-        ).all()
+        try:
+            rows = self._conn.execute(
+                text(
+                    """
+                    SELECT id, block_id, document_id, run_id, position,
+                           content, start_char, end_char, anchor
+                    FROM findocs.chunks
+                    WHERE workspace_id = :ws AND run_id = ANY(:run_ids)
+                    ORDER BY document_id ASC, position ASC
+                    """
+                ),
+                {"ws": ctx.workspace_id, "run_ids": run_ids},
+            ).all()
+        except DBAPIError as exc:
+            translate_db_error(exc)
         return tuple(
             RetrievedChunk(
                 chunk_id=r.id,

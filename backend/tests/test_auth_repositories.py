@@ -12,7 +12,8 @@ import pytest
 from sqlalchemy import text
 
 from app.domain.exceptions import ConflictError
-from app.repositories.db import AuthUnitOfWorkFactory, create_db_engine
+from app.repositories.db import create_db_engine
+from app.repositories.uow import UnitOfWorkFactory
 
 
 def _sha256(val: str) -> bytes:
@@ -20,7 +21,7 @@ def _sha256(val: str) -> bytes:
 
 
 @pytest.fixture(scope="module")
-def uow_factory() -> Iterator[AuthUnitOfWorkFactory]:
+def uow_factory() -> Iterator[UnitOfWorkFactory]:
     require_db = os.environ.get("FINDOCS_REQUIRE_DB_TESTS") == "1"
     db_url = os.environ.get("FINDOCS_TEST_APP_DATABASE_URL")
     if not db_url:
@@ -36,11 +37,11 @@ def uow_factory() -> Iterator[AuthUnitOfWorkFactory]:
         if require_db or db_url:
             pytest.fail(f"PostgreSQL connection failed: {exc}")
         pytest.skip(f"PostgreSQL unavailable: {exc}")
-    yield AuthUnitOfWorkFactory(engine)
+    yield UnitOfWorkFactory(engine)
     engine.dispose()
 
 
-def test_user_lifecycle_and_email_uniqueness(uow_factory: AuthUnitOfWorkFactory) -> None:
+def test_user_lifecycle_and_email_uniqueness(uow_factory: UnitOfWorkFactory) -> None:
     email = f"user-{uuid4().hex[:8]}@findocs.example"
     uid = uuid4()
     ws_id = uuid4()
@@ -94,7 +95,7 @@ def test_pool_reuse_resets_rls_context() -> None:
         pytest.skip("FINDOCS_TEST_APP_DATABASE_URL is not set")
     engine = create_db_engine(db_url, pool_size=1, max_overflow=0)
     try:
-        factory = AuthUnitOfWorkFactory(engine)
+        factory = UnitOfWorkFactory(engine)
         u1, u2 = uuid4(), uuid4()
 
         with factory.begin(u1) as uow:
@@ -124,7 +125,7 @@ def test_pool_reuse_resets_rls_context() -> None:
 
 
 def test_sessions_limit_touch_revoke_and_concurrency(
-    uow_factory: AuthUnitOfWorkFactory,
+    uow_factory: UnitOfWorkFactory,
 ) -> None:
     uid = uuid4()
     ws_id = uuid4()
@@ -221,7 +222,7 @@ def test_sessions_limit_touch_revoke_and_concurrency(
         uow.commit()
 
 
-def test_one_time_tokens_and_throttle(uow_factory: AuthUnitOfWorkFactory) -> None:
+def test_one_time_tokens_and_throttle(uow_factory: UnitOfWorkFactory) -> None:
     uid = uuid4()
     now = datetime.now(UTC)
     tok1 = _sha256(f"ott-1-{uid}")
