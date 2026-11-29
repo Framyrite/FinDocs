@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from typing import Any
 from uuid import UUID
 
+from psycopg.pq import TransactionStatus
 from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.engine import Connection
 
@@ -31,19 +32,21 @@ def create_db_engine(
     )
 
     @event.listens_for(engine, "checkin")
-    def _reset_rls_context(dbapi_connection: Any, _connection_record: Any) -> None:
+    def _reset_rls_context(dbapi_connection: Any, connection_record: Any) -> None:
         try:
+            if dbapi_connection.info.transaction_status != TransactionStatus.IDLE:
+                dbapi_connection.rollback()
             with dbapi_connection.cursor() as cur:
                 cur.execute("RESET findocs.user_id")
-            dbapi_connection.rollback()
+            dbapi_connection.commit()
         except Exception:
-            pass
+            connection_record.invalidate()
 
     return engine
 
 
 class AuthUnitOfWork:
-    """Минимальный UnitOfWork для PR A4 (auth-репозитории внутри одной транзакции)."""
+    """Минимальный UnitOfWork для auth-репозиториев внутри одной транзакции."""
 
     def __init__(self, conn: Connection) -> None:
         self.conn = conn

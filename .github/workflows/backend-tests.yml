@@ -140,6 +140,7 @@ jobs:
           PGUSER: postgres
           PGPASSWORD: sqlcheck
           PYTHONPATH: .
+          FINDOCS_REQUIRE_DB_TESTS: "1"
           FINDOCS_TEST_APP_DATABASE_URL: postgresql+psycopg://findocs_app:findocs_app_dev@127.0.0.1:5432/findocs
           FINDOCS_TEST_WORKER_DATABASE_URL: postgresql+psycopg://findocs_worker:findocs_worker_dev@127.0.0.1:5432/findocs
         run: |

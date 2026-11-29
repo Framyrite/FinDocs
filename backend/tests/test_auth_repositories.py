@@ -3,7 +3,9 @@ from __future__ import annotations
 import hashlib
 import os
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
@@ -19,15 +21,20 @@ def _sha256(val: str) -> bytes:
 
 @pytest.fixture(scope="module")
 def uow_factory() -> Iterator[AuthUnitOfWorkFactory]:
+    require_db = os.environ.get("FINDOCS_REQUIRE_DB_TESTS") == "1"
     db_url = os.environ.get("FINDOCS_TEST_APP_DATABASE_URL")
     if not db_url:
+        if require_db:
+            pytest.fail("FINDOCS_TEST_APP_DATABASE_URL must be set when FINDOCS_REQUIRE_DB_TESTS=1")
         pytest.skip("FINDOCS_TEST_APP_DATABASE_URL is not set")
-    engine = create_db_engine(db_url)
+    engine = create_db_engine(db_url, pool_size=2, max_overflow=2)
     try:
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
     except Exception as exc:
         engine.dispose()
+        if require_db or db_url:
+            pytest.fail(f"PostgreSQL connection failed: {exc}")
         pytest.skip(f"PostgreSQL unavailable: {exc}")
     yield AuthUnitOfWorkFactory(engine)
     engine.dispose()
@@ -54,7 +61,6 @@ def test_user_lifecycle_and_email_uniqueness(uow_factory: AuthUnitOfWorkFactory)
     assert created.user.id == uid
     assert created.personal_workspace_id == ws_id
 
-    # Дубликат email в другом регистре (citext) -> email_taken
     with pytest.raises(ConflictError) as exc_info, uow_factory.begin() as uow:
         uow.users.create_with_personal_workspace(
             user_id=uuid4(),
@@ -67,7 +73,6 @@ def test_user_lifecycle_and_email_uniqueness(uow_factory: AuthUnitOfWorkFactory)
         )
     assert exc_info.value.code == "email_taken"
 
-    # Обновление имени, пароля, кода и soft_delete
     with uow_factory.begin() as uow:
         found = uow.users.get_by_email(email.upper())
         assert found is not None and found.id == uid
@@ -78,11 +83,49 @@ def test_user_lifecycle_and_email_uniqueness(uow_factory: AuthUnitOfWorkFactory)
         uow.commit()
 
     assert deleted.status == "deleted"
+    assert deleted.email == f"deleted+{uid}@invalid"
     assert deleted.password_hash == "!"
     assert deleted.recovery_code_hash is None
 
 
-def test_sessions_limit_touch_and_revoke(uow_factory: AuthUnitOfWorkFactory) -> None:
+def test_pool_reuse_resets_rls_context() -> None:
+    db_url = os.environ.get("FINDOCS_TEST_APP_DATABASE_URL")
+    if not db_url:
+        pytest.skip("FINDOCS_TEST_APP_DATABASE_URL is not set")
+    engine = create_db_engine(db_url, pool_size=1, max_overflow=0)
+    try:
+        factory = AuthUnitOfWorkFactory(engine)
+        u1, u2 = uuid4(), uuid4()
+
+        with factory.begin(u1) as uow:
+            pid1 = uow.conn.execute(text("SELECT pg_backend_pid()")).scalar_one()
+            ctx1 = uow.conn.execute(
+                text("SELECT current_setting('findocs.user_id', true)")
+            ).scalar_one()
+            assert ctx1 == str(u1)
+
+        with factory.begin(u2) as uow:
+            pid2 = uow.conn.execute(text("SELECT pg_backend_pid()")).scalar_one()
+            ctx2 = uow.conn.execute(
+                text("SELECT current_setting('findocs.user_id', true)")
+            ).scalar_one()
+            assert pid2 == pid1
+            assert ctx2 == str(u2)
+
+        with factory.begin(None) as uow:
+            pid3 = uow.conn.execute(text("SELECT pg_backend_pid()")).scalar_one()
+            ctx3 = uow.conn.execute(
+                text("SELECT nullif(current_setting('findocs.user_id', true), '')")
+            ).scalar_one()
+            assert pid3 == pid1
+            assert ctx3 is None
+    finally:
+        engine.dispose()
+
+
+def test_sessions_limit_touch_revoke_and_concurrency(
+    uow_factory: AuthUnitOfWorkFactory,
+) -> None:
     uid = uuid4()
     ws_id = uuid4()
     now = datetime.now(UTC)
@@ -99,7 +142,37 @@ def test_sessions_limit_touch_and_revoke(uow_factory: AuthUnitOfWorkFactory) -> 
         )
         uow.commit()
 
-    # Создаём 51 сессию — активных должно остаться ровно 50
+    # Конкурентное создание сессий двумя потоками при лимите 5
+    barrier = Barrier(2)
+
+    def _create_batch(prefix: str) -> None:
+        barrier.wait()
+        for i in range(5):
+            with uow_factory.begin() as uow:
+                uow.sessions.create(
+                    session_id=uuid4(),
+                    user_id=uid,
+                    token_hash=_sha256(f"{prefix}-{uid}-{i}"),
+                    csrf_token_hash=_sha256(f"csrf-{prefix}-{uid}-{i}"),
+                    idle_expires_at=now + timedelta(hours=12),
+                    expires_at=now + timedelta(days=7),
+                    user_agent="pytest-concurrent",
+                    ip_prefix="127.0.0.1",
+                    now=now + timedelta(seconds=i),
+                    max_active_sessions=5,
+                )
+                uow.commit()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(_create_batch, "t1")
+        f2 = pool.submit(_create_batch, "t2")
+        f1.result()
+        f2.result()
+
+    with uow_factory.begin() as uow:
+        active = uow.sessions.list_active(uid, now=now + timedelta(minutes=1))
+        assert len(active) == 5
+
     last_tok = b""
     last_sid = uuid4()
     with uow_factory.begin() as uow:
@@ -115,7 +188,7 @@ def test_sessions_limit_touch_and_revoke(uow_factory: AuthUnitOfWorkFactory) -> 
                 expires_at=now + timedelta(days=7),
                 user_agent="pytest",
                 ip_prefix="127.0.0.1",
-                now=now + timedelta(seconds=i),
+                now=now + timedelta(seconds=100 + i),
                 max_active_sessions=50,
             )
             last_tok = tok
@@ -123,16 +196,15 @@ def test_sessions_limit_touch_and_revoke(uow_factory: AuthUnitOfWorkFactory) -> 
         uow.commit()
 
     with uow_factory.begin() as uow:
-        active = uow.sessions.list_active(uid, now=now + timedelta(minutes=1))
+        active = uow.sessions.list_active(uid, now=now + timedelta(minutes=5))
         assert len(active) == 50
-        found = uow.sessions.get_active_by_token_hash(last_tok, now=now + timedelta(minutes=1))
+        found = uow.sessions.get_active_by_token_hash(last_tok, now=now + timedelta(minutes=5))
         assert found is not None and found.id == last_sid
 
-        # Раньше 5 минут touch не срабатывает, после 5 минут — срабатывает
         assert not uow.sessions.touch(
             last_sid,
-            now=now + timedelta(minutes=2),
-            new_idle_expires_at=now + timedelta(hours=12, minutes=2),
+            now=now + timedelta(minutes=4),
+            new_idle_expires_at=now + timedelta(hours=12, minutes=4),
         )
         assert uow.sessions.touch(
             last_sid,
@@ -176,7 +248,6 @@ def test_one_time_tokens_and_throttle(uow_factory: AuthUnitOfWorkFactory) -> Non
             expires_at=now + timedelta(minutes=15),
             now=now,
         )
-        # Выпуск второго токена отзывает первый
         uow.tokens.issue(
             token_id=uuid4(),
             user_id=uid,
@@ -194,7 +265,6 @@ def test_one_time_tokens_and_throttle(uow_factory: AuthUnitOfWorkFactory) -> Non
         assert consumed is not None and consumed.user_id == uid
         assert uow.tokens.consume(tok2, purpose="password_reset", now=t_plus_3) is None
 
-        # Throttle: 3 попытки -> блокировка
         for _ in range(2):
             st = uow.throttle.register_attempt(
                 throttle_key, now=now, window_seconds=60, max_attempts=3, lock_seconds=300

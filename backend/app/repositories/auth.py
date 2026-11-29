@@ -168,17 +168,23 @@ class PgUserRepository:
         )
 
     def get_by_id(self, user_id: UUID) -> UserRecord | None:
-        row = self._conn.execute(
-            text("SELECT * FROM findocs.users WHERE id = :id"),
-            {"id": user_id},
-        ).one_or_none()
+        try:
+            row = self._conn.execute(
+                text("SELECT * FROM findocs.users WHERE id = :id"),
+                {"id": user_id},
+            ).one_or_none()
+        except DBAPIError as exc:
+            translate_db_error(exc)
         return _row_to_user(row) if row is not None else None
 
     def get_by_email(self, email: str) -> UserRecord | None:
-        row = self._conn.execute(
-            text("SELECT * FROM findocs.users WHERE email = :email AND status <> 'deleted'"),
-            {"email": email},
-        ).one_or_none()
+        try:
+            row = self._conn.execute(
+                text("SELECT * FROM findocs.users WHERE email = :email AND status <> 'deleted'"),
+                {"email": email},
+            ).one_or_none()
+        except DBAPIError as exc:
+            translate_db_error(exc)
         return _row_to_user(row) if row is not None else None
 
     def update_display_name(self, user_id: UUID, display_name: str) -> UserRecord:
@@ -266,12 +272,14 @@ class PgUserRepository:
 
     def soft_delete(self, user_id: UUID) -> UserRecord:
         ts = _utcnow()
+        anon_email = f"deleted+{user_id}@invalid"
         try:
             row = self._conn.execute(
                 text(
                     """
                     UPDATE findocs.users
                     SET status = 'deleted',
+                        email = :anon_email,
                         deleted_at = :ts,
                         updated_at = :ts,
                         password_hash = '!',
@@ -282,7 +290,7 @@ class PgUserRepository:
                     RETURNING *
                     """
                 ),
-                {"id": user_id, "ts": ts},
+                {"id": user_id, "anon_email": anon_email, "ts": ts},
             ).one_or_none()
         except DBAPIError as exc:
             translate_db_error(exc)
@@ -310,17 +318,30 @@ class PgSessionRepository:
         max_active_sessions: int = 50,
     ) -> AuthSessionRecord:
         try:
+            # Сериализуем создание сессий конкретного пользователя по строке users.
+            locked = self._conn.execute(
+                text(
+                    "SELECT id FROM findocs.users WHERE id = :uid AND status = 'active' FOR UPDATE"
+                ),
+                {"uid": user_id},
+            ).one_or_none()
+            if locked is None:
+                raise NotFound("user_not_found", "Пользователь не найден или отключён.")
+
             active_ids = list(
                 self._conn.execute(
                     text(
                         """
                         SELECT id FROM findocs.auth_sessions
-                        WHERE user_id = :uid AND revoked_at IS NULL
+                        WHERE user_id = :uid
+                          AND revoked_at IS NULL
+                          AND expires_at > :now
+                          AND idle_expires_at > :now
                         ORDER BY last_seen_at ASC, created_at ASC
                         FOR UPDATE
                         """
                     ),
-                    {"uid": user_id},
+                    {"uid": user_id, "now": now},
                 ).scalars()
             )
             excess = len(active_ids) - (max_active_sessions - 1)
@@ -374,21 +395,24 @@ class PgSessionRepository:
         *,
         now: datetime,
     ) -> AuthSessionRecord | None:
-        row = self._conn.execute(
-            text(
-                """
-                SELECT s.*
-                FROM findocs.auth_sessions s
-                JOIN findocs.users u ON u.id = s.user_id
-                WHERE s.token_hash = :token_hash
-                  AND s.revoked_at IS NULL
-                  AND s.expires_at > :now
-                  AND s.idle_expires_at > :now
-                  AND u.status = 'active'
-                """
-            ),
-            {"token_hash": token_hash, "now": now},
-        ).one_or_none()
+        try:
+            row = self._conn.execute(
+                text(
+                    """
+                    SELECT s.*
+                    FROM findocs.auth_sessions s
+                    JOIN findocs.users u ON u.id = s.user_id
+                    WHERE s.token_hash = :token_hash
+                      AND s.revoked_at IS NULL
+                      AND s.expires_at > :now
+                      AND s.idle_expires_at > :now
+                      AND u.status = 'active'
+                    """
+                ),
+                {"token_hash": token_hash, "now": now},
+            ).one_or_none()
+        except DBAPIError as exc:
+            translate_db_error(exc)
         return _row_to_session(row) if row is not None else None
 
     def touch(
@@ -400,42 +424,48 @@ class PgSessionRepository:
         min_interval_seconds: int = 300,
     ) -> bool:
         cutoff = now - timedelta(seconds=min_interval_seconds)
-        result = self._conn.execute(
-            text(
-                """
-                UPDATE findocs.auth_sessions
-                SET last_seen_at = :now,
-                    idle_expires_at = LEAST(expires_at, :new_idle)
-                WHERE id = :sid
-                  AND revoked_at IS NULL
-                  AND expires_at > :now
-                  AND idle_expires_at > :now
-                  AND last_seen_at <= :cutoff
-                """
-            ),
-            {
-                "sid": session_id,
-                "now": now,
-                "new_idle": new_idle_expires_at,
-                "cutoff": cutoff,
-            },
-        )
+        try:
+            result = self._conn.execute(
+                text(
+                    """
+                    UPDATE findocs.auth_sessions
+                    SET last_seen_at = :now,
+                        idle_expires_at = LEAST(expires_at, :new_idle)
+                    WHERE id = :sid
+                      AND revoked_at IS NULL
+                      AND expires_at > :now
+                      AND idle_expires_at > :now
+                      AND last_seen_at <= :cutoff
+                    """
+                ),
+                {
+                    "sid": session_id,
+                    "now": now,
+                    "new_idle": new_idle_expires_at,
+                    "cutoff": cutoff,
+                },
+            )
+        except DBAPIError as exc:
+            translate_db_error(exc)
         return result.rowcount > 0
 
     def list_active(self, user_id: UUID, *, now: datetime) -> tuple[AuthSessionRecord, ...]:
-        rows = self._conn.execute(
-            text(
-                """
-                SELECT * FROM findocs.auth_sessions
-                WHERE user_id = :uid
-                  AND revoked_at IS NULL
-                  AND expires_at > :now
-                  AND idle_expires_at > :now
-                ORDER BY last_seen_at DESC, created_at DESC
-                """
-            ),
-            {"uid": user_id, "now": now},
-        ).all()
+        try:
+            rows = self._conn.execute(
+                text(
+                    """
+                    SELECT * FROM findocs.auth_sessions
+                    WHERE user_id = :uid
+                      AND revoked_at IS NULL
+                      AND expires_at > :now
+                      AND idle_expires_at > :now
+                    ORDER BY last_seen_at DESC, created_at DESC
+                    """
+                ),
+                {"uid": user_id, "now": now},
+            ).all()
+        except DBAPIError as exc:
+            translate_db_error(exc)
         return tuple(_row_to_session(r) for r in rows)
 
     def revoke(
@@ -446,16 +476,19 @@ class PgSessionRepository:
         reason: RevokeReason,
         now: datetime,
     ) -> bool:
-        result = self._conn.execute(
-            text(
-                """
-                UPDATE findocs.auth_sessions
-                SET revoked_at = :now, revoke_reason = :reason
-                WHERE id = :sid AND user_id = :uid AND revoked_at IS NULL
-                """
-            ),
-            {"sid": session_id, "uid": user_id, "reason": reason, "now": now},
-        )
+        try:
+            result = self._conn.execute(
+                text(
+                    """
+                    UPDATE findocs.auth_sessions
+                    SET revoked_at = :now, revoke_reason = :reason
+                    WHERE id = :sid AND user_id = :uid AND revoked_at IS NULL
+                    """
+                ),
+                {"sid": session_id, "uid": user_id, "reason": reason, "now": now},
+            )
+        except DBAPIError as exc:
+            translate_db_error(exc)
         return result.rowcount > 0
 
     def revoke_all_for_user(
@@ -466,28 +499,31 @@ class PgSessionRepository:
         now: datetime,
         except_session_id: UUID | None = None,
     ) -> int:
-        if except_session_id is not None:
-            result = self._conn.execute(
-                text(
-                    """
-                    UPDATE findocs.auth_sessions
-                    SET revoked_at = :now, revoke_reason = :reason
-                    WHERE user_id = :uid AND revoked_at IS NULL AND id <> :except_id
-                    """
-                ),
-                {"uid": user_id, "reason": reason, "now": now, "except_id": except_session_id},
-            )
-        else:
-            result = self._conn.execute(
-                text(
-                    """
-                    UPDATE findocs.auth_sessions
-                    SET revoked_at = :now, revoke_reason = :reason
-                    WHERE user_id = :uid AND revoked_at IS NULL
-                    """
-                ),
-                {"uid": user_id, "reason": reason, "now": now},
-            )
+        try:
+            if except_session_id is not None:
+                result = self._conn.execute(
+                    text(
+                        """
+                        UPDATE findocs.auth_sessions
+                        SET revoked_at = :now, revoke_reason = :reason
+                        WHERE user_id = :uid AND revoked_at IS NULL AND id <> :except_id
+                        """
+                    ),
+                    {"uid": user_id, "reason": reason, "now": now, "except_id": except_session_id},
+                )
+            else:
+                result = self._conn.execute(
+                    text(
+                        """
+                        UPDATE findocs.auth_sessions
+                        SET revoked_at = :now, revoke_reason = :reason
+                        WHERE user_id = :uid AND revoked_at IS NULL
+                        """
+                    ),
+                    {"uid": user_id, "reason": reason, "now": now},
+                )
+        except DBAPIError as exc:
+            translate_db_error(exc)
         return int(result.rowcount or 0)
 
 
@@ -556,21 +592,24 @@ class PgTokenRepository:
         purpose: TokenPurpose,
         now: datetime,
     ) -> OneTimeTokenRecord | None:
-        row = self._conn.execute(
-            text(
-                """
-                UPDATE findocs.one_time_tokens
-                SET consumed_at = :now
-                WHERE token_hash = :token_hash
-                  AND purpose = :purpose
-                  AND consumed_at IS NULL
-                  AND revoked_at IS NULL
-                  AND expires_at > :now
-                RETURNING *
-                """
-            ),
-            {"token_hash": token_hash, "purpose": purpose, "now": now},
-        ).one_or_none()
+        try:
+            row = self._conn.execute(
+                text(
+                    """
+                    UPDATE findocs.one_time_tokens
+                    SET consumed_at = :now
+                    WHERE token_hash = :token_hash
+                      AND purpose = :purpose
+                      AND consumed_at IS NULL
+                      AND revoked_at IS NULL
+                      AND expires_at > :now
+                    RETURNING *
+                    """
+                ),
+                {"token_hash": token_hash, "purpose": purpose, "now": now},
+            ).one_or_none()
+        except DBAPIError as exc:
+            translate_db_error(exc)
         return _row_to_token(row) if row is not None else None
 
 
@@ -645,16 +684,19 @@ class PgThrottleRepository:
         )
 
     def get_state(self, key: str) -> ThrottleState | None:
-        row = self._conn.execute(
-            text(
-                """
-                SELECT key, window_start, attempts, locked_until
-                FROM findocs.auth_throttle
-                WHERE key = :key
-                """
-            ),
-            {"key": key},
-        ).one_or_none()
+        try:
+            row = self._conn.execute(
+                text(
+                    """
+                    SELECT key, window_start, attempts, locked_until
+                    FROM findocs.auth_throttle
+                    WHERE key = :key
+                    """
+                ),
+                {"key": key},
+            ).one_or_none()
+        except DBAPIError as exc:
+            translate_db_error(exc)
         if row is None:
             return None
         return ThrottleState(
@@ -665,7 +707,10 @@ class PgThrottleRepository:
         )
 
     def reset(self, key: str) -> None:
-        self._conn.execute(
-            text("DELETE FROM findocs.auth_throttle WHERE key = :key"),
-            {"key": key},
-        )
+        try:
+            self._conn.execute(
+                text("DELETE FROM findocs.auth_throttle WHERE key = :key"),
+                {"key": key},
+            )
+        except DBAPIError as exc:
+            translate_db_error(exc)
