@@ -14,6 +14,8 @@ from app.repositories.auth import (
     PgUserRepository,
 )
 from app.repositories.blobs import PgBlobRecordRepository
+from app.repositories.chats import PgChatRepository
+from app.repositories.scope import PgScopeResolver
 from app.repositories.documents import PgDocumentRepository
 from app.repositories.gc import PgAuditRepository, PgDeletionJournalRepository
 from app.repositories.jobs import PgJobRepository
@@ -35,6 +37,8 @@ class UnitOfWork:
         self.jobs = PgJobRepository(conn, worker_engine=worker_engine)
         self.audit = PgAuditRepository(conn)
         self.deletions = PgDeletionJournalRepository(conn)
+        self.chats = PgChatRepository(conn)
+        self.scope = PgScopeResolver(conn)
         self._committed = False
 
     def commit(self) -> None:

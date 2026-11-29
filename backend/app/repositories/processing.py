@@ -10,7 +10,10 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError
 
+from app.domain.chats import ResolvedScope, RetrievedChunk
+from app.domain.common import AccessContext
 from app.domain.documents import ProcessingRunResult, PublishOutcome
+from app.domain.processing import Anchor
 from app.domain.exceptions import LeaseLost
 from app.domain.jobs import JobLease
 from app.repositories.errors import translate_db_error
@@ -330,3 +333,46 @@ class PgProcessingRepository:
                 )
         except DBAPIError as exc:
             translate_db_error(exc)
+
+    def chunks_for_scope(
+        self, ctx: AccessContext, scope: ResolvedScope
+    ) -> tuple[RetrievedChunk, ...]:
+        run_ids = [d.run_id for d in scope.documents]
+        if not run_ids:
+            return ()
+        rows = self._conn.execute(
+            text(
+                """
+                SELECT id, block_id, document_id, run_id, position,
+                       content, start_char, end_char, anchor
+                FROM findocs.chunks
+                WHERE workspace_id = :ws AND run_id = ANY(:run_ids)
+                ORDER BY document_id ASC, position ASC
+                """
+            ),
+            {"ws": ctx.workspace_id, "run_ids": run_ids},
+        ).all()
+        return tuple(
+            RetrievedChunk(
+                chunk_id=r.id,
+                block_id=r.block_id,
+                document_id=r.document_id,
+                run_id=r.run_id,
+                position=r.position,
+                content=r.content,
+                start_char=r.start_char,
+                end_char=r.end_char,
+                anchor=Anchor(
+                    kind=r.anchor["kind"],
+                    page=r.anchor.get("page"),
+                    paragraph=r.anchor.get("paragraph"),
+                    section=tuple(r.anchor.get("section", ())),
+                    table=r.anchor.get("table"),
+                    row=r.anchor.get("row"),
+                ),
+                score=0.0,
+                rank=0,
+                retriever="lexical",
+            )
+            for r in rows
+        )
