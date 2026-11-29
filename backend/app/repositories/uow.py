@@ -15,11 +15,11 @@ from app.repositories.auth import (
 )
 from app.repositories.blobs import PgBlobRecordRepository
 from app.repositories.chats import PgChatRepository
-from app.repositories.scope import PgScopeResolver
 from app.repositories.documents import PgDocumentRepository
 from app.repositories.gc import PgAuditRepository, PgDeletionJournalRepository
 from app.repositories.jobs import PgJobRepository
 from app.repositories.processing import PgProcessingRepository
+from app.repositories.scope import PgScopeResolver
 
 
 class UnitOfWork:

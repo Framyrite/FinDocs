@@ -13,9 +13,9 @@ from sqlalchemy.exc import DBAPIError
 from app.domain.chats import ResolvedScope, RetrievedChunk
 from app.domain.common import AccessContext
 from app.domain.documents import ProcessingRunResult, PublishOutcome
-from app.domain.processing import Anchor
 from app.domain.exceptions import LeaseLost
 from app.domain.jobs import JobLease
+from app.domain.processing import Anchor
 from app.repositories.errors import translate_db_error
 
 
