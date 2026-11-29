@@ -1,0 +1,79 @@
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from uuid import UUID
+
+from sqlalchemy import Engine, text
+from sqlalchemy.engine import Connection
+
+from app.repositories.auth import (
+    PgSessionRepository,
+    PgThrottleRepository,
+    PgTokenRepository,
+    PgUserRepository,
+)
+from app.repositories.blobs import PgBlobRecordRepository
+from app.repositories.documents import PgDocumentRepository
+from app.repositories.processing import PgProcessingRepository
+
+
+class UnitOfWork:
+    """Единица работы для PR A2 + A4 (одна явная транзакция)."""
+
+    def __init__(self, conn: Connection) -> None:
+        self.conn = conn
+        self.users = PgUserRepository(conn)
+        self.sessions = PgSessionRepository(conn)
+        self.tokens = PgTokenRepository(conn)
+        self.throttle = PgThrottleRepository(conn)
+        self.blobs = PgBlobRecordRepository(conn)
+        self.documents = PgDocumentRepository(conn)
+        self.processing = PgProcessingRepository(conn)
+        self._committed = False
+
+    def commit(self) -> None:
+        self.conn.commit()
+        self._committed = True
+
+    def rollback(self) -> None:
+        self.conn.rollback()
+
+
+class UnitOfWorkFactory:
+    """Фабрика транзакций: begin(user_id) для findocs_app и begin_service() для findocs_worker."""
+
+    def __init__(self, app_engine: Engine, worker_engine: Engine | None = None) -> None:
+        self._app_engine = app_engine
+        self._worker_engine = worker_engine
+
+    @contextmanager
+    def begin(self, user_id: UUID | None = None) -> Iterator[UnitOfWork]:
+        with self._app_engine.connect() as conn:
+            uow = UnitOfWork(conn)
+            try:
+                if user_id is not None:
+                    conn.execute(
+                        text("SELECT set_config('findocs.user_id', :uid, true)"),
+                        {"uid": str(user_id)},
+                    )
+                yield uow
+                if not uow._committed:
+                    conn.rollback()
+            except Exception:
+                conn.rollback()
+                raise
+
+    @contextmanager
+    def begin_service(self) -> Iterator[UnitOfWork]:
+        if self._worker_engine is None:
+            raise RuntimeError("worker_engine is not configured")
+        with self._worker_engine.connect() as conn:
+            uow = UnitOfWork(conn)
+            try:
+                yield uow
+                if not uow._committed:
+                    conn.rollback()
+            except Exception:
+                conn.rollback()
+                raise
