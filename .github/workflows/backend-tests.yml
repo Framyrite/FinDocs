@@ -61,7 +61,7 @@ jobs:
       - name: Check OpenAPI contract (incremental)
         run: |
           python -c "import json; from app.main import create_app; print(json.dumps(create_app().openapi()))" > /tmp/app.json
-          python ../scripts/check_openapi_contract.py --contract ../docs/mvp2.0/openapi.yaml --app-spec /tmp/app.json --require-through none
+          python ../scripts/check_openapi_contract.py --contract ../docs/mvp2.0/openapi.yaml --app-spec /tmp/app.json --require-through "${{ vars.CONTRACT_REQUIRED_INCREMENT || 'none' }}"
 
       - name: Download tokenizer for TXT tests
         run: |
@@ -124,5 +124,10 @@ jobs:
           psql -v ON_ERROR_STOP=1 -d postgres -c "DROP DATABASE IF EXISTS findocs" -c "CREATE DATABASE findocs"
           psql -v ON_ERROR_STOP=1 -d findocs -f ../docs/mvp2.0/sql/00_bootstrap.sql
           alembic upgrade head
+          alembic current | grep -q "0003_chats"
+          psql -v ON_ERROR_STOP=1 -d findocs -tAc "SELECT to_regclass('findocs.users'), to_regclass('findocs.chats')" | grep -qx "findocs.users|findocs.chats"
           alembic downgrade base
+          psql -v ON_ERROR_STOP=1 -d findocs -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'findocs' AND table_name IN ('users', 'chats')" | grep -qx "0"
           alembic upgrade head
+          alembic current | grep -q "0003_chats"
+          psql -v ON_ERROR_STOP=1 -d findocs -tAc "SELECT to_regclass('findocs.users'), to_regclass('findocs.chats')" | grep -qx "findocs.users|findocs.chats"
