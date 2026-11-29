@@ -305,7 +305,7 @@ class PgProcessingRepository:
         self._verify_lease(lease, now)
         try:
             if retryable and lease.attempt < lease.max_attempts:
-                delay = timedelta(seconds=min(300, 15 * (2 ** (lease.attempt - 1))))
+                delay = timedelta(seconds=30 * (4 ** max(0, lease.attempt - 1)))
                 self._conn.execute(
                     text(
                         """

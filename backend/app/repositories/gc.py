@@ -84,6 +84,8 @@ class BlobGarbageCollector:
                 deleted += 1
 
             uow.commit()
+        if hasattr(blob_storage, "cleanup_temp_files"):
+            blob_storage.cleanup_temp_files()
         return deleted
 
 

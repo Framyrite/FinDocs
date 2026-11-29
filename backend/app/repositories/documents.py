@@ -371,9 +371,10 @@ class PgDocumentRepository:
                     """
                     INSERT INTO findocs.jobs (
                         id, kind, dedup_key, workspace_id, document_id, status,
-                        created_at, updated_at
+                        max_attempts, created_at, updated_at
                     ) VALUES (
-                        :jid, 'purge_document', :dedup, :ws, :doc_id, 'queued', :now, :now
+                        :jid, 'purge_document', :dedup, :ws, :doc_id, 'queued',
+                        5, :now, :now
                     )
                     ON CONFLICT (dedup_key) WHERE status IN ('queued', 'running') DO NOTHING
                     """

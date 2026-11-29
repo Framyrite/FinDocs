@@ -14,6 +14,15 @@ from app.domain.jobs import JobKind, JobLease
 from app.repositories.errors import translate_db_error
 
 
+def _backoff_for_attempt(attempt: int) -> timedelta:
+    # 30s, 2m (120s), 8m (480s) по architecture2.0.md §7.7
+    return timedelta(seconds=30 * (4 ** max(0, attempt - 1)))
+
+
+def _default_max_attempts(kind: JobKind) -> int:
+    return 5 if kind in ("purge_document", "purge_workspace") else 3
+
+
 class PgJobRepository:
     """Очередь задач PostgreSQL с fencing-арендой (claim/heartbeat/reap — own tx)."""
 
@@ -22,7 +31,7 @@ class PgJobRepository:
         conn: Connection,
         *,
         worker_engine: Engine | None = None,
-        lease_ttl: timedelta = timedelta(minutes=5),
+        lease_ttl: timedelta = timedelta(minutes=10),
     ) -> None:
         self._conn = conn
         self._worker_engine = worker_engine
@@ -37,19 +46,21 @@ class PgJobRepository:
         workspace_id: UUID | None,
         document_id: UUID | None,
         payload: Mapping[str, Any] = {},
+        max_attempts: int | None = None,
     ) -> UUID:
         now = datetime.now(UTC)
         job_id = uuid4()
+        attempts_limit = max_attempts if max_attempts is not None else _default_max_attempts(kind)
         try:
             self._conn.execute(
                 text(
                     """
                     INSERT INTO findocs.jobs (
                         id, kind, dedup_key, workspace_id, document_id,
-                        payload, status, created_at, updated_at
+                        payload, status, max_attempts, created_at, updated_at
                     ) VALUES (
                         :id, :kind, :dedup_key, :ws, :doc_id,
-                        CAST(:payload AS jsonb), 'queued', :now, :now
+                        CAST(:payload AS jsonb), 'queued', :max_attempts, :now, :now
                     )
                     """
                 ),
@@ -60,6 +71,7 @@ class PgJobRepository:
                     "ws": workspace_id,
                     "doc_id": document_id,
                     "payload": json.dumps(dict(payload)),
+                    "max_attempts": attempts_limit,
                     "now": now,
                 },
             )
@@ -142,6 +154,7 @@ class PgJobRepository:
                       AND lease_token = :token
                       AND status = 'running'
                       AND lease_until > :now
+                      AND cancel_requested = false
                     """
                 ),
                 {
@@ -180,7 +193,7 @@ class PgJobRepository:
             for r in rows:
                 count += 1
                 if r.attempts < r.max_attempts:
-                    delay = timedelta(seconds=min(300, 15 * (2 ** max(0, r.attempts - 1))))
+                    delay = _backoff_for_attempt(r.attempts)
                     conn.execute(
                         text(
                             """

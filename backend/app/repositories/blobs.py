@@ -183,6 +183,18 @@ class LocalBlobStorage:
         f = self.open(key)
         return _RangeFile(f, start, end)
 
+    def cleanup_temp_files(self, max_age: timedelta = timedelta(hours=24)) -> int:
+        tmp_dir = self._root / "_tmp"
+        if not tmp_dir.exists():
+            return 0
+        cutoff = datetime.now(UTC).timestamp() - max_age.total_seconds()
+        removed = 0
+        for p in tmp_dir.iterdir():
+            if p.is_file() and p.stat().st_mtime <= cutoff:
+                p.unlink(missing_ok=True)
+                removed += 1
+        return removed
+
     def delete(self, key: BlobKey) -> None:
         target = self._resolve_safe_path(key)
         try:
