@@ -94,6 +94,7 @@ class PgJobRepository:
                         SELECT id
                         FROM findocs.jobs
                         WHERE status = 'queued'
+                          AND cancel_requested = false
                           AND kind = ANY(:kinds)
                           AND run_after <= :now
                         ORDER BY run_after ASC, created_at ASC
@@ -178,7 +179,7 @@ class PgJobRepository:
             rows = conn.execute(
                 text(
                     """
-                    SELECT id, kind, attempts, max_attempts, document_id
+                    SELECT id, kind, attempts, max_attempts, document_id, cancel_requested
                     FROM findocs.jobs
                     WHERE status = 'running' AND lease_until <= :now
                     ORDER BY lease_until ASC
@@ -192,7 +193,23 @@ class PgJobRepository:
             count = 0
             for r in rows:
                 count += 1
-                if r.attempts < r.max_attempts:
+                if r.cancel_requested:
+                    conn.execute(
+                        text(
+                            """
+                            UPDATE findocs.jobs
+                            SET status = 'cancelled',
+                                lease_token = NULL,
+                                lease_until = NULL,
+                                locked_by = NULL,
+                                finished_at = :now,
+                                updated_at = :now
+                            WHERE id = :jid
+                            """
+                        ),
+                        {"jid": r.id, "now": now},
+                    )
+                elif r.attempts < r.max_attempts:
                     delay = _backoff_for_attempt(r.attempts)
                     conn.execute(
                         text(

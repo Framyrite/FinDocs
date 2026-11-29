@@ -209,6 +209,7 @@ class ChatRepository(Protocol):
         uow: Any,
         ctx: AccessContext,
         *,
+        q: str | None = None,
         status: Literal["active", "archived"] | None = None,
         limit: int = 50,
         after: CursorKey | None = None,

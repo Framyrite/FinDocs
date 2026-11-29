@@ -230,7 +230,7 @@ class PgDocumentRepository:
 
         sort_col = {
             "created_at": "d.created_at",
-            "filename": "d.filename",
+            "filename": "lower(d.filename)",
             "size_bytes": "d.size_bytes",
         }[query.sort]
         direction = "ASC" if query.order == "asc" else "DESC"
@@ -255,7 +255,9 @@ class PgDocumentRepository:
         next_key: CursorKey | None = None
         if has_more and items:
             last = items[-1]
-            sort_val = getattr(last, query.sort)
+            sort_val = (
+                last.filename.lower() if query.sort == "filename" else getattr(last, query.sort)
+            )
             next_key = CursorKey(sort_value=sort_val, id=last.id)
 
         return Page(items=items, next_key=next_key, total=total)

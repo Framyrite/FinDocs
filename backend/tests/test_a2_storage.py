@@ -423,3 +423,125 @@ def test_concurrent_quota_and_document_gone(uow_factory: UnitOfWorkFactory, tmp_
         )
         uow.commit()
     assert outcome.value == "document_gone"
+
+
+def test_filename_case_insensitive_sort_and_delete_vs_publish_race(
+    uow_factory: UnitOfWorkFactory, tmp_path: Path
+) -> None:
+    uid = uuid4()
+    ws_id = uuid4()
+    now = datetime.now(UTC)
+
+    with uow_factory.begin() as uow:
+        uow.users.create_with_personal_workspace(
+            user_id=uid,
+            workspace_id=ws_id,
+            email=f"a2-sort-{uuid4().hex[:8]}@findocs.example",
+            password_hash="argon2id$demo",
+            recovery_code_hash=_sha256("K7QM-2XRT-9WHE-4NPA-C8VD"),
+            display_name="Сортировка",
+            now=now,
+        )
+        uow.commit()
+
+    ctx = AccessContext(user_id=uid, workspace_id=ws_id, role="owner", workspace_status="active")
+    storage = LocalBlobStorage(tmp_path)
+    limits = DocumentLimits(max_documents=10, max_storage_bytes=102400)
+
+    names = ["Beta.txt", "alpha.txt", "gamma.txt"]
+    doc_ids = [uuid4() for _ in names]
+    for did, name in zip(doc_ids, names, strict=True):
+        key = BlobKey(ws_id, did, "original")
+        with uow_factory.begin(uid) as uow:
+            uow.blobs.reserve(uow, key, ws_id, timedelta(hours=1))
+            uow.commit()
+        with storage.open_writer(key, max_bytes=1024) as w:
+            w.write(b"text")
+            info = w.finish()
+        with uow_factory.begin(uid) as uow:
+            uow.documents.create(
+                ctx,
+                NewDocument(
+                    id=did,
+                    workspace_id=ws_id,
+                    folder_id=None,
+                    uploaded_by=uid,
+                    filename=name,
+                    format="txt",
+                    blob=info,
+                ),
+                limits,
+            )
+            uow.commit()
+
+    # Проверка сортировки lower(filename) ASC с курсором
+    with uow_factory.begin(uid) as uow:
+        p1 = uow.documents.list(ctx, DocumentQuery(sort="filename", order="asc", limit=2))
+        assert [d.filename for d in p1.items] == ["alpha.txt", "Beta.txt"]
+        assert p1.next_key is not None and p1.next_key.sort_value == "beta.txt"
+        p2 = uow.documents.list(
+            ctx, DocumentQuery(sort="filename", order="asc", limit=2, after=p1.next_key)
+        )
+        assert [d.filename for d in p2.items] == ["gamma.txt"]
+
+    # Конкурентный вызов soft_delete и publish_run на одном документе -> без deadlock
+    target_id = doc_ids[0]
+    run_id = uuid4()
+    tok = uuid4()
+    with uow_factory.begin_service() as uow:
+        jid = uow.conn.execute(
+            text(
+                "UPDATE findocs.jobs SET status = 'running', lease_token = :tok, "
+                "lease_until = :lu, attempts = 1 WHERE document_id = :doc_id RETURNING id"
+            ),
+            {"tok": tok, "lu": now + timedelta(minutes=10), "doc_id": target_id},
+        ).scalar_one()
+        uow.commit()
+
+    ext_key = BlobKey(ws_id, target_id, "extracted_text", run_id=run_id)
+    with uow_factory.begin_service() as uow:
+        uow.blobs.reserve(uow, ext_key, ws_id, timedelta(hours=1))
+        uow.commit()
+    with storage.open_writer(ext_key, max_bytes=1024) as w:
+        w.write(b"text")
+        ext_info = w.finish()
+
+    lease = JobLease(
+        job_id=jid,
+        kind="process_document",
+        lease_token=tok,
+        attempt=1,
+        max_attempts=3,
+        lease_until=now + timedelta(minutes=10),
+        workspace_id=ws_id,
+        document_id=target_id,
+        payload={"mode": "initial"},
+    )
+    payload = ProcessingRunResult(
+        run_id=run_id,
+        result=_make_result(target_id, "text"),
+        extracted_text_blob=ext_info,
+        embeddings={},
+        stats={},
+    )
+    barrier = Barrier(2)
+
+    def _do_delete() -> str:
+        barrier.wait()
+        with uow_factory.begin(uid) as uow:
+            uow.documents.soft_delete(ctx, target_id)
+            uow.commit()
+        return "deleted"
+
+    def _do_publish() -> str:
+        barrier.wait()
+        with uow_factory.begin_service() as uow:
+            res = uow.processing.publish_run(uow, lease, payload)
+            uow.commit()
+            return res.value
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_del = pool.submit(_do_delete)
+        f_pub = pool.submit(_do_publish)
+        assert f_del.result() == "deleted"
+        assert f_pub.result() in ("published", "document_gone")

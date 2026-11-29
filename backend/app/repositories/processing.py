@@ -42,8 +42,6 @@ class PgProcessingRepository:
 
     def publish_run(self, uow: Any, lease: JobLease, run: ProcessingRunResult) -> PublishOutcome:
         now = datetime.now(UTC)
-        self._verify_lease(lease, now)
-
         doc_id = run.result.document_id
         if lease.document_id is not None and lease.document_id != doc_id:
             raise IntegrityViolation(
@@ -62,6 +60,7 @@ class PgProcessingRepository:
                 "BlobKey extracted_text не соответствует документу или run_id.",
             )
 
+        # Единый порядок блокировок с soft_delete: сначала documents, затем jobs.
         doc_row = self._conn.execute(
             text(
                 """
@@ -73,6 +72,8 @@ class PgProcessingRepository:
             ),
             {"doc_id": doc_id},
         ).one_or_none()
+
+        self._verify_lease(lease, now)
 
         if doc_row is not None:
             if lease.workspace_id is not None and lease.workspace_id != doc_row.workspace_id:
@@ -302,6 +303,11 @@ class PgProcessingRepository:
 
     def mark_failed(self, uow: Any, lease: JobLease, error_code: str, retryable: bool) -> None:
         now = datetime.now(UTC)
+        if lease.document_id is not None:
+            self._conn.execute(
+                text("SELECT id FROM findocs.documents WHERE id = :doc_id FOR UPDATE"),
+                {"doc_id": lease.document_id},
+            )
         self._verify_lease(lease, now)
         try:
             if retryable and lease.attempt < lease.max_attempts:

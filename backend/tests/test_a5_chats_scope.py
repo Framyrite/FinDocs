@@ -281,6 +281,8 @@ def test_chats_scope_t1_t2_idempotency_isolation_and_redaction(
         assert uow.chats.list_chats(uow, ctx2).items == ()
 
     with uow_factory.begin(u1) as uow:
+        assert len(uow.chats.list_chats(uow, ctx1, q="Чат").items) == 1
+        assert uow.chats.list_chats(uow, ctx1, q="Несуществующий").items == ()
         upd = uow.chats.update_chat(uow, ctx1, chat_id, version=1, title="Аренда 2026")
         assert upd.version == 2 and upd.title_source == "user"
         uow.commit()
@@ -307,7 +309,8 @@ def test_chats_scope_t1_t2_idempotency_isolation_and_redaction(
                 )
                 uow.commit()
             return "ok"
-        except ConflictError:
+        except ConflictError as exc:
+            assert exc.code in ("idempotency_conflict", "chat_busy")
             return "conflict"
 
     with ThreadPoolExecutor(max_workers=2) as pool:

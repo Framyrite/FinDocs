@@ -116,6 +116,7 @@ class PgChatRepository:
         uow: Any,
         ctx: AccessContext,
         *,
+        q: str | None = None,
         status: Literal["active", "archived"] | None = None,
         limit: int = 50,
         after: CursorKey | None = None,
@@ -126,6 +127,10 @@ class PgChatRepository:
             "owner": ctx.user_id,
             "limit": limit + 1,
         }
+        if q:
+            escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            where.append("c.title ILIKE :q ESCAPE '\\'")
+            params["q"] = f"%{escaped}%"
         if status is not None:
             where.append("c.status = :status")
             params["status"] = status
