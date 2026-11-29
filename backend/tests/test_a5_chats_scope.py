@@ -223,7 +223,14 @@ def test_chats_scope_t1_t2_idempotency_isolation_and_redaction(
         uow.conn.execute(
             text(
                 "INSERT INTO findocs.workspace_members (workspace_id, user_id, role, added_by) "
-                "VALUES (:ws, :u1, 'owner', :u1), (:ws, :u2, 'editor', :u1)"
+                "VALUES (:ws, :u1, 'owner', :u1)"
+            ),
+            {"ws": ws_id, "u1": u1},
+        )
+        uow.conn.execute(
+            text(
+                "INSERT INTO findocs.workspace_members (workspace_id, user_id, role, added_by) "
+                "VALUES (:ws, :u2, 'editor', :u1)"
             ),
             {"ws": ws_id, "u1": u1, "u2": u2},
         )
