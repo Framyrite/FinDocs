@@ -35,8 +35,19 @@ def create_alpha_app(
         if config.llm_provider == "mock":
             return True
         async with httpx.AsyncClient(timeout=2, trust_env=False) as client:
-            response = await client.get(f"{str(config.ollama_base_url).rstrip('/')}/api/tags")
-        return response.is_success
+            response = await client.post(
+                f"{str(config.ollama_base_url).rstrip('/')}/api/show",
+                json={"model": config.llm_model},
+            )
+        if not response.is_success:
+            return False
+        model = response.json()
+        if not isinstance(model, dict) or not isinstance(model.get("details"), dict):
+            return False
+        capabilities = model.get("capabilities")
+        return capabilities is None or (
+            isinstance(capabilities, list) and "completion" in capabilities
+        )
 
     application = FastAPI(
         title="FinDocs API",

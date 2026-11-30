@@ -207,6 +207,15 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                     repeat = repeat_future.result(timeout=5)
                     assert repeat.status_code == 409
                     assert repeat.json()["error"]["code"] == "message_in_progress"
+                    other_key = http.post(
+                        messages,
+                        headers=headers,
+                        json=question | {"client_message_id": str(uuid4())},
+                    )
+                    assert other_key.status_code == 409
+                    busy = other_key.json()["error"]
+                    assert busy["code"] == "chat_busy"
+                    assert busy["details"]["retry_after_seconds"] > 0
                     changed = http.post(
                         messages,
                         headers=headers,

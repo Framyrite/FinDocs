@@ -106,6 +106,8 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
                 details["current_version"] = exc.current_version
             elif isinstance(exc, QuotaExceeded):
                 details.update(limit=exc.limit, used=exc.used)
+            elif code == "chat_busy":
+                details["retry_after_seconds"] = 1
         elif isinstance(exc, BlobTooLarge):
             status, code = 413, "payload_too_large"
         elif isinstance(exc, StorageUnavailable):

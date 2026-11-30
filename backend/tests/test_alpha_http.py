@@ -222,3 +222,41 @@ def test_alpha_proxy_headers_are_used_only_for_trusted_peers():
         assert untrusted.post("/api/v1/auth/login", headers=headers).json() == {
             "network": "203.0.113.0/24"
         }
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expected"),
+    [
+        (200, {"details": {}, "capabilities": ["completion"]}, "ok"),
+        (404, {"error": "model not found"}, "degraded"),
+        (200, {"details": {}, "capabilities": ["embedding"]}, "degraded"),
+        (200, [], "degraded"),
+    ],
+)
+def test_readiness_checks_the_configured_ollama_model(monkeypatch, status, body, expected):
+    import json
+
+    import httpx
+
+    from app.api.alpha_health import PersistenceHealth
+
+    async def healthy_storage():
+        return PersistenceHealth("ok", "ok", "ok")
+
+    def respond(request):
+        assert request.method == "POST"
+        assert request.url.path == "/api/show"
+        assert json.loads(request.content) == {"model": "qwen-test:4b"}
+        return httpx.Response(status, json=body)
+
+    client_class = httpx.AsyncClient
+
+    def ollama_client(**kwargs):
+        return client_class(transport=httpx.MockTransport(respond), **kwargs)
+
+    monkeypatch.setattr("app.alpha.httpx.AsyncClient", ollama_client)
+    settings = AlphaSettings(llm_provider="ollama", llm_model="qwen-test:4b")
+    with TestClient(create_alpha_app(settings, check_persistence=healthy_storage)) as client:
+        response = client.get("/api/ready")
+    assert response.status_code == 200
+    assert response.json()["status"] == expected

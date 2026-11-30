@@ -227,7 +227,12 @@ class MemoryChats:
         if chat.status != "active":
             raise ApiError(409, "chat_archived", "Чат в архиве.")
         if chat.generating():
-            raise ApiError(409, "chat_busy", "Чат уже готовит ответ.")
+            raise ApiError(
+                409,
+                "chat_busy",
+                "Чат уже готовит ответ.",
+                details={"retry_after_seconds": 1},
+            )
 
         documents = self.resolve_scope(chat, request.scope)
         if row is None:
