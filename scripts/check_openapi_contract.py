@@ -44,7 +44,7 @@ def operations(spec: dict, prefix: str = "") -> dict[tuple[str, str], dict]:
         if prefix:
             if not raw_path.startswith(prefix):
                 continue  # маршруты вне /api (legacy MVP 1.0, docs) контрактом v1 не покрываются
-            path = raw_path[len(prefix):] or "/"
+            path = raw_path[len(prefix) :] or "/"
         else:
             path = raw_path
         common = item.get("parameters", [])
@@ -86,14 +86,46 @@ def success_codes(op: dict) -> set[str]:
     return {code for code in (op.get("responses") or {}) if code.startswith("2")}
 
 
+def _infer_const_types(node: object) -> None:
+    if isinstance(node, dict):
+        if "const" in node and "type" not in node:
+            val = node["const"]
+            if isinstance(val, bool):
+                node["type"] = "boolean"
+            elif isinstance(val, int):
+                node["type"] = "integer"
+            elif isinstance(val, float):
+                node["type"] = "number"
+            elif isinstance(val, str):
+                node["type"] = "string"
+        for v in node.values():
+            _infer_const_types(v)
+    elif isinstance(node, list):
+        for item in node:
+            _infer_const_types(item)
+
+
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--contract", type=Path, required=True)
     ap.add_argument("--app-spec", type=Path, required=True, help="JSON/YAML из app.openapi()")
-    ap.add_argument("--app-prefix", default="/api", help="префикс маршрутов приложения = servers[0].url контракта")
-    ap.add_argument("--require-through", default="none", choices=("none",) + INCREMENTS,
-                    help="последний ЗАВЕРШЁННЫЙ инкремент: его операции обязаны быть реализованы")
-    ap.add_argument("--out", type=Path, help="куда записать контракт, сокращённый до реализованных операций")
+    ap.add_argument(
+        "--app-prefix",
+        default="/api",
+        help="префикс маршрутов приложения = servers[0].url контракта",
+    )
+    ap.add_argument(
+        "--require-through",
+        default="none",
+        choices=("none",) + INCREMENTS,
+        help="последний ЗАВЕРШЁННЫЙ инкремент: его операции обязаны быть реализованы",
+    )
+    ap.add_argument(
+        "--out", type=Path, help="куда записать контракт, сокращённый до реализованных операций"
+    )
+    ap.add_argument("--app-out", type=Path, help="app-spec без --app-prefix для oasdiff")
     args = ap.parse_args()
 
     try:
@@ -109,7 +141,9 @@ def main() -> int:
     pending: list[str] = []
 
     for key in sorted(a_ops.keys() - c_ops.keys(), key=lambda k: (k[1], k[0])):
-        errors.append(f"недокументированная операция приложения: {key[0].upper()} {args.app_prefix}{key[1]}")
+        errors.append(
+            f"недокументированная операция приложения: {key[0].upper()} {args.app_prefix}{key[1]}"
+        )
 
     for key, op in sorted(c_ops.items(), key=lambda kv: (kv[0][1], kv[0][0])):
         label = f"{key[0].upper()} {key[1]} ({op.get('operationId')})"
@@ -119,16 +153,22 @@ def main() -> int:
             continue
         if key not in a_ops:
             if INCREMENTS.index(increment) <= required_rank:
-                errors.append(f"не реализована операция завершённого инкремента {increment}: {label}")
+                errors.append(
+                    f"не реализована операция завершённого инкремента {increment}: {label}"
+                )
             else:
                 pending.append(f"{increment}: {label}")
             continue
         app_op = a_ops[key]
         if app_op.get("operationId") != op.get("operationId"):
-            errors.append(f"operationId: контракт {op.get('operationId')!r}, приложение {app_op.get('operationId')!r} — {label}")
+            errors.append(
+                f"operationId: контракт {op.get('operationId')!r}, приложение {app_op.get('operationId')!r} — {label}"
+            )
         cp, ap_ = param_set(contract, op), param_set(app, app_op)
         if cp != ap_:
-            errors.append(f"параметры {label}: только в контракте {sorted(cp - ap_)}, только в приложении {sorted(ap_ - cp)}")
+            errors.append(
+                f"параметры {label}: только в контракте {sorted(cp - ap_)}, только в приложении {sorted(ap_ - cp)}"
+            )
         cb, ab = body_signature(contract, op), body_signature(app, app_op)
         if cb != ab:
             errors.append(f"тело запроса {label}: контракт {cb}, приложение {ab}")
@@ -138,6 +178,7 @@ def main() -> int:
 
     if args.out:
         implemented = copy.deepcopy(contract)
+        _infer_const_types(implemented)
         for path in list(implemented["paths"]):
             item = implemented["paths"][path]
             for method in METHODS:
@@ -145,10 +186,33 @@ def main() -> int:
                     del item[method]
             if not any(m in item for m in METHODS):
                 del implemented["paths"][path]
-        args.out.write_text(yaml.safe_dump(implemented, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        args.out.write_text(
+            yaml.safe_dump(implemented, allow_unicode=True, sort_keys=False), encoding="utf-8"
+        )
 
-    print(f"контракт: {len(c_ops)} операций; реализовано: {len(c_ops.keys() & a_ops.keys())}; "
-          f"обязательны по --require-through={args.require_through}")
+    if args.app_out:
+        normalized_app = copy.deepcopy(app)
+        norm_paths: dict[str, dict] = {}
+        for raw_path, item in (normalized_app.get("paths") or {}).items():
+            if args.app_prefix:
+                if not raw_path.startswith(args.app_prefix):
+                    continue
+                path = raw_path[len(args.app_prefix) :] or "/"
+            else:
+                path = raw_path
+            norm_paths[path] = item
+        normalized_app["paths"] = norm_paths
+        if args.app_prefix:
+            normalized_app["servers"] = [{"url": args.app_prefix}]
+        args.app_out.write_text(
+            json.dumps(normalized_app, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+    print(
+        f"контракт: {len(c_ops)} операций; реализовано: {len(c_ops.keys() & a_ops.keys())}; "
+        f"обязательны по --require-through={args.require_through}"
+    )
     if pending:
         print(f"ещё не реализованы (допустимо, инкремент не завершён): {len(pending)}")
         for line in pending:

@@ -1,0 +1,9 @@
+{
+  "status": "ok",
+  "checks": {
+    "db": "ok",
+    "migrations": "ok",
+    "storage": "ok",
+    "llm": "ok"
+  }
+}
