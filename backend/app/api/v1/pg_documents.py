@@ -55,7 +55,7 @@ def build_pg_document_routes(
     def list_workspaces(request: Request):
         user = request.state.session.user_id
         with factory.begin(user) as uow:
-            return [workspace_view(row) for row in workspace_rows(uow, user)]
+            return {"items": [workspace_view(row) for row in workspace_rows(uow, user)]}
 
     @router.get("/workspaces/{workspace_id}", operation_id="getWorkspace")
     def get_workspace(request: Request, workspace_id: UUID):

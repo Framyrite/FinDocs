@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
 
+from app.llm.generation import HistoryTurn
+
 
 class ScopeInputError(ValueError):
     def __init__(self, code: str, message: str) -> None:
@@ -58,3 +60,18 @@ def normalize_question(question: str, scope: Scope | None, use_history: bool) ->
     if scope is None:
         raise ScopeInputError("scope_required", "Выбери область поиска.")
     return NormalizedQuestion(question, scope.normalized(), use_history)
+
+
+def history_dependencies(
+    history: list[tuple[HistoryTurn, tuple[UUID, ...] | set[UUID]]],
+    prompt_turns: tuple[HistoryTurn, ...],
+    *,
+    used_for_search: bool,
+) -> set[UUID]:
+    """Record the turns actually sent or used to expand the search question."""
+    return {
+        document_id
+        for index, (turn, documents) in enumerate(history)
+        if (index == 0 and used_for_search) or any(turn is retained for retained in prompt_turns)
+        for document_id in documents
+    }

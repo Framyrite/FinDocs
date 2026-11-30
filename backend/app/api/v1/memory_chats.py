@@ -14,7 +14,7 @@ from app.api.v1.auth import Input
 from app.api.v1.cursors import CursorBinding
 from app.api.v1.memory_documents import MemoryDocuments, page
 from app.auth.alpha import now, timestamp
-from app.chat.alpha_requests import Scope, ScopeInputError, normalize_question
+from app.chat.alpha_requests import Scope, ScopeInputError, history_dependencies, normalize_question
 from app.chat.alpha_sources import build_alpha_sources
 from app.domain.retrieval import RetrievedChunk
 from app.llm.errors import LLMTimeout, LLMUnavailable
@@ -195,8 +195,6 @@ class MemoryChats:
         )
 
     async def ask(self, chat: Chat, body: Question):
-        if chat.status != "active":
-            raise ApiError(409, "chat_archived", "Чат в архиве.")
         payload = body.scope
         if payload is not None and (
             payload.type == "folders"
@@ -226,6 +224,8 @@ class MemoryChats:
                     "Ответ готовится.",
                     details={"retry_after_seconds": 1},
                 )
+        if chat.status != "active":
+            raise ApiError(409, "chat_archived", "Чат в архиве.")
         if chat.generating():
             raise ApiError(409, "chat_busy", "Чат уже готовит ответ.")
 
@@ -281,7 +281,6 @@ class MemoryChats:
         chat.version += 1
         allowed = {doc.id for doc in documents}
         history = []
-        history_context: set[UUID] = set()
         query = request.question
         budget = 1500
         if body.use_history:
@@ -297,26 +296,32 @@ class MemoryChats:
                 prior = previous.user.payload["content"]
                 size = len(prior) + len(answer["content"])
                 if size <= budget:
-                    history.append(HistoryTurn(prior, answer["content"]))
-                    history_context.update(previous.context)
+                    history.append((HistoryTurn(prior, answer["content"]), previous.context))
                     budget -= size
                     if len(history) == 2:
                         break
-            if history and len(set(normalize_stems(query))) < 6:
-                query += " " + history[0].question
+        expanded = bool(history and len(set(normalize_stems(query))) < 6)
+        if expanded:
+            query += " " + history[0][0].question
 
         assistant = row.assistant.payload
         sources = ()
         answer = "В выбранных документах недостаточно информации."
         try:
             fragments = await asyncio.to_thread(self.retrieve, documents, query)
-            context = {fragment.chunk.document_id for fragment in fragments}
+            context = history_dependencies(history, (), used_for_search=expanded)
             if fragments:
-                context.update(history_context)
-                prompt = GenerationRequest(request.question, fragments, tuple(reversed(history)))
+                prompt = GenerationRequest(
+                    request.question, fragments, tuple(turn for turn, _ in reversed(history))
+                )
                 prepare = getattr(self.llm, "prepare_generation", None)
                 if prepare is not None:
                     prompt = prepare(prompt)
+                context.update(fragment.chunk.document_id for fragment in prompt.fragments)
+                if prompt.fragments:
+                    context.update(
+                        history_dependencies(history, prompt.history, used_for_search=False)
+                    )
                 async with self.semaphore:
                     result = await asyncio.to_thread(self.llm.generate, prompt)
                 sources = build_alpha_sources(

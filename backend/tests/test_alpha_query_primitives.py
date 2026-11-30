@@ -62,3 +62,16 @@ def test_missing_or_empty_scope_is_rejected_as_a_whole(scope, code):
     with pytest.raises(ScopeInputError) as err:
         normalize_question("Вопрос?", scope, False)
     assert err.value.code == code
+
+
+def test_history_dependencies_drop_unused_turns_but_keep_the_search_turn():
+    from app.chat.alpha_requests import history_dependencies
+    from app.llm.generation import HistoryTurn
+
+    old, used, omitted = uuid4(), uuid4(), uuid4()
+    search = HistoryTurn("Уточняющий вопрос", "Первый ответ")
+    retained = HistoryTurn("Другой вопрос", "Документ в промпте")
+    excluded = HistoryTurn("Лишний вопрос", "Документ вне промпта")
+    items = [(search, (old,)), (retained, (used,)), (excluded, (omitted,))]
+    assert history_dependencies(items, (retained,), used_for_search=True) == {old, used}
+    assert history_dependencies(items, (retained,), used_for_search=False) == {used}

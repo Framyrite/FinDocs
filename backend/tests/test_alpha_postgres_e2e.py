@@ -18,6 +18,7 @@ from app.api.v1.pg_auth import PgAuth
 from app.core.alpha_config import AlphaSettings
 from app.llm.mock import MockLLM
 from app.repositories.blobs import LocalBlobStorage
+from app.repositories.chats import PgChatRepository
 from app.repositories.db import create_db_engine
 from app.repositories.uow import UnitOfWorkFactory
 from app.worker import Worker
@@ -47,7 +48,7 @@ def assert_contract_response(response, method, path):
         ).validate(response.json())
 
 
-def test_postgres_alpha_vertical(tmp_path):
+def test_postgres_alpha_vertical(tmp_path, monkeypatch):
     password = "синтетический пароль 82"
     origin = {"origin": "http://localhost:5173"}
     settings = AlphaSettings(
@@ -63,6 +64,16 @@ def test_postgres_alpha_vertical(tmp_path):
     email = f"alpha-{uuid4()}@example.test"
 
     started, release = Event(), Event()
+    t1_entered, release_t1 = Event(), Event()
+    original_begin = PgChatRepository.begin_generation
+
+    def hold_first_begin(repo, *args, **kwargs):
+        if not t1_entered.is_set():
+            t1_entered.set()
+            assert release_t1.wait(5)
+        return original_begin(repo, *args, **kwargs)
+
+    monkeypatch.setattr(PgChatRepository, "begin_generation", hold_first_begin)
 
     class HeldLLM:
         def generate(self, request):
@@ -79,9 +90,18 @@ def test_postgres_alpha_vertical(tmp_path):
 
     try:
         with client(HeldLLM()) as http, client() as another:
+            seen_operations = set()
+
+            def checked(response, method, path, status=200):
+                assert response.status_code == status, response.text
+                assert_contract_response(response, method, path)
+                seen_operations.add((method, path))
+                return response
+
+            checked(http.get("/api/health"), "get", "/health")
             ready = http.get("/api/ready")
             assert ready.status_code == 200, ready.text
-            assert_contract_response(ready, "get", "/ready")
+            checked(ready, "get", "/ready")
             for index, browser in enumerate((http, another)):
                 response = browser.post(
                     "/api/v1/auth/register",
@@ -93,12 +113,21 @@ def test_postgres_alpha_vertical(tmp_path):
                     },
                 )
                 assert response.status_code == 201, response.text
-                assert_contract_response(response, "post", "/v1/auth/register")
+                checked(response, "post", "/v1/auth/register", 201)
                 if index == 0:
                     account = response.json()
             workspace = f"/api/v1/workspaces/{account['personal_workspace_id']}"
             headers = origin | {"x-csrf-token": account["csrf_token"]}
-            assert http.get("/api/v1/auth/me").status_code == 200
+            checked(http.get("/api/v1/auth/me"), "get", "/v1/auth/me")
+            checked(http.get("/api/v1/workspaces"), "get", "/v1/workspaces")
+            checked(http.get(workspace), "get", "/v1/workspaces/{workspace_id}")
+            checked(
+                http.patch("/api/v1/users/me", headers=headers, json={"display_name": "Автор"}),
+                "patch",
+                "/v1/users/me",
+            )
+            sessions = checked(http.get("/api/v1/auth/sessions"), "get", "/v1/auth/sessions").json()
+            assert len(sessions["items"]) == 1 and sessions["items"][0]["current"]
             assert another.get(workspace).status_code == 404
             data = "Ставка налога составляет 7%."
             response = http.post(
@@ -107,15 +136,20 @@ def test_postgres_alpha_vertical(tmp_path):
                 files={"file": ("sample.txt", data.encode())},
             )
             assert response.status_code == 202, response.text
-            assert_contract_response(response, "post", "/v1/workspaces/{workspace_id}/documents")
+            checked(response, "post", "/v1/workspaces/{workspace_id}/documents", 202)
             document = response.json()["id"]
             doc_url = f"{workspace}/documents/{document}"
             for _ in range(10):
                 worker.run_one()
                 if http.get(doc_url).json()["status"] == "ready":
                     break
-            assert http.get(doc_url).json()["status"] == "ready"
-            assert http.get(doc_url + "/original").content.decode() == data
+            doc_pattern = "/v1/workspaces/{workspace_id}/documents"
+            checked(http.get(workspace + "/documents"), "get", doc_pattern)
+            checked(http.get(doc_url), "get", doc_pattern + "/{document_id}")
+            downloaded = checked(
+                http.get(doc_url + "/original"), "get", doc_pattern + "/{document_id}/original"
+            )
+            assert downloaded.content.decode() == data
             partial = http.get(doc_url + "/original", headers={"Range": "bytes=0-4"})
             assert partial.status_code == 206 and partial.content == data.encode()[:5]
             assert (
@@ -125,7 +159,10 @@ def test_postgres_alpha_vertical(tmp_path):
             assert response.status_code == 201, response.text
             chat = f"{workspace}/chats/{response.json()['id']}"
             assert response.json()["title_source"] == "user"
-            assert_contract_response(response, "post", "/v1/workspaces/{workspace_id}/chats")
+            chat_pattern = "/v1/workspaces/{workspace_id}/chats"
+            checked(response, "post", chat_pattern, 201)
+            checked(http.get(workspace + "/chats"), "get", chat_pattern)
+            checked(http.get(chat), "get", chat_pattern + "/{chat_id}")
             messages = f"{chat}/messages"
             question = {
                 "client_message_id": str(uuid4()),
@@ -133,26 +170,33 @@ def test_postgres_alpha_vertical(tmp_path):
                 "scope": {"type": "documents", "document_ids": [document]},
                 "use_history": False,
             }
-            with ThreadPoolExecutor(max_workers=1) as pool:
+            with ThreadPoolExecutor(max_workers=2) as pool:
                 pending = pool.submit(http.post, messages, headers=headers, json=question)
                 try:
+                    assert t1_entered.wait(5)
+                    repeat_future = pool.submit(http.post, messages, headers=headers, json=question)
+                    assert not repeat_future.done()
+                    release_t1.set()
                     assert started.wait(5)
-                    repeat = http.post(messages, headers=headers, json=question)
+                    repeat = repeat_future.result(timeout=5)
                     assert repeat.status_code == 409
                     assert repeat.json()["error"]["code"] == "message_in_progress"
                     changed = http.post(
-                        messages, headers=headers, json=question | {"use_history": True}
+                        messages,
+                        headers=headers,
+                        json=question | {"use_history": True},
                     )
                     assert changed.status_code == 422
                     assert changed.json()["error"]["code"] == "idempotency_mismatch"
                 finally:
+                    release_t1.set()
                     release.set()
                 response = pending.result(timeout=5)
             assert response.status_code == 201, response.text
             answer = response.json()["assistant_message"]
-            assert_contract_response(
-                response, "post", "/v1/workspaces/{workspace_id}/chats/{chat_id}/messages"
-            )
+            message_pattern = chat_pattern + "/{chat_id}/messages"
+            checked(response, "post", message_pattern, 201)
+            checked(http.get(messages), "get", message_pattern)
             assert answer["status"] == "answered"
             auto = http.post(workspace + "/chats", headers=headers, json={}).json()
             auto_response = http.post(
@@ -167,13 +211,26 @@ def test_postgres_alpha_vertical(tmp_path):
             assert source["quote"] == data[source["start_char"] : source["end_char"]]
             source_url = f"{messages}/{answer['id']}/sources/{source['id']}"
             assert http.get(source_url).status_code == 200
-            assert_contract_response(
+            checked(
                 http.get(source_url),
                 "get",
-                "/v1/workspaces/{workspace_id}/chats/{chat_id}/messages/{message_id}/sources/{source_id}",
+                message_pattern + "/{message_id}/sources/{source_id}",
             )
-            assert http.post(messages, headers=headers, json=question).status_code == 200
-            assert http.delete(doc_url, headers=headers).status_code == 204
+            version = http.get(chat).json()["version"]
+            archived = checked(
+                http.patch(chat, headers=headers, json={"version": version, "status": "archived"}),
+                "patch",
+                chat_pattern + "/{chat_id}",
+            )
+            assert archived.json()["status"] == "archived"
+            checked(http.post(messages, headers=headers, json=question), "post", message_pattern)
+            new_question = question | {"client_message_id": str(uuid4())}
+            archived_error = http.post(messages, headers=headers, json=new_question)
+            assert archived_error.status_code == 409
+            assert archived_error.json()["error"]["code"] == "chat_archived"
+            checked(
+                http.delete(doc_url, headers=headers), "delete", doc_pattern + "/{document_id}", 204
+            )
             assert http.get(source_url).status_code == 410
             assert worker.run_one()
             worker.sweep(90)
@@ -181,24 +238,258 @@ def test_postgres_alpha_vertical(tmp_path):
             assert http.post(messages, headers=headers, json=question).json()["assistant_message"][
                 "redacted"
             ]
-            assert http.post("/api/v1/auth/logout", headers=headers).status_code == 204
+            checked(
+                http.delete(f"{workspace}/chats/{auto['id']}", headers=headers),
+                "delete",
+                chat_pattern + "/{chat_id}",
+                204,
+            )
+            checked(
+                http.post("/api/v1/auth/logout", headers=headers), "post", "/v1/auth/logout", 204
+            )
 
         with client() as restarted:
             signed = restarted.post(
                 "/api/v1/auth/login", headers=origin, json={"email": email, "password": password}
             )
             assert signed.status_code == 200, signed.text
-            assert_contract_response(signed, "post", "/v1/auth/login")
+            checked(signed, "post", "/v1/auth/login")
             assert restarted.get(messages).json()["items"][-1]["redacted"]
+            headers = origin | {"x-csrf-token": signed.json()["csrf_token"]}
+            new_password = "новый синтетический пароль 61"
+            checked(
+                restarted.post(
+                    "/api/v1/auth/password/change",
+                    headers=headers,
+                    json={
+                        "current_password": password,
+                        "new_password": new_password,
+                    },
+                ),
+                "post",
+                "/v1/auth/password/change",
+                204,
+            )
+            code = checked(
+                restarted.post(
+                    "/api/v1/auth/recovery-code", headers=headers, json={"password": new_password}
+                ),
+                "post",
+                "/v1/auth/recovery-code",
+            ).json()["recovery_code"]
             admin = PgAuth(UnitOfWorkFactory(engine, engine), settings)
-            token = admin.issue_recovery(email, account["recovery_code"])
+            token = admin.issue_recovery(email, code)
             reset = {"token": token, "new_password": "другой синтетический пароль 82"}
             changed = restarted.post("/api/v1/auth/password/set", headers=origin, json=reset)
-            assert changed.status_code == 200, changed.text
+            checked(changed, "post", "/v1/auth/password/set")
             assert restarted.get(messages).status_code == 401
             assert (
                 restarted.post("/api/v1/auth/password/set", headers=origin, json=reset).status_code
                 == 400
             )
+            signed = restarted.post(
+                "/api/v1/auth/login",
+                headers=origin,
+                json={
+                    "email": email,
+                    "password": reset["new_password"],
+                },
+            )
+            assert signed.status_code == 200, signed.text
+            headers = origin | {"x-csrf-token": signed.json()["csrf_token"]}
+            (session,) = restarted.get("/api/v1/auth/sessions").json()["items"]
+            checked(
+                restarted.delete(f"/api/v1/auth/sessions/{session['id']}", headers=headers),
+                "delete",
+                "/v1/auth/sessions/{session_id}",
+                204,
+            )
+            signed = restarted.post(
+                "/api/v1/auth/login",
+                headers=origin,
+                json={
+                    "email": email,
+                    "password": reset["new_password"],
+                },
+            )
+            assert signed.status_code == 200, signed.text
+            headers = origin | {"x-csrf-token": signed.json()["csrf_token"]}
+            checked(
+                restarted.post("/api/v1/auth/logout-all", headers=headers),
+                "post",
+                "/v1/auth/logout-all",
+                204,
+            )
+            spec = yaml.safe_load(
+                (Path(__file__).resolve().parents[2] / "docs/mvp2.0/openapi.yaml").read_text()
+            )
+            operations = {
+                (method, path)
+                for path, item in spec["paths"].items()
+                for method, operation in item.items()
+                if isinstance(operation, dict) and operation.get("x-increment") == "alpha"
+            }
+            assert operations == seen_operations
+    finally:
+        engine.dispose()
+
+
+def auth_test_settings(tmp_path):
+    return AlphaSettings(
+        env="test",
+        database_url=APP_DSN,
+        worker_database_url=WORKER_DSN,
+        cursor_secret="ephemeral-test-cursor-secret",
+        blob_dir=tmp_path / "blobs",
+        max_users=500,
+    )
+
+
+def test_registration_and_login_throttle_boundaries(tmp_path):
+    origin = {"origin": "http://localhost:5173"}
+    suffix = uuid4()
+    password = "случайная строка для пароля 83"
+    with TestClient(
+        create_postgres_app(auth_test_settings(tmp_path)),
+        base_url="https://testserver",
+        client=(f"10.{suffix.int % 256}.{(suffix.int // 256) % 256}.1", 55000),
+    ) as http:
+        for i in range(6):
+            response = http.post(
+                "/api/v1/auth/register",
+                headers=origin,
+                json={
+                    "email": f"limit-{i}-{suffix}@example.test",
+                    "display_name": "Автор",
+                    "password": password,
+                },
+            )
+            assert response.status_code == (201 if i < 5 else 429), response.text
+        login = {"email": f"limit-0-{suffix}@example.test", "password": password}
+        for _ in range(6):
+            response = http.post("/api/v1/auth/login", headers=origin, json=login)
+            assert response.status_code == 200, response.text
+        for _ in range(5):
+            wrong = http.post(
+                "/api/v1/auth/login", headers=origin, json=login | {"password": "ошибка"}
+            )
+            assert wrong.status_code == 401, wrong.text
+        blocked = http.post("/api/v1/auth/login", headers=origin, json=login)
+        assert blocked.status_code == 429
+        assert int(blocked.headers["Retry-After"]) > 0
+
+
+def test_recovery_issue_checks_the_code_after_waiting_for_user_lock(tmp_path, monkeypatch):
+    from app.api.alpha_http import ApiError
+
+    settings = auth_test_settings(tmp_path)
+    origin = {"origin": "http://localhost:5173"}
+    engine = create_db_engine(WORKER_DSN)
+    admin = PgAuth(UnitOfWorkFactory(engine, engine), settings)
+    email = f"recovery-{uuid4()}@example.test"
+    password = "отдельная строка для пароля 271"
+    waiting, release = Event(), Event()
+    lock = PgAuth.lock_user
+
+    def pause_worker_lock(uow, user_id):
+        if uow.conn.engine.url.username == "findocs_worker" and not release.is_set():
+            waiting.set()
+            assert release.wait(5)
+        return lock(uow, user_id)
+
+    monkeypatch.setattr(PgAuth, "lock_user", staticmethod(pause_worker_lock))
+    try:
+        with TestClient(create_postgres_app(settings), base_url="https://testserver") as http:
+            registered = http.post(
+                "/api/v1/auth/register",
+                headers=origin,
+                json={
+                    "email": email,
+                    "display_name": "Автор",
+                    "password": password,
+                },
+            )
+            assert registered.status_code == 201, registered.text
+            account = registered.json()
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                issue = pool.submit(admin.issue_recovery, email, account["recovery_code"])
+                try:
+                    assert waiting.wait(5)
+                    changed = http.post(
+                        "/api/v1/auth/recovery-code",
+                        headers=origin | {"x-csrf-token": account["csrf_token"]},
+                        json={"password": password},
+                    )
+                    assert changed.status_code == 200, changed.text
+                finally:
+                    release.set()
+                with pytest.raises(ApiError, match="Неверный код"):
+                    issue.result(timeout=5)
+            assert admin.issue_recovery(email, changed.json()["recovery_code"])
+    finally:
+        engine.dispose()
+
+
+def test_recovery_regeneration_rechecks_password_after_concurrent_reset(tmp_path, monkeypatch):
+    from sqlalchemy import text
+
+    settings = auth_test_settings(tmp_path)
+    origin = {"origin": "http://localhost:5173"}
+    engine = create_db_engine(WORKER_DSN)
+    admin = PgAuth(UnitOfWorkFactory(engine, engine), settings)
+    email = f"regen-{uuid4()}@example.test"
+    password = "отдельная строка для пароля 271"
+    waiting, release = Event(), Event()
+    lock = PgAuth.lock_user
+
+    def pause_regeneration_lock(uow, user_id):
+        scoped = uow.conn.execute(text("SELECT findocs.app_current_user_id()")).scalar_one()
+        if scoped is not None and not release.is_set():
+            waiting.set()
+            assert release.wait(5)
+        return lock(uow, user_id)
+
+    monkeypatch.setattr(PgAuth, "lock_user", staticmethod(pause_regeneration_lock))
+    try:
+        with (
+            TestClient(create_postgres_app(settings), base_url="https://testserver") as http,
+            TestClient(create_postgres_app(settings), base_url="https://testserver") as guest,
+        ):
+            registered = http.post(
+                "/api/v1/auth/register",
+                headers=origin,
+                json={
+                    "email": email,
+                    "display_name": "Автор",
+                    "password": password,
+                },
+            )
+            assert registered.status_code == 201, registered.text
+            account = registered.json()
+            token = admin.issue_recovery(email, account["recovery_code"])
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                regenerate = pool.submit(
+                    http.post,
+                    "/api/v1/auth/recovery-code",
+                    headers=origin | {"x-csrf-token": account["csrf_token"]},
+                    json={"password": password},
+                )
+                try:
+                    assert waiting.wait(5)
+                    reset = guest.post(
+                        "/api/v1/auth/password/set",
+                        headers=origin,
+                        json={
+                            "token": token,
+                            "new_password": "совсем другая строка 483",
+                        },
+                    )
+                    assert reset.status_code == 200, reset.text
+                finally:
+                    release.set()
+                pending = regenerate.result(timeout=5)
+                assert pending.status_code == 401, pending.text
+                assert pending.json()["error"]["code"] == "invalid_credentials"
+            assert admin.issue_recovery(email, reset.json()["recovery_code"])
     finally:
         engine.dispose()

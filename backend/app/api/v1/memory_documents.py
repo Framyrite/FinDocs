@@ -199,7 +199,9 @@ def build_document_routes(
 
     @router.get("/workspaces", operation_id="listWorkspaces")
     async def workspaces(request: Request):
-        return [service.workspace(service.auth.repo.accounts[request.state.session.user_id])]
+        return {
+            "items": [service.workspace(service.auth.repo.accounts[request.state.session.user_id])]
+        }
 
     @router.get("/workspaces/{workspace_id}", operation_id="getWorkspace")
     async def workspace(request: Request, workspace_id: UUID):

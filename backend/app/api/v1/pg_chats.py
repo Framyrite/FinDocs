@@ -14,7 +14,7 @@ from app.api.v1.cursors import CursorBinding, decode_cursor, encode_cursor
 from app.api.v1.memory_chats import ChatCreate, ChatPatch, Question
 from app.api.v1.postgres import require_workspace
 from app.auth.alpha import now, timestamp
-from app.chat.alpha_requests import Scope, ScopeInputError, normalize_question
+from app.chat.alpha_requests import Scope, ScopeInputError, history_dependencies, normalize_question
 from app.chat.alpha_sources import build_alpha_sources
 from app.domain.blobs import BlobKey
 from app.domain.chats import (
@@ -229,8 +229,6 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
                     {"id": chat_id, "ws": workspace_id, "owner": user},
                 )
                 chat = uow.chats.get_chat(uow, ctx, chat_id)
-                if chat.status != "active":
-                    raise ApiError(409, "chat_archived", "Чат в архиве.")
                 previous = uow.chats.find_by_client_id(uow, ctx, chat_id, key)
                 if previous:
                     if previous.request_fingerprint != fingerprint:
@@ -245,6 +243,8 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
                             "Ответ готовится.",
                             details={"retry_after_seconds": 1},
                         )
+                if chat.status != "active":
+                    raise ApiError(409, "chat_archived", "Чат в архиве.")
                 resolved = uow.scope.resolve(uow, ctx, repo_scope)
                 if previous:
                     ticket = uow.chats.retry_generation(uow, ctx, chat_id, key)
@@ -282,7 +282,7 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
 
         def generate():
             allowed = {row.document_id: row for row in resolved.documents}
-            history, inherited, budget = [], set(), 1500
+            history, budget = [], 1500
             with factory.begin(user) as uow:
                 ctx = require_workspace(uow, user, workspace_id)
                 chunks = uow.processing.chunks_for_scope(ctx, resolved)
@@ -290,12 +290,14 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
                     for turn in uow.chats.history_candidates(uow, ctx, chat_id, ticket.seq):
                         size = len(turn.question) + len(turn.answer)
                         if size <= budget and set(turn.context_document_ids) <= allowed.keys():
-                            history.append(HistoryTurn(turn.question, turn.answer))
-                            inherited.update(turn.context_document_ids)
+                            history.append(
+                                (HistoryTurn(turn.question, turn.answer), turn.context_document_ids)
+                            )
                             budget -= size
             query = normalized.question
-            if history and len(set(normalize_stems(query))) < 6:
-                query += " " + history[0].question
+            expanded = bool(history and len(set(normalize_stems(query))) < 6)
+            if expanded:
+                query += " " + history[0][0].question
             terms = set(normalize_stems(query))
             ranked = []
             for chunk in chunks if terms else ():
@@ -304,19 +306,33 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
                     ranked.append(replace(chunk, score=score))
             ranked.sort(key=lambda row: (-row.score, row.document_id, row.position))
             if not ranked:
-                return GenerationOutput("insufficient_info", "Недостаточно информации.", (), (), {})
+                searched = history_dependencies(history, (), used_for_search=expanded)
+                return GenerationOutput(
+                    "insufficient_info",
+                    "Недостаточно информации.",
+                    tuple(allowed[did] for did in sorted(searched)),
+                    (),
+                    {},
+                )
             fragments = tuple(
                 ContextFragment(f"F{i}", row, allowed[row.document_id].filename)
                 for i, row in enumerate(ranked[:TOP_K], start=1)
             )
-            prompt = GenerationRequest(normalized.question, fragments, tuple(reversed(history)))
+            prompt = GenerationRequest(
+                normalized.question, fragments, tuple(turn for turn, _ in reversed(history))
+            )
             prepare = getattr(llm, "prepare_generation", None)
             if prepare is not None:
                 prompt = prepare(prompt)
             fragments = prompt.fragments
             result = llm.generate(prompt)
             extracted = {}
-            context = inherited | {frag.chunk.document_id for frag in fragments}
+            used_history = history_dependencies(
+                history,
+                prompt.history if fragments else (),
+                used_for_search=expanded,
+            )
+            context = used_history | {frag.chunk.document_id for frag in fragments}
             for frag in fragments:
                 doc = frag.chunk
                 if doc.run_id not in extracted:

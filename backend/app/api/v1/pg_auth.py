@@ -114,21 +114,69 @@ class PgAuth:
 
         return await run_in_threadpool(read)
 
-    def throttle(self, key, limit, seconds):
-        current = now()
-        with self.factory.begin() as uow:
-            state = uow.throttle.register_attempt(
-                key, now=current, window_seconds=seconds, max_attempts=limit, lock_seconds=seconds
-            )
-            uow.commit()
-        if state.attempts > limit or state.is_locked(current):
-            end = state.locked_until or state.window_start + timedelta(seconds=seconds)
+    @staticmethod
+    def lock_user(uow, user_id):
+        # Recovery operations must lock the user before touching its token rows.
+        uow.conn.execute(
+            text("SELECT id FROM findocs.users WHERE id=:uid FOR UPDATE"),
+            {"uid": user_id},
+        )
+        return uow.users.get_by_id(user_id)
+
+    @staticmethod
+    def require_unlocked(state, current):
+        if state is not None and state.is_locked(current):
             raise ApiError(
                 429,
                 "rate_limited",
                 "Слишком много запросов.",
-                headers={"Retry-After": str(max(1, int((end - current).total_seconds())))},
+                headers={
+                    "Retry-After": str(max(1, int((state.locked_until - current).total_seconds())))
+                },
             )
+
+    def login_delay(self, pair_key, email_key):
+        with self.factory.begin() as uow:
+            pair = uow.throttle.get_state(pair_key)
+            email = uow.throttle.get_state(email_key)
+        current = now()
+        self.require_unlocked(pair, current)
+        return bool(email and email.is_locked(current))
+
+    def record_login_failure(self, pair_key, email_key):
+        current = now()
+        with self.factory.begin() as uow:
+            for key, threshold, seconds in ((pair_key, 5, 900), (email_key, 20, 3600)):
+                uow.throttle.register_attempt(
+                    key,
+                    now=current,
+                    window_seconds=seconds,
+                    max_attempts=threshold,
+                    lock_seconds=seconds,
+                )
+            uow.commit()
+
+    def check_throttle(self, key):
+        with self.factory.begin() as uow:
+            state = uow.throttle.get_state(key)
+        self.require_unlocked(state, now())
+
+    def record_attempt(self, key, threshold, seconds):
+        current = now()
+        with self.factory.begin() as uow:
+            state = uow.throttle.register_attempt(
+                key,
+                now=current,
+                window_seconds=seconds,
+                max_attempts=threshold,
+                lock_seconds=seconds,
+            )
+            uow.commit()
+        return state, current
+
+    def throttle(self, key, limit, seconds):
+        state, current = self.record_attempt(key, limit + 1, seconds)
+        self.require_unlocked(state, current)
 
     def new_session(self, uow, user_id, request):
         current = now()
@@ -147,9 +195,12 @@ class PgAuth:
         return token, csrf, session
 
     def issue_recovery(self, email, recovery_code):
-        self.throttle(f"recovery:{digest(email).hex()}", 5, 86400)
+        key = f"recovery:{digest(email).hex()}"
+        self.check_throttle(key)
         with self.factory.begin_service() as uow:
-            user = uow.users.get_by_email(email)
+            found = uow.users.get_by_email(email)
+            user = self.lock_user(uow, found.id) if found else None
+            self.require_unlocked(uow.throttle.get_state(key), now())
             if (
                 user is None
                 or user.status != "active"
@@ -158,6 +209,22 @@ class PgAuth:
                     user.recovery_code_hash, digest(recovery_code.strip().upper())
                 )
             ):
+                uow.throttle.register_attempt(
+                    key,
+                    now=now(),
+                    window_seconds=86400,
+                    max_attempts=5,
+                    lock_seconds=86400,
+                )
+                uow.audit.add(
+                    actor_user_id=None,
+                    workspace_id=None,
+                    action="auth.recovery_code_failed",
+                    target_type="user" if user else None,
+                    target_id=user.id if user else None,
+                    outcome="denied",
+                )
+                uow.commit()
                 raise ApiError(400, "invalid_recovery_code", "Неверный код восстановления.")
             token = secrets.token_urlsafe(32)
             current = now()
@@ -179,7 +246,7 @@ class PgAuth:
                 target_id=user.id,
                 meta={"operator": "admin_cli"},
             )
-            uow.throttle.reset(f"recovery:{digest(email).hex()}")
+            uow.throttle.reset(key)
             uow.commit()
             return token
 
@@ -242,15 +309,10 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
     @router.post("/auth/login", operation_id="login")
     async def login(body: Login, request: Request, response: Response):
         email = body.email.casefold()
-        prefix = digest(f"{email}:{network(request)}").hex()
-        await run_in_threadpool(service.throttle, f"login:{prefix}", 5, 900)
-        try:
-            await run_in_threadpool(
-                service.throttle, f"login_email:{digest(email).hex()}", 20, 3600
-            )
-        except ApiError as exc:
-            if exc.status != 429:
-                raise
+        email_hash = digest(email).hex()
+        pair_key = f"login:pair:{email_hash}:{network(request)}"
+        email_key = f"login:email:{email_hash}"
+        if await run_in_threadpool(service.login_delay, pair_key, email_key):
             await asyncio.sleep(2)
 
         def lookup():
@@ -265,7 +327,10 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
         )
         try:
             stored_hash = await service.passwords.verify(account, body.password)
-        except ApiError:
+        except ApiError as exc:
+            if exc.code != "invalid_credentials":
+                raise
+            await run_in_threadpool(service.record_login_failure, pair_key, email_key)
             await run_in_threadpool(
                 service.audit,
                 "auth.login_failed",
@@ -281,12 +346,13 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
 
         def start():
             with factory.begin(user.id) as uow:
-                uow.conn.execute(
-                    text("SELECT id FROM findocs.users WHERE id=:uid FOR UPDATE"),
-                    {"uid": user.id},
-                )
-                fresh = uow.users.get_by_id(user.id)
-                if fresh.status != "active" or fresh.password_hash != user.password_hash:
+                fresh = service.lock_user(uow, user.id)
+                service.require_unlocked(uow.throttle.get_state(pair_key), now())
+                if (
+                    not fresh
+                    or fresh.status != "active"
+                    or fresh.password_hash != user.password_hash
+                ):
                     raise ApiError(401, "invalid_credentials", "Неверный email или пароль.")
                 if old and old.user_id == user.id:
                     uow.sessions.revoke(old.id, user_id=user.id, reason="logout", now=now())
@@ -329,17 +395,19 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
         if current is None:
             raise ApiError(401, "unauthenticated", "Требуется вход.")
         with factory.begin(current.user_id) as uow:
-            return [
-                {
-                    "id": row.id,
-                    "current": row.id == current.id,
-                    "created_at": timestamp(row.created_at),
-                    "last_seen_at": timestamp(row.last_seen_at),
-                    "expires_at": timestamp(min(row.expires_at, row.idle_expires_at)),
-                    "user_agent": row.user_agent,
-                }
-                for row in uow.sessions.list_active(current.user_id, now=now())
-            ]
+            return {
+                "items": [
+                    {
+                        "id": row.id,
+                        "current": row.id == current.id,
+                        "created_at": timestamp(row.created_at),
+                        "last_seen_at": timestamp(row.last_seen_at),
+                        "expires_at": timestamp(min(row.expires_at, row.idle_expires_at)),
+                        "user_agent": row.user_agent,
+                    }
+                    for row in uow.sessions.list_active(current.user_id, now=now())
+                ]
+            }
 
     def revoke_current(request, response, *, all_sessions=False, session_id=None):
         current = service.session(request)
@@ -396,13 +464,12 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
 
         def update():
             with factory.begin(user.id) as uow:
-                current_hash = uow.conn.execute(
-                    text("""
-                    SELECT password_hash FROM findocs.users WHERE id=:uid FOR UPDATE
-                    """),
-                    {"uid": user.id},
-                ).scalar_one()
-                if current_hash != user.password_hash:
+                fresh = service.lock_user(uow, user.id)
+                if (
+                    not fresh
+                    or fresh.status != "active"
+                    or fresh.password_hash != user.password_hash
+                ):
                     raise ApiError(401, "invalid_credentials", "Пароль изменился.")
                 uow.users.update_password(user.id, hashed)
                 uow.sessions.revoke_all_for_user(
@@ -425,6 +492,13 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
 
         def update():
             with factory.begin(user.id) as uow:
+                fresh = service.lock_user(uow, user.id)
+                if (
+                    not fresh
+                    or fresh.status != "active"
+                    or fresh.password_hash != user.password_hash
+                ):
+                    raise ApiError(401, "invalid_credentials", "Пароль изменился.")
                 uow.users.set_recovery_code(user.id, digest(code))
                 uow.audit.add(
                     actor_user_id=user.id,
@@ -445,11 +519,20 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
 
         def update():
             with factory.begin() as uow:
-                token = uow.tokens.consume(digest(body.token), purpose="password_reset", now=now())
-                if token is None:
-                    raise ApiError(400, "invalid_or_expired_token", "Ссылка недействительна.")
-                user = uow.users.get_by_id(token.user_id)
+                token_hash = digest(body.token)
+                owner_id = uow.conn.execute(
+                    text("""
+                        SELECT user_id FROM findocs.one_time_tokens
+                        WHERE token_hash=:hash AND purpose='password_reset'
+                          AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>now()
+                        """),
+                    {"hash": token_hash},
+                ).scalar_one_or_none()
+                user = service.lock_user(uow, owner_id) if owner_id else None
                 if user is None or user.status != "active":
+                    raise ApiError(400, "invalid_or_expired_token", "Ссылка недействительна.")
+                token = uow.tokens.consume(token_hash, purpose="password_reset", now=now())
+                if token is None:
                     raise ApiError(400, "invalid_or_expired_token", "Ссылка недействительна.")
                 service.passwords.validate_password(
                     body.new_password, user.email, user.display_name

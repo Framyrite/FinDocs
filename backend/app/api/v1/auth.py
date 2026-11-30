@@ -144,20 +144,22 @@ def build_auth_routes(service: AuthService) -> APIRouter:
     @router.get("/auth/sessions", operation_id="listSessions")
     async def list_sessions(request: Request):
         token = digest(request.cookies[SESSION_COOKIE])
-        return [
-            {
-                "id": session.id,
-                "current": key == token,
-                "created_at": timestamp(session.created),
-                "last_seen_at": timestamp(session.seen),
-                "expires_at": timestamp(session.expiry()),
-                "user_agent": session.agent,
-            }
-            for key, session in sorted(
-                repo.sessions.items(), key=lambda pair: pair[1].created, reverse=True
-            )
-            if session.user_id == current(request).id and session.expiry() > now()
-        ]
+        return {
+            "items": [
+                {
+                    "id": session.id,
+                    "current": key == token,
+                    "created_at": timestamp(session.created),
+                    "last_seen_at": timestamp(session.seen),
+                    "expires_at": timestamp(session.expiry()),
+                    "user_agent": session.agent,
+                }
+                for key, session in sorted(
+                    repo.sessions.items(), key=lambda pair: pair[1].created, reverse=True
+                )
+                if session.user_id == current(request).id and session.expiry() > now()
+            ]
+        }
 
     @router.delete("/auth/sessions/{session_id}", operation_id="revokeSession", status_code=204)
     async def revoke(request: Request, response: Response, session_id: UUID):
