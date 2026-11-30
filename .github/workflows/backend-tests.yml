@@ -9,6 +9,8 @@ on:
       - '.github/workflows/**'
       - 'tests/**'
       - 'scripts/**'
+      - 'docs/mvp2.0/openapi.yaml'
+      - 'qa/contracts/**'
   pull_request:
     branches:
       - main
@@ -17,6 +19,8 @@ on:
       - '.github/workflows/**'
       - 'tests/**'
       - 'scripts/**'
+      - 'docs/mvp2.0/openapi.yaml'
+      - 'qa/contracts/**'
 
 jobs:
   test:
@@ -58,6 +62,31 @@ jobs:
         run: |
           mkdir -p models/multilingual-e5-small
           curl -fL --retry 3 "https://huggingface.co/intfloat/multilingual-e5-small/resolve/ada7b62be30f82b0bc5da131b0477721c8fc14e9/tokenizer.json" -o models/multilingual-e5-small/tokenizer.json
+
+      - name: Check OpenAPI contract (incremental + oasdiff + schemathesis)
+        working-directory: backend
+        env:
+          FINDOCS_LLM_PROVIDER: mock
+        run: |
+          python -c "import json; from app.main import create_app; print(json.dumps(create_app().openapi()))" > /tmp/app.json
+          python ../scripts/check_openapi_contract.py \
+            --contract ../docs/mvp2.0/openapi.yaml \
+            --app-spec /tmp/app.json \
+            --require-through "${{ vars.CONTRACT_REQUIRED_INCREMENT || 'none' }}" \
+            --out /tmp/contract.implemented.yaml \
+            --app-out /tmp/app.normalized.json
+          if python -c "import yaml, sys; d = yaml.safe_load(open('/tmp/contract.implemented.yaml')); sys.exit(0 if d.get('paths') else 1)"; then
+            curl -fsSL https://github.com/Tufin/oasdiff/releases/download/v1.11.7/oasdiff_1.11.7_linux_amd64.tar.gz | tar -xz -C /tmp oasdiff
+            /tmp/oasdiff breaking /tmp/contract.implemented.yaml /tmp/app.normalized.json --fail-on ERR
+            python -m pip install "schemathesis>=3.36,<4.0"
+            uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8010 &
+            UV_PID=$!
+            trap "kill $UV_PID 2>/dev/null || true" EXIT
+            sleep 2
+            schemathesis run /tmp/contract.implemented.yaml --experimental=openapi-3.1 --base-url http://127.0.0.1:8010/api --checks response_schema_conformance,status_code_conformance
+          else
+            echo "No implemented /api operations from openapi.yaml yet — skipping oasdiff & schemathesis."
+          fi
 
       - name: Run all tests (Unit & QA)
         run: PYTHONPATH=.. python -m pytest tests/ ../tests/ -q

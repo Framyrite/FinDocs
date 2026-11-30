@@ -1,0 +1,18 @@
+{
+  "auth_response.json": "AuthResponse",
+  "chat.json": "Chat",
+  "chat_page.json": "ChatPage",
+  "document.json": "Document",
+  "document_page.json": "DocumentPage",
+  "error_response.json": "ErrorResponse",
+  "health.json": "Health",
+  "message_exchange.json": "MessageExchange",
+  "message_page.json": "MessagePage",
+  "ready.json": "Ready",
+  "recovery_code_response.json": "RecoveryCodeResponse",
+  "register_response.json": "RegisterResponse",
+  "session.json": "Session",
+  "source_detail.json": "SourceDetail",
+  "user.json": "User",
+  "workspace.json": "Workspace"
+}

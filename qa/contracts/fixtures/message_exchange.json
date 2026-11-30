@@ -1,0 +1,62 @@
+{
+  "user_message": {
+    "id": "88888888-8888-4888-8888-888888888888",
+    "seq": 1,
+    "role": "user",
+    "content": "Когда нужно оплачивать аренду по договору?",
+    "scope": {
+      "type": "documents",
+      "document_ids": [
+        "33333333-3333-4333-8333-333333333333"
+      ]
+    },
+    "use_history": true,
+    "created_at": "2026-12-01T09:04:55.000Z"
+  },
+  "assistant_message": {
+    "id": "99999999-9999-4999-8999-999999999999",
+    "seq": 2,
+    "role": "assistant",
+    "reply_to_id": "88888888-8888-4888-8888-888888888888",
+    "generation_status": "completed",
+    "status": "answered",
+    "content": "По условиям договора арендную плату нужно вносить ежемесячно не позднее 5-го числа расчётного месяца.",
+    "redacted": false,
+    "error": null,
+    "sources": [
+      {
+        "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "document_id": "33333333-3333-4333-8333-333333333333",
+        "filename": "dogovor_arendy_2026.txt",
+        "format": "txt",
+        "run_id": "44444444-4444-4444-8444-444444444444",
+        "block_id": "55555555-5555-5555-8555-555555555555",
+        "chunk_id": "66666666-6666-5666-8666-666666666666",
+        "start_char": 120,
+        "end_char": 245,
+        "quote": "Арендная плата вносится ежемесячно не позднее 5-го числа расчётного месяца на счёт Арендодателя.",
+        "location": {
+          "kind": "txt",
+          "start_char": 120,
+          "end_char": 245
+        },
+        "location_label": "символы 120–245",
+        "availability": "available"
+      }
+    ],
+    "created_at": "2026-12-01T09:04:56.000Z",
+    "updated_at": "2026-12-01T09:05:00.000Z"
+  },
+  "chat": {
+    "id": "77777777-7777-4777-8777-777777777777",
+    "workspace_id": "22222222-2222-4222-8222-222222222222",
+    "title": "Сроки оплаты по договору аренды",
+    "title_source": "auto",
+    "status": "active",
+    "generating": false,
+    "created_at": "2026-12-01T09:00:00.000Z",
+    "updated_at": "2026-12-01T09:05:00.000Z",
+    "last_message_at": "2026-12-01T09:05:00.000Z",
+    "version": 1
+  }
+}

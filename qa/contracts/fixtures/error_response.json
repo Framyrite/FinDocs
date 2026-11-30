@@ -1,0 +1,12 @@
+{
+  "error": {
+    "code": "scope_invalid",
+    "message": "Некоторые документы недоступны или не существуют.",
+    "details": {
+      "invalid_document_ids": [
+        "33333333-3333-4333-8333-333333333333"
+      ]
+    },
+    "request_id": "01JDXQ4N7Z8K9M2P3Q4R5S6T7U"
+  }
+}
