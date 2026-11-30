@@ -1,0 +1,22 @@
+services:
+  db:
+    image: pgvector/pgvector:0.8.0-pg16@sha256:a132765ec351c65111b5b675928a3a0515a466a40f97277329db8b8209ad8bc9
+    container_name: findocs-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-findocs}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-findocs_dev_postgres}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - findocs_pgdata:/var/lib/postgresql/data
+      - ./docs/mvp2.0/sql/00_bootstrap.sql:/docker-entrypoint-initdb.d/00_bootstrap.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-findocs}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  findocs_pgdata:

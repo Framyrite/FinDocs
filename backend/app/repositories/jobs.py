@@ -1,0 +1,296 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID, uuid4
+
+from sqlalchemy import Engine, text
+from sqlalchemy.engine import Connection
+from sqlalchemy.exc import DBAPIError
+
+from app.domain.jobs import JobKind, JobLease
+from app.repositories.errors import translate_db_error
+
+
+def _backoff_for_attempt(attempt: int) -> timedelta:
+    # 30s, 2m (120s), 8m (480s) по architecture2.0.md §7.7
+    return timedelta(seconds=30 * (4 ** max(0, attempt - 1)))
+
+
+def _default_max_attempts(kind: JobKind) -> int:
+    return 5 if kind in ("purge_document", "purge_workspace") else 3
+
+
+class PgJobRepository:
+    """Очередь задач PostgreSQL с fencing-арендой (claim/heartbeat/reap — own tx)."""
+
+    def __init__(
+        self,
+        conn: Connection,
+        *,
+        worker_engine: Engine | None = None,
+        lease_ttl: timedelta = timedelta(minutes=10),
+    ) -> None:
+        self._conn = conn
+        self._worker_engine = worker_engine
+        self._lease_ttl = lease_ttl
+
+    def enqueue(
+        self,
+        uow: Any,
+        kind: JobKind,
+        dedup_key: str,
+        *,
+        workspace_id: UUID | None,
+        document_id: UUID | None,
+        payload: Mapping[str, Any] = {},
+        max_attempts: int | None = None,
+    ) -> UUID:
+        now = datetime.now(UTC)
+        job_id = uuid4()
+        attempts_limit = max_attempts if max_attempts is not None else _default_max_attempts(kind)
+        try:
+            self._conn.execute(
+                text(
+                    """
+                    INSERT INTO findocs.jobs (
+                        id, kind, dedup_key, workspace_id, document_id,
+                        payload, status, max_attempts, created_at, updated_at
+                    ) VALUES (
+                        :id, :kind, :dedup_key, :ws, :doc_id,
+                        CAST(:payload AS jsonb), 'queued', :max_attempts, :now, :now
+                    )
+                    """
+                ),
+                {
+                    "id": job_id,
+                    "kind": kind,
+                    "dedup_key": dedup_key,
+                    "ws": workspace_id,
+                    "doc_id": document_id,
+                    "payload": json.dumps(dict(payload)),
+                    "max_attempts": attempts_limit,
+                    "now": now,
+                },
+            )
+        except DBAPIError as exc:
+            translate_db_error(exc)
+        return job_id
+
+    def claim(self, worker_id: str, kinds: frozenset[JobKind]) -> JobLease | None:
+        if not kinds:
+            return None
+        now = datetime.now(UTC)
+        lease_token = uuid4()
+        lease_until = now + self._lease_ttl
+
+        def _run(conn: Connection) -> JobLease | None:
+            row = conn.execute(
+                text(
+                    """
+                    WITH candidate AS (
+                        SELECT id
+                        FROM findocs.jobs
+                        WHERE status = 'queued'
+                          AND cancel_requested = false
+                          AND kind = ANY(:kinds)
+                          AND run_after <= :now
+                        ORDER BY run_after ASC, created_at ASC
+                        FOR UPDATE SKIP LOCKED
+                        LIMIT 1
+                    )
+                    UPDATE findocs.jobs j
+                    SET status = 'running',
+                        attempts = j.attempts + 1,
+                        lease_token = :token,
+                        lease_until = :lease_until,
+                        locked_by = :worker_id,
+                        updated_at = :now
+                    FROM candidate
+                    WHERE j.id = candidate.id
+                    RETURNING j.id, j.kind, j.lease_token, j.attempts, j.max_attempts,
+                              j.lease_until, j.workspace_id, j.document_id, j.payload
+                    """
+                ),
+                {
+                    "kinds": list(kinds),
+                    "now": now,
+                    "token": lease_token,
+                    "lease_until": lease_until,
+                    "worker_id": worker_id,
+                },
+            ).one_or_none()
+            if row is None:
+                return None
+            return JobLease(
+                job_id=row.id,
+                kind=row.kind,
+                lease_token=row.lease_token,
+                attempt=row.attempts,
+                max_attempts=row.max_attempts,
+                lease_until=row.lease_until,
+                workspace_id=row.workspace_id,
+                document_id=row.document_id,
+                payload=dict(row.payload or {}),
+            )
+
+        if self._worker_engine is not None:
+            with self._worker_engine.begin() as conn:
+                return _run(conn)
+        return _run(self._conn)
+
+    def heartbeat(self, lease: JobLease) -> bool:
+        now = datetime.now(UTC)
+        new_until = now + self._lease_ttl
+
+        def _run(conn: Connection) -> bool:
+            res = conn.execute(
+                text(
+                    """
+                    UPDATE findocs.jobs
+                    SET lease_until = :new_until, updated_at = :now
+                    WHERE id = :jid
+                      AND lease_token = :token
+                      AND status = 'running'
+                      AND lease_until > :now
+                      AND cancel_requested = false
+                    """
+                ),
+                {
+                    "jid": lease.job_id,
+                    "token": lease.lease_token,
+                    "new_until": new_until,
+                    "now": now,
+                },
+            )
+            return res.rowcount > 0
+
+        if self._worker_engine is not None:
+            with self._worker_engine.begin() as conn:
+                return _run(conn)
+        return _run(self._conn)
+
+    def reap_expired(self, limit: int = 100) -> int:
+        now = datetime.now(UTC)
+
+        def _run(conn: Connection) -> int:
+            candidates = conn.execute(
+                text(
+                    """
+                    SELECT id, document_id
+                    FROM findocs.jobs
+                    WHERE status = 'running' AND lease_until <= :now
+                    ORDER BY lease_until ASC
+                    LIMIT :limit
+                    """
+                ),
+                {"now": now, "limit": limit},
+            ).all()
+
+            count = 0
+            for cand in candidates:
+                if cand.document_id is not None:
+                    conn.execute(
+                        text("SELECT id FROM findocs.documents WHERE id = :doc_id FOR UPDATE"),
+                        {"doc_id": cand.document_id},
+                    )
+                r = conn.execute(
+                    text(
+                        """
+                        SELECT id, kind, attempts, max_attempts, document_id, cancel_requested
+                        FROM findocs.jobs
+                        WHERE id = :jid AND status = 'running' AND lease_until <= :now
+                        FOR UPDATE SKIP LOCKED
+                        """
+                    ),
+                    {"jid": cand.id, "now": now},
+                ).one_or_none()
+                if r is None:
+                    continue
+                count += 1
+                if r.cancel_requested:
+                    conn.execute(
+                        text(
+                            """
+                            UPDATE findocs.jobs
+                            SET status = 'cancelled',
+                                lease_token = NULL,
+                                lease_until = NULL,
+                                locked_by = NULL,
+                                finished_at = :now,
+                                updated_at = :now
+                            WHERE id = :jid
+                            """
+                        ),
+                        {"jid": r.id, "now": now},
+                    )
+                elif r.attempts < r.max_attempts:
+                    delay = _backoff_for_attempt(r.attempts)
+                    conn.execute(
+                        text(
+                            """
+                            UPDATE findocs.jobs
+                            SET status = 'queued',
+                                run_after = :run_after,
+                                lease_token = NULL,
+                                lease_until = NULL,
+                                locked_by = NULL,
+                                last_error_code = 'lease_expired',
+                                updated_at = :now
+                            WHERE id = :jid
+                            """
+                        ),
+                        {"jid": r.id, "run_after": now + delay, "now": now},
+                    )
+                else:
+                    conn.execute(
+                        text(
+                            """
+                            UPDATE findocs.jobs
+                            SET status = 'failed',
+                                lease_token = NULL,
+                                lease_until = NULL,
+                                locked_by = NULL,
+                                last_error_code = 'lease_expired',
+                                finished_at = :now,
+                                updated_at = :now
+                            WHERE id = :jid
+                            """
+                        ),
+                        {"jid": r.id, "now": now},
+                    )
+                    if r.kind == "process_document" and r.document_id is not None:
+                        conn.execute(
+                            text(
+                                """
+                                UPDATE findocs.documents
+                                SET status = CASE
+                                        WHEN active_run_id IS NULL THEN 'error'
+                                        ELSE status
+                                    END,
+                                    error_code = CASE
+                                        WHEN active_run_id IS NULL THEN 'lease_expired'
+                                        ELSE error_code
+                                    END,
+                                    reprocess_state = CASE
+                                        WHEN active_run_id IS NOT NULL THEN 'failed'
+                                        ELSE NULL
+                                    END,
+                                    reprocess_error_code = CASE
+                                        WHEN active_run_id IS NOT NULL THEN 'lease_expired'
+                                        ELSE NULL
+                                    END,
+                                    updated_at = :now
+                                WHERE id = :doc_id AND deleted_at IS NULL
+                                """
+                            ),
+                            {"doc_id": r.document_id, "now": now},
+                        )
+            return count
+
+        if self._worker_engine is not None:
+            with self._worker_engine.begin() as conn:
+                return _run(conn)
+        return _run(self._conn)
