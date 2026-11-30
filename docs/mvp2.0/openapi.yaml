@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: FinDocs API
-  version: 1.0.0-draft.3
+  version: 1.0.0-draft.4
   summary: Контракт API v1 для FinDocs MVP 2.0 (инкременты α, β, γ).
   description: |
     Машиночитаемый источник истины для контрактов v1. Человекочитаемые правила
@@ -1385,12 +1385,16 @@ components:
         display_name: {type: string}
         deleted: {type: boolean}
     RegisterResponse:
-      allOf:
-        - $ref: '#/components/schemas/AuthResponse'
-        - type: object
-          required: [recovery_code]
-          properties:
-            recovery_code: {$ref: '#/components/schemas/RecoveryCode'}
+      type: object
+      additionalProperties: false
+      description: 'Поля AuthResponse + recovery_code. Схема плоская (без allOf): allOf поверх additionalProperties false отклонял бы recovery_code. Состав полей синхронизирован с AuthResponse тестом tests/test_openapi_schema_invariants.py.'
+      required: [user, personal_workspace_id, session_expires_at, csrf_token, recovery_code]
+      properties:
+        user: {$ref: '#/components/schemas/User'}
+        personal_workspace_id: {$ref: '#/components/schemas/Uuid'}
+        session_expires_at: {$ref: '#/components/schemas/Timestamp'}
+        csrf_token: {type: string, description: 'То же значение, что в cookie findocs_csrf'}
+        recovery_code: {$ref: '#/components/schemas/RecoveryCode'}
     RecoveryCode:
       type: string
       pattern: '^[A-Z2-9]{4}(-[A-Z2-9]{4}){4}$'
@@ -1513,12 +1517,18 @@ components:
         role: {type: string, enum: [editor, viewer]}
         expires_in_days: {type: integer, minimum: 1, maximum: 7, default: 7}
     InvitationCreated:
-      allOf:
-        - $ref: '#/components/schemas/Invitation'
-        - type: object
-          required: [invite_url]
-          properties:
-            invite_url: {type: string, description: 'https://<origin>/invite#token=<OpaqueToken> — токен во фрагменте, не попадает в логи сервера'}
+      type: object
+      additionalProperties: false
+      description: 'Поля Invitation + invite_url (плоская схема, см. RegisterResponse).'
+      required: [id, role, status, invited_by, created_at, expires_at, invite_url]
+      properties:
+        id: {$ref: '#/components/schemas/Uuid'}
+        role: {type: string, enum: [editor, viewer]}
+        status: {type: string, enum: [pending, accepted, revoked, expired]}
+        invited_by: {oneOf: [{$ref: '#/components/schemas/UserRef'}, {type: 'null'}]}
+        created_at: {$ref: '#/components/schemas/Timestamp'}
+        expires_at: {$ref: '#/components/schemas/Timestamp'}
+        invite_url: {type: string, description: 'https://<origin>/invite#token=<OpaqueToken> — токен во фрагменте, не попадает в логи сервера'}
     InvitationPreview:
       type: object
       additionalProperties: false
@@ -1774,7 +1784,9 @@ components:
       required: [items, next_cursor]
       properties:
         items: {type: array, items: {$ref: '#/components/schemas/Message'}}
-        next_cursor: {description: 'Курсор к более старым сообщениям, $ref: ''#/components/schemas/NextCursor'''}
+        next_cursor:
+          $ref: '#/components/schemas/NextCursor'
+          description: Курсор к более старым сообщениям; null — старых сообщений нет
 
     # ---------- sources
     Location:
@@ -1843,21 +1855,37 @@ components:
           enum: [available, reprocessed]
           description: 'reprocessed — документ переобработан после ответа; цитата и контекст — из исходного run. Источников скрытых ответов в API нет: в списках sources=[], GET источника — 410 source_unavailable.'
     SourceDetail:
-      allOf:
-        - $ref: '#/components/schemas/Source'
-        - type: object
-          required: [context]
-          properties:
-            context:
-              description: Соседние блоки того же run (≤ 1500 символов). null, если run уже очищен или источник недоступен.
-              oneOf:
-                - type: 'null'
-                - type: object
-                  additionalProperties: false
-                  required: [before, after]
-                  properties:
-                    before: {type: string, maxLength: 1500}
-                    after: {type: string, maxLength: 1500}
+      type: object
+      additionalProperties: false
+      description: 'Поля Source + context (плоская схема, см. RegisterResponse).'
+      required: [id, document_id, filename, format, run_id, block_id, chunk_id, start_char, end_char, quote, location, location_label, availability, context]
+      properties:
+        id: {$ref: '#/components/schemas/Uuid'}
+        document_id: {$ref: '#/components/schemas/Uuid'}
+        filename: {type: string}
+        format: {$ref: '#/components/schemas/DocumentFormat'}
+        run_id: {$ref: '#/components/schemas/Uuid'}
+        block_id: {$ref: '#/components/schemas/Uuid'}
+        chunk_id: {$ref: '#/components/schemas/Uuid'}
+        start_char: {type: integer, minimum: 0, description: 'Python Unicode code points в извлечённом тексте run (v0.2); клиент не пересчитывает'}
+        end_char: {type: integer, minimum: 1}
+        quote: {type: string, description: 'Точная подстрока извлечённого текста run; "" если источник недоступен'}
+        location: {$ref: '#/components/schemas/Location'}
+        location_label: {type: string, examples: ['стр. 4', 'стр. 4, таблица 2, строка 5', 'абзац 12, раздел «2.1 Риски»', 'символы 120–260']}
+        availability:
+          type: string
+          enum: [available, reprocessed]
+          description: 'reprocessed — документ переобработан после ответа; цитата и контекст — из исходного run. Источников скрытых ответов в API нет: в списках sources=[], GET источника — 410 source_unavailable.'
+        context:
+          description: Соседние блоки того же run (≤ 1500 символов). null, если run уже очищен или источник недоступен.
+          oneOf:
+            - type: 'null'
+            - type: object
+              additionalProperties: false
+              required: [before, after]
+              properties:
+                before: {type: string, maxLength: 1500}
+                after: {type: string, maxLength: 1500}
 
     # ---------- search diagnostics
     SearchRequest:

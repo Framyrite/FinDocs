@@ -1,1 +1,1 @@
-"""Shared application types for the FinDocs v1 backend."""
+"""Доменные типы и исключения слоя хранения FinDocs MVP 2.0."""
