@@ -216,6 +216,17 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                     busy = other_key.json()["error"]
                     assert busy["code"] == "chat_busy"
                     assert busy["details"]["retry_after_seconds"] > 0
+                    wrong_scope = http.post(
+                        messages,
+                        headers=headers,
+                        json=question
+                        | {
+                            "client_message_id": str(uuid4()),
+                            "scope": {"type": "documents", "document_ids": [str(uuid4())]},
+                        },
+                    )
+                    assert wrong_scope.status_code == 409
+                    assert wrong_scope.json()["error"]["code"] == "chat_busy"
                     changed = http.post(
                         messages,
                         headers=headers,

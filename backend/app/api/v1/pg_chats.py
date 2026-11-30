@@ -246,6 +246,13 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
                         )
                 if chat.status != "active":
                     raise ApiError(409, "chat_archived", "Чат в архиве.")
+                if chat.generating:
+                    raise ApiError(
+                        409,
+                        "chat_busy",
+                        "Чат уже готовит ответ.",
+                        details={"retry_after_seconds": 1},
+                    )
                 resolved = uow.scope.resolve(uow, ctx, repo_scope)
                 if previous:
                     ticket = uow.chats.retry_generation(uow, ctx, chat_id, key)
