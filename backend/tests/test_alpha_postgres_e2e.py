@@ -12,6 +12,8 @@ from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 from referencing import Registry
 from referencing.jsonschema import DRAFT202012
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
 
 from app.alpha_pg import create_postgres_app
 from app.api.v1.pg_auth import PgAuth
@@ -64,7 +66,7 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
     email = f"alpha-{uuid4()}@example.test"
 
     started, release = Event(), Event()
-    t1_entered, release_t1 = Event(), Event()
+    t1_entered, release_t1, repeat_at_lock = Event(), Event(), Event()
     original_begin = PgChatRepository.begin_generation
 
     def hold_first_begin(repo, *args, **kwargs):
@@ -74,6 +76,17 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
         return original_begin(repo, *args, **kwargs)
 
     monkeypatch.setattr(PgChatRepository, "begin_generation", hold_first_begin)
+
+    def observe_replay_lock(_conn, _cursor, statement, _params, _ctx, _many):
+        if (
+            t1_entered.is_set()
+            and not release_t1.is_set()
+            and "SELECT id FROM findocs.chats" in statement
+            and "FOR UPDATE" in statement
+        ):
+            repeat_at_lock.set()
+
+    event.listen(Engine, "before_cursor_execute", observe_replay_lock)
 
     class HeldLLM:
         def generate(self, request):
@@ -175,6 +188,7 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                 try:
                     assert t1_entered.wait(5)
                     repeat_future = pool.submit(http.post, messages, headers=headers, json=question)
+                    assert repeat_at_lock.wait(5)
                     assert not repeat_future.done()
                     release_t1.set()
                     assert started.wait(5)
@@ -331,6 +345,7 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
             }
             assert operations == seen_operations
     finally:
+        event.remove(Engine, "before_cursor_execute", observe_replay_lock)
         engine.dispose()
 
 
