@@ -25,6 +25,7 @@ from app.domain.chats import (
     WorkspaceScope,
 )
 from app.domain.common import UNSET
+from app.domain.exceptions import NotFound, StorageUnavailable
 from app.llm.errors import LLMTimeout, LLMUnavailable
 from app.llm.generation import ContextFragment, GenerationRequest, HistoryTurn
 from app.retrieval.lexical import TOP_K, normalize_stems
@@ -336,10 +337,27 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
             for frag in fragments:
                 doc = frag.chunk
                 if doc.run_id not in extracted:
-                    with storage.open(
-                        BlobKey(workspace_id, doc.document_id, "extracted_text", doc.run_id)
-                    ) as file:
-                        extracted[doc.run_id] = file.read().decode()
+                    try:
+                        with storage.open(
+                            BlobKey(workspace_id, doc.document_id, "extracted_text", doc.run_id)
+                        ) as file:
+                            extracted[doc.run_id] = file.read().decode()
+                    except NotFound as exc:
+                        with factory.begin(user) as uow:
+                            ctx = require_workspace(uow, user, workspace_id)
+                            try:
+                                uow.documents.get(ctx, doc.document_id)
+                            except NotFound:
+                                # Send the context to T2 so it persists context_changed under its
+                                # normal locks. A removed document cannot re-enter this Alpha scope.
+                                return GenerationOutput(
+                                    "insufficient_info",
+                                    "",
+                                    tuple(allowed[did] for did in sorted(context)),
+                                    (),
+                                    {},
+                                )
+                        raise StorageUnavailable("blob_missing") from exc
             citations = build_alpha_sources(
                 prompt,
                 result,

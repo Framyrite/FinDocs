@@ -4,7 +4,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import yaml
@@ -12,12 +12,16 @@ from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 from referencing import Registry
 from referencing.jsonschema import DRAFT202012
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 
 from app.alpha_pg import create_postgres_app
 from app.api.v1.pg_auth import PgAuth
+from app.api.v1.security import SESSION_COOKIE
+from app.auth.alpha import digest
 from app.core.alpha_config import AlphaSettings
+from app.domain.blobs import BlobKey
+from app.domain.exceptions import NotFound
 from app.llm.mock import MockLLM
 from app.repositories.blobs import LocalBlobStorage
 from app.repositories.chats import PgChatRepository
@@ -242,12 +246,46 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
             archived_error = http.post(messages, headers=headers, json=new_question)
             assert archived_error.status_code == 409
             assert archived_error.json()["error"]["code"] == "chat_archived"
-            checked(
-                http.delete(doc_url, headers=headers), "delete", doc_pattern + "/{document_id}", 204
-            )
-            assert http.get(source_url).status_code == 410
-            assert worker.run_one()
-            worker.sweep(90)
+            started.clear()
+            release.clear()
+            active_messages = f"{workspace}/chats/{auto['id']}/messages"
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                generating = pool.submit(
+                    http.post,
+                    active_messages,
+                    headers=headers,
+                    json=new_question,
+                )
+                try:
+                    assert started.wait(5)
+                    checked(
+                        http.delete(doc_url, headers=headers),
+                        "delete",
+                        doc_pattern + "/{document_id}",
+                        204,
+                    )
+                    assert http.get(source_url).status_code == 410
+                    assert worker.run_one()
+                    worker.sweep(90)
+                    key = BlobKey(
+                        UUID(account["personal_workspace_id"]),
+                        UUID(document),
+                        "extracted_text",
+                        UUID(source["run_id"]),
+                    )
+                    with pytest.raises(NotFound):
+                        worker.storage.open(key)
+                finally:
+                    release.set()
+                deleted_context = generating.result(timeout=5)
+            assert deleted_context.status_code == 409, deleted_context.text
+            error = deleted_context.json()["error"]
+            assert error["code"] == "context_changed"
+            last = http.get(active_messages).json()["items"][-1]
+            assert last["id"] == error["details"]["assistant_message_id"]
+            assert last["error"]["code"] == "context_changed"
+            assert last["generation_status"] == "failed"
+            assert not last["content"] and not last["sources"]
             assert http.get(source_url).status_code == 410
             assert http.post(messages, headers=headers, json=question).json()["assistant_message"][
                 "redacted"
@@ -292,7 +330,24 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                 "/v1/auth/recovery-code",
             ).json()["recovery_code"]
             admin = PgAuth(UnitOfWorkFactory(engine, engine), settings)
-            token = admin.issue_recovery(email, code)
+            token = admin.issue_recovery(email, code, operator="review-test-operator")
+            with engine.connect() as conn:
+                audit = conn.execute(
+                    text("""
+                    SELECT meta FROM findocs.audit_events
+                    WHERE action='auth.reset_issued' AND target_id=:id
+                    ORDER BY occurred_at DESC LIMIT 1
+                    """),
+                    {"id": account["user"]["id"]},
+                ).scalar_one()
+                issued_by = conn.execute(
+                    text("""
+                    SELECT issued_by FROM findocs.one_time_tokens WHERE token_hash=:hash
+                    """),
+                    {"hash": digest(token)},
+                ).scalar_one()
+            assert audit == {"operator": "review-test-operator"}
+            assert issued_by == "review-test-operator"
             reset = {"token": token, "new_password": "другой синтетический пароль 82"}
             changed = restarted.post("/api/v1/auth/password/set", headers=origin, json=reset)
             checked(changed, "post", "/v1/auth/password/set")
@@ -506,5 +561,58 @@ def test_recovery_regeneration_rechecks_password_after_concurrent_reset(tmp_path
                 assert pending.status_code == 401, pending.text
                 assert pending.json()["error"]["code"] == "invalid_credentials"
             assert admin.issue_recovery(email, reset.json()["recovery_code"])
+    finally:
+        engine.dispose()
+
+
+def test_postgres_session_errors_distinguish_unknown_idle_absolute_and_revoked(tmp_path):
+    settings = auth_test_settings(tmp_path)
+    origin = {"origin": "http://localhost:5173"}
+    email = f"session-{uuid4()}@example.test"
+    password = "отдельная строка для пароля 271"
+    engine = create_db_engine(WORKER_DSN)
+    try:
+        with TestClient(create_postgres_app(settings), base_url="https://testserver") as http:
+            response = http.get("/api/v1/auth/me")
+            assert response.status_code == 401
+            assert response.json()["error"]["code"] == "unauthenticated"
+            response = http.get(
+                "/api/v1/auth/me",
+                headers={"cookie": f"{SESSION_COOKIE}=unknown"},
+            )
+            assert response.json()["error"]["code"] == "unauthenticated"
+            registered = http.post(
+                "/api/v1/auth/register",
+                headers=origin,
+                json={
+                    "email": email,
+                    "display_name": "Автор",
+                    "password": password,
+                },
+            )
+            assert registered.status_code == 201
+            for update in (
+                "idle_expires_at = now() - interval '1 minute'",
+                "expires_at = now() - interval '1 minute'",
+                "revoked_at = now(), revoke_reason = 'logout'",
+            ):
+                signed = http.post(
+                    "/api/v1/auth/login",
+                    headers=origin,
+                    json={
+                        "email": email,
+                        "password": password,
+                    },
+                )
+                assert signed.status_code == 200
+                token_hash = digest(http.cookies[SESSION_COOKIE])
+                with engine.begin() as conn:
+                    conn.execute(
+                        text(f"UPDATE findocs.auth_sessions SET {update} WHERE token_hash=:hash"),
+                        {"hash": token_hash},
+                    )
+                denied = http.get("/api/v1/auth/me")
+                assert denied.status_code == 401
+                assert denied.json()["error"]["code"] == "session_expired"
     finally:
         engine.dispose()

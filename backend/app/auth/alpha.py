@@ -55,6 +55,7 @@ class Session:
     id: UUID = field(default_factory=uuid4)
     created: datetime = field(default_factory=now)
     seen: datetime = field(default_factory=now)
+    revoked: bool = False
 
     def expiry(self) -> datetime:
         return min(self.created + timedelta(days=7), self.seen + timedelta(hours=12))
@@ -85,7 +86,7 @@ class MemoryAuthRepository:
         keep = digest(except_token) if except_token else None
         for key, session in list(self.sessions.items()):
             if session.user_id == user_id and key != keep:
-                del self.sessions[key]
+                session.revoked = True
 
 
 class AuthService:
@@ -175,15 +176,16 @@ class AuthService:
         return account, code
 
     def new_session(self, account: Account, old: str | None, agent: str | None):
-        if old:
-            self.repo.sessions.pop(digest(old), None)
+        previous = self.repo.sessions.get(digest(old)) if old else None
+        if previous is not None:
+            previous.revoked = True
         sessions = [
             (key, session)
             for key, session in self.repo.sessions.items()
-            if session.user_id == account.id and session.expiry() > now()
+            if session.user_id == account.id and not session.revoked and session.expiry() > now()
         ]
         if len(sessions) >= 50:
-            del self.repo.sessions[min(sessions, key=lambda item: item[1].created)[0]]
+            min(sessions, key=lambda item: item[1].created)[1].revoked = True
         token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         session = Session(account.id, digest(csrf), agent[:256] if agent else None)
         self.repo.sessions[digest(token)] = session
@@ -192,12 +194,10 @@ class AuthService:
     async def resolve(self, token: str) -> ActiveSession | None:
         session = self.repo.sessions.get(digest(token))
         current = now()
-        if (
-            session is None
-            or session.expiry() <= current
-            or session.user_id not in self.repo.accounts
-        ):
+        if session is None or session.user_id not in self.repo.accounts:
             return None
+        if session.revoked or session.expiry() <= current:
+            raise ApiError(401, "session_expired", "Войди снова.")
         if current - session.seen >= timedelta(minutes=5):
             session.seen = current
         return ActiveSession(session.user_id, session.csrf)

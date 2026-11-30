@@ -133,7 +133,7 @@ def build_auth_routes(service: AuthService) -> APIRouter:
 
     @router.post("/auth/logout", operation_id="logout", status_code=204)
     async def logout(request: Request, response: Response):
-        repo.sessions.pop(digest(request.cookies[SESSION_COOKIE]), None)
+        repo.sessions[digest(request.cookies[SESSION_COOKIE])].revoked = True
         clear(response)
 
     @router.post("/auth/logout-all", operation_id="logoutAll", status_code=204)
@@ -157,15 +157,21 @@ def build_auth_routes(service: AuthService) -> APIRouter:
                 for key, session in sorted(
                     repo.sessions.items(), key=lambda pair: pair[1].created, reverse=True
                 )
-                if session.user_id == current(request).id and session.expiry() > now()
+                if session.user_id == current(request).id
+                and not session.revoked
+                and session.expiry() > now()
             ]
         }
 
     @router.delete("/auth/sessions/{session_id}", operation_id="revokeSession", status_code=204)
     async def revoke(request: Request, response: Response, session_id: UUID):
         for key, session in list(repo.sessions.items()):
-            if session.id == session_id and session.user_id == current(request).id:
-                del repo.sessions[key]
+            if (
+                session.id == session_id
+                and session.user_id == current(request).id
+                and not session.revoked
+            ):
+                session.revoked = True
                 if key == digest(request.cookies[SESSION_COOKIE]):
                     clear(response)
                 return

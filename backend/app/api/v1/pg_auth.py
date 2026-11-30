@@ -2,6 +2,8 @@
 
 import asyncio
 import hmac
+import os
+import pwd
 import secrets
 from datetime import timedelta
 from uuid import UUID, uuid4
@@ -103,8 +105,11 @@ class PgAuth:
     async def resolve(self, token: str):
         def read():
             with self.factory.begin() as uow:
-                session = uow.sessions.get_active_by_token_hash(digest(token), now=now())
+                current, token_hash = now(), digest(token)
+                session = uow.sessions.get_active_by_token_hash(token_hash, now=current)
                 if session is None:
+                    if uow.sessions.is_expired_or_revoked(token_hash, now=current):
+                        raise ApiError(401, "session_expired", "Войди снова.")
                     return None
                 uow.sessions.touch(
                     session.id, now=now(), new_idle_expires_at=now() + timedelta(hours=12)
@@ -194,7 +199,8 @@ class PgAuth:
         )
         return token, csrf, session
 
-    def issue_recovery(self, email, recovery_code):
+    def issue_recovery(self, email, recovery_code, *, operator: str | None = None):
+        operator = operator or pwd.getpwuid(os.geteuid()).pw_name
         key = f"recovery:{digest(email).hex()}"
         self.check_throttle(key)
         with self.factory.begin_service() as uow:
@@ -223,6 +229,7 @@ class PgAuth:
                     target_type="user" if user else None,
                     target_id=user.id if user else None,
                     outcome="denied",
+                    meta={"operator": operator},
                 )
                 uow.commit()
                 raise ApiError(400, "invalid_recovery_code", "Неверный код восстановления.")
@@ -234,7 +241,7 @@ class PgAuth:
                 purpose="password_reset",
                 token_hash=digest(token),
                 issued_via="admin_cli",
-                issued_by="admin_cli",
+                issued_by=operator,
                 expires_at=current + timedelta(minutes=30),
                 now=current,
             )
@@ -244,7 +251,7 @@ class PgAuth:
                 action="auth.reset_issued",
                 target_type="user",
                 target_id=user.id,
-                meta={"operator": "admin_cli"},
+                meta={"operator": operator},
             )
             uow.throttle.reset(key)
             uow.commit()
