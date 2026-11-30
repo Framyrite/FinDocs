@@ -37,6 +37,11 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def isolated_test_peer():
+    value = uuid4().int
+    return (f"10.{value % 256}.{(value // 256) % 256}.1", 55000)
+
+
 def assert_contract_response(response, method, path):
     contract_path = Path(__file__).resolve().parents[2] / "docs/mvp2.0/openapi.yaml"
     contract = yaml.safe_load(contract_path.read_text(encoding="utf-8"))
@@ -105,7 +110,7 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
         return TestClient(
             create_postgres_app(settings, llm=llm),
             base_url="https://testserver",
-            client=(f"10.{uuid4().int % 256}.{uuid4().int % 256}.1", 55000),
+            client=isolated_test_peer(),
         )
 
     try:
@@ -457,7 +462,7 @@ def test_registration_and_login_throttle_boundaries(tmp_path):
     with TestClient(
         create_postgres_app(auth_test_settings(tmp_path)),
         base_url="https://testserver",
-        client=(f"10.{suffix.int % 256}.{(suffix.int // 256) % 256}.1", 55000),
+        client=isolated_test_peer(),
     ) as http:
         for i in range(6):
             response = http.post(
@@ -504,7 +509,11 @@ def test_recovery_issue_checks_the_code_after_waiting_for_user_lock(tmp_path, mo
 
     monkeypatch.setattr(PgAuth, "lock_user", staticmethod(pause_worker_lock))
     try:
-        with TestClient(create_postgres_app(settings), base_url="https://testserver") as http:
+        with TestClient(
+            create_postgres_app(settings),
+            base_url="https://testserver",
+            client=isolated_test_peer(),
+        ) as http:
             registered = http.post(
                 "/api/v1/auth/register",
                 headers=origin,
@@ -557,8 +566,16 @@ def test_recovery_regeneration_rechecks_password_after_concurrent_reset(tmp_path
     monkeypatch.setattr(PgAuth, "lock_user", staticmethod(pause_regeneration_lock))
     try:
         with (
-            TestClient(create_postgres_app(settings), base_url="https://testserver") as http,
-            TestClient(create_postgres_app(settings), base_url="https://testserver") as guest,
+            TestClient(
+                create_postgres_app(settings),
+                base_url="https://testserver",
+                client=isolated_test_peer(),
+            ) as http,
+            TestClient(
+                create_postgres_app(settings),
+                base_url="https://testserver",
+                client=isolated_test_peer(),
+            ) as guest,
         ):
             registered = http.post(
                 "/api/v1/auth/register",
@@ -607,7 +624,11 @@ def test_postgres_session_errors_distinguish_unknown_idle_absolute_and_revoked(t
     password = "отдельная строка для пароля 271"
     engine = create_db_engine(WORKER_DSN)
     try:
-        with TestClient(create_postgres_app(settings), base_url="https://testserver") as http:
+        with TestClient(
+            create_postgres_app(settings),
+            base_url="https://testserver",
+            client=isolated_test_peer(),
+        ) as http:
             response = http.get("/api/v1/auth/me")
             assert response.status_code == 401
             assert response.json()["error"]["code"] == "unauthenticated"
