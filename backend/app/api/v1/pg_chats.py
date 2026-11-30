@@ -1,0 +1,366 @@
+"""Private Alpha chats backed by A5 transaction boundaries."""
+
+import asyncio
+from dataclasses import asdict, replace
+from typing import Literal
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Query, Request, Response
+from starlette.concurrency import run_in_threadpool
+
+from app.api.alpha_http import ApiError
+from app.api.v1.cursors import CursorBinding, decode_cursor, encode_cursor
+from app.api.v1.memory_chats import ChatCreate, ChatPatch, Question
+from app.api.v1.postgres import require_workspace
+from app.auth.alpha import now, timestamp
+from app.chat.alpha_requests import Scope, ScopeInputError, normalize_question
+from app.chat.alpha_sources import build_alpha_sources
+from app.domain.blobs import BlobKey
+from app.domain.chats import (
+    CompleteOutcome,
+    DocumentsScope,
+    GenerationOutput,
+    NewSource,
+    WorkspaceScope,
+)
+from app.domain.common import UNSET
+from app.llm.errors import LLMTimeout, LLMUnavailable
+from app.llm.generation import ContextFragment, GenerationRequest, HistoryTurn
+from app.retrieval.lexical import TOP_K, normalize_stems
+
+
+def chat_view(row):
+    fields = asdict(row)
+    del fields["owner_id"]
+    for field in ("created_at", "updated_at", "last_message_at"):
+        fields[field] = timestamp(fields[field]) if fields[field] else None
+    return fields
+
+
+def source_view(row):
+    fields = asdict(row)
+    del fields["anchor"]
+    fields["location"] = {"kind": "txt", "start_char": row.start_char, "end_char": row.end_char}
+    fields["location_label"] = f"символы {row.start_char}–{row.end_char}"
+    return fields
+
+
+def message_view(row):
+    payload = {
+        "id": row.id,
+        "seq": row.seq,
+        "role": row.role,
+        "content": row.content,
+        "created_at": timestamp(row.created_at),
+    }
+    if row.role == "user":
+        return payload | {"scope": row.scope, "use_history": row.use_history}
+    return payload | {
+        "updated_at": timestamp(row.updated_at),
+        "reply_to_id": row.reply_to_id,
+        "generation_status": row.generation_status,
+        "status": row.answer_status,
+        "redacted": row.redacted,
+        "sources": [source_view(item) for item in row.sources],
+        "error": {"code": row.error_code, "message": "Генерация не завершилась."}
+        if row.error_code
+        else None,
+    }
+
+
+def title(value):
+    if value is None or not value.strip():
+        raise ApiError(422, "validation_error", "Укажи заголовок чата.")
+    return value.strip()
+
+
+def build_pg_chat_routes(factory, storage, llm, secret: bytes) -> APIRouter:
+    router = APIRouter()
+    base = "/workspaces/{workspace_id}/chats"
+    path = base + "/{chat_id}"
+    semaphore = asyncio.Semaphore(1)
+
+    def cursor_key(cursor, binding):
+        return decode_cursor(cursor, binding, secret, now=now()) if cursor else None
+
+    def page(result, binding, serialize):
+        return {
+            "items": [serialize(row) for row in result.items],
+            "next_cursor": encode_cursor(result.next_key, binding, secret, now=now())
+            if result.next_key
+            else None,
+        }
+
+    @router.get(base, operation_id="listChats")
+    def list_chats(
+        request: Request,
+        workspace_id: UUID,
+        limit: int = Query(50, ge=1, le=100),
+        cursor: str | None = None,
+        status: Literal["active", "archived"] = "active",
+        q: str | None = Query(None, min_length=1, max_length=100),
+    ):
+        user = request.state.session.user_id
+        binding = CursorBinding("listChats", workspace_id, repr((q, status)), "last", "desc")
+        with factory.begin(user) as uow:
+            ctx = require_workspace(uow, user, workspace_id)
+            result = uow.chats.list_chats(
+                uow, ctx, q=q, status=status, limit=limit, after=cursor_key(cursor, binding)
+            )
+        return page(result, binding, chat_view)
+
+    @router.post(base, operation_id="createChat", status_code=201)
+    def create(request: Request, workspace_id: UUID, body: ChatCreate):
+        user = request.state.session.user_id
+        name = title(body.title) if "title" in body.model_fields_set else "Новый чат"
+        with factory.begin(user) as uow:
+            ctx = require_workspace(uow, user, workspace_id)
+            row = uow.chats.create_chat(uow, ctx, chat_id=uuid4(), title=name)
+            uow.commit()
+        return chat_view(row)
+
+    @router.get(path, operation_id="getChat")
+    def get(request: Request, workspace_id: UUID, chat_id: UUID):
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            return chat_view(
+                uow.chats.get_chat(uow, require_workspace(uow, user, workspace_id), chat_id)
+            )
+
+    @router.patch(path, operation_id="updateChat")
+    def patch(request: Request, workspace_id: UUID, chat_id: UUID, body: ChatPatch):
+        user, fields = request.state.session.user_id, body.model_fields_set
+        if fields == {"version"} or ("status" in fields and body.status is None):
+            raise ApiError(422, "validation_error", "Укажи изменения.")
+        with factory.begin(user) as uow:
+            ctx = require_workspace(uow, user, workspace_id)
+            row = uow.chats.update_chat(
+                uow,
+                ctx,
+                chat_id,
+                body.version,
+                title=title(body.title) if "title" in fields else UNSET,
+                status=body.status if "status" in fields else UNSET,
+            )
+            uow.commit()
+        return chat_view(row)
+
+    @router.delete(path, operation_id="deleteChat", status_code=204)
+    def delete(request: Request, workspace_id: UUID, chat_id: UUID):
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            uow.chats.delete_chat(uow, require_workspace(uow, user, workspace_id), chat_id)
+            uow.commit()
+
+    @router.get(path + "/messages", operation_id="listMessages")
+    def messages(
+        request: Request,
+        workspace_id: UUID,
+        chat_id: UUID,
+        limit: int = Query(50, ge=1, le=100),
+        cursor: str | None = None,
+    ):
+        user = request.state.session.user_id
+        binding = CursorBinding("listMessages", workspace_id, str(chat_id), "seq", "desc")
+        with factory.begin(user) as uow:
+            ctx = require_workspace(uow, user, workspace_id)
+            result = uow.chats.list_messages(uow, ctx, chat_id, limit, cursor_key(cursor, binding))
+        return page(result, binding, message_view)
+
+    @router.get(path + "/messages/{message_id}/sources/{source_id}", operation_id="getSource")
+    def source(
+        request: Request, workspace_id: UUID, chat_id: UUID, message_id: UUID, source_id: UUID
+    ):
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            ctx = require_workspace(uow, user, workspace_id)
+            row = uow.chats.get_source(uow, ctx, chat_id, message_id, source_id)
+        return source_view(row) | {"context": {"before": "", "after": ""}}
+
+    @router.post(
+        path + "/messages",
+        operation_id="askQuestion",
+        status_code=201,
+        responses={200: {"description": "Сохранённый результат"}},
+    )
+    async def ask(
+        request: Request, response: Response, workspace_id: UUID, chat_id: UUID, body: Question
+    ):
+        user = request.state.session.user_id
+        selection = body.scope
+        if selection and (
+            selection.type == "folders"
+            or selection.model_fields_set & {"folder_ids", "include_subfolders"}
+            or (selection.type == "workspace" and "document_ids" in selection.model_fields_set)
+        ):
+            raise ApiError(422, "validation_error", "Недопустимая область поиска.")
+        scope = Scope(selection.type, tuple(selection.document_ids or ())) if selection else None
+        try:
+            normalized = normalize_question(body.question, scope, body.use_history)
+        except ScopeInputError as exc:
+            raise ApiError(422, exc.code, str(exc)) from exc
+
+        repo_scope = (
+            WorkspaceScope()
+            if normalized.scope.type == "workspace"
+            else DocumentsScope(normalized.scope.document_ids)
+        )
+        key, fingerprint = body.client_message_id, normalized.fingerprint()
+
+        def serialize(uow, ctx, exchange):
+            return {
+                "chat": chat_view(uow.chats.get_chat(uow, ctx, chat_id)),
+                "user_message": message_view(exchange.user_message),
+                "assistant_message": message_view(exchange.assistant_message),
+            }
+
+        def begin():
+            with factory.begin(user) as uow:
+                ctx = require_workspace(uow, user, workspace_id)
+                chat = uow.chats.get_chat(uow, ctx, chat_id)
+                if chat.status != "active":
+                    raise ApiError(409, "chat_archived", "Чат в архиве.")
+                previous = uow.chats.find_by_client_id(uow, ctx, chat_id, key)
+                if previous:
+                    if previous.request_fingerprint != fingerprint:
+                        raise ApiError(422, "idempotency_mismatch", "Параметры повтора изменились.")
+                    status = previous.assistant_message.generation_status
+                    if status == "completed":
+                        return serialize(uow, ctx, previous), None, None
+                    if status == "pending":
+                        raise ApiError(
+                            409,
+                            "message_in_progress",
+                            "Ответ готовится.",
+                            details={"retry_after_seconds": 1},
+                        )
+                resolved = uow.scope.resolve(uow, ctx, repo_scope)
+                if previous:
+                    ticket = uow.chats.retry_generation(uow, ctx, chat_id, key)
+                else:
+                    ticket = uow.chats.begin_generation(
+                        uow,
+                        ctx,
+                        chat_id,
+                        key,
+                        normalized.question,
+                        repo_scope,
+                        body.use_history,
+                        fingerprint,
+                    )
+                uow.commit()
+                return None, ticket, resolved
+
+        replay, ticket, resolved = await run_in_threadpool(begin)
+        if replay is not None:
+            response.status_code = 200
+            return replay
+
+        def generate():
+            allowed = {row.document_id: row for row in resolved.documents}
+            history, inherited, budget = [], set(), 1500
+            with factory.begin(user) as uow:
+                ctx = require_workspace(uow, user, workspace_id)
+                chunks = uow.processing.chunks_for_scope(ctx, resolved)
+                if body.use_history:
+                    for turn in uow.chats.history_candidates(uow, ctx, chat_id, ticket.seq):
+                        size = len(turn.question) + len(turn.answer)
+                        if size <= budget and set(turn.context_document_ids) <= allowed.keys():
+                            history.append(HistoryTurn(turn.question, turn.answer))
+                            inherited.update(turn.context_document_ids)
+                            budget -= size
+            query = normalized.question
+            if history and len(set(normalize_stems(query))) < 6:
+                query += " " + history[0].question
+            terms = set(normalize_stems(query))
+            ranked = []
+            for chunk in chunks if terms else ():
+                score = len(terms & set(normalize_stems(chunk.content))) / len(terms)
+                if score >= 0.6:
+                    ranked.append(replace(chunk, score=score))
+            ranked.sort(key=lambda row: (-row.score, row.document_id, row.position))
+            if not ranked:
+                return GenerationOutput("insufficient_info", "Недостаточно информации.", (), (), {})
+            fragments = tuple(
+                ContextFragment(f"F{i}", row, allowed[row.document_id].filename)
+                for i, row in enumerate(ranked[:TOP_K], start=1)
+            )
+            prompt = GenerationRequest(normalized.question, fragments, tuple(reversed(history)))
+            result = llm.generate(prompt)
+            extracted = {}
+            context = inherited | {frag.chunk.document_id for frag in fragments}
+            for frag in fragments:
+                doc = frag.chunk
+                if doc.run_id not in extracted:
+                    with storage.open(
+                        BlobKey(workspace_id, doc.document_id, "extracted_text", doc.run_id)
+                    ) as file:
+                        extracted[doc.run_id] = file.read().decode()
+            citations = build_alpha_sources(
+                prompt,
+                result,
+                extracted,
+                {item.document_id: item.filename for item in allowed.values()},
+            )
+            chunks_by_id = {frag.chunk.chunk_id: frag.chunk for frag in fragments}
+            sources = tuple(
+                NewSource(
+                    row.id,
+                    row.document_id,
+                    row.run_id,
+                    row.block_id,
+                    row.chunk_id,
+                    row.filename,
+                    row.format,
+                    row.quote,
+                    row.start_char,
+                    row.end_char,
+                    chunks_by_id[row.chunk_id].anchor,
+                    "lexical",
+                    chunks_by_id[row.chunk_id].score,
+                )
+                for row in citations
+            )
+            return GenerationOutput(
+                "answered" if sources else "insufficient_info",
+                result.answer if sources else "Недостаточно информации.",
+                tuple(allowed[did] for did in sorted(context)),
+                sources,
+                {},
+            )
+
+        def finish(output=None, error=None):
+            with factory.begin(user) as uow:
+                ctx = require_workspace(uow, user, workspace_id)
+                if error:
+                    uow.chats.fail_generation(uow, ctx, ticket, error)
+                    uow.commit()
+                    return None
+                outcome = uow.chats.complete_generation(uow, ctx, ticket, output)
+                uow.commit()
+            if outcome != CompleteOutcome.STORED:
+                raise ApiError(
+                    409,
+                    "context_changed",
+                    "Документы контекста изменились.",
+                    details={"assistant_message_id": str(ticket.assistant_message_id)},
+                )
+            with factory.begin(user) as uow:
+                ctx = require_workspace(uow, user, workspace_id)
+                return serialize(uow, ctx, uow.chats.find_by_client_id(uow, ctx, chat_id, key))
+
+        try:
+            async with semaphore:
+                output = await run_in_threadpool(generate)
+        except LLMUnavailable as exc:
+            code = "llm_timeout" if isinstance(exc, LLMTimeout) else "llm_unavailable"
+            await run_in_threadpool(finish, None, code)
+            raise ApiError(
+                504 if code == "llm_timeout" else 503, code, "Модель недоступна."
+            ) from exc
+        except Exception:
+            await run_in_threadpool(finish, None, "generation_interrupted")
+            raise
+        return await run_in_threadpool(finish, output)
+
+    return router

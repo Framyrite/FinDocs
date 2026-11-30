@@ -645,3 +645,27 @@ PYTHONPATH=.. python -m pytest tests/test_alpha_memory_e2e.py -q
 документа и скрытие цитат. Для подключения A1–A5 нужно заменить временный
 слой хранения, подключить транзакции и отдельный worker, привязать команду
 восстановления к сервису и прогнать сценарии на PostgreSQL.
+
+### Alpha с PostgreSQL
+
+Подними БД через `docker compose up -d db` из корня репозитория и примени
+`alembic upgrade head` из `backend`, используя DSN мигратора. Пароли ролей
+задаются локально после bootstrap. Перед запуском API укажи
+`FINDOCS_DATABASE_URL` роли `findocs_app`, `FINDOCS_CURSOR_SECRET` и
+`FINDOCS_BLOB_DIR`. Для worker и команды восстановления укажи
+`FINDOCS_WORKER_DATABASE_URL` роли `findocs_worker`. API и worker должны
+использовать один каталог blob. Worker разворачивается на Linux, где
+процесс разбора TXT запускается с лимитами процессора, памяти и файлов.
+
+```bash
+python -m uvicorn app.alpha_pg:create_postgres_app --factory --workers 1 --no-access-log
+python -m app.worker
+python -m app.alpha_pg reset-password --email user@example.test
+```
+
+Контрольный тест использует тестовые роли PostgreSQL, отдельный каталог
+файлов и закреплённый TXT-токенизатор:
+
+```bash
+PYTHONPATH=.. python -m pytest tests/test_alpha_postgres_e2e.py -q
+```

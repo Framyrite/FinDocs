@@ -1,0 +1,417 @@
+"""Alpha account and session flows using the A4 repositories."""
+
+import asyncio
+import hmac
+import secrets
+from datetime import timedelta
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Request, Response
+from sqlalchemy import text
+from starlette.concurrency import run_in_threadpool
+
+from app.api.alpha_http import ApiError
+from app.api.v1.auth import (
+    CSRF_COOKIE,
+    ChangePassword,
+    Login,
+    PasswordConfirm,
+    Profile,
+    Register,
+    SetPassword,
+    network,
+)
+from app.api.v1.postgres import workspace_rows
+from app.api.v1.security import SESSION_COOKIE, ActiveSession
+from app.auth.alpha import Account, AuthService, MemoryAuthRepository, digest, now, timestamp
+from app.core.alpha_config import AlphaSettings
+from app.repositories.uow import UnitOfWorkFactory
+
+
+def user_view(user):
+    return {
+        "id": user.id,
+        "email": user.email,
+        "display_name": user.display_name,
+        "created_at": timestamp(user.created_at),
+    }
+
+
+def name_of(raw):
+    name = raw.strip()
+    if not name or not name.isprintable():
+        raise ApiError(422, "validation_error", "Некорректное имя.")
+    return name
+
+
+def cookies(response, token, csrf):
+    for name, value in ((SESSION_COOKIE, token), (CSRF_COOKIE, csrf)):
+        response.set_cookie(
+            name,
+            value,
+            secure=True,
+            httponly=name == SESSION_COOKIE,
+            samesite="lax",
+            path="/",
+            max_age=7 * 86400,
+        )
+
+
+def clear(response):
+    for name in (SESSION_COOKIE, CSRF_COOKIE):
+        response.delete_cookie(name, secure=True, httponly=name == SESSION_COOKIE, path="/")
+
+
+class PgAuth:
+    def __init__(self, factory: UnitOfWorkFactory, config: AlphaSettings):
+        self.factory = factory
+        self.config = config
+        self.passwords = AuthService(
+            MemoryAuthRepository(),
+            config.argon2_max_concurrency,
+            registration_open=False,
+            max_users=0,
+        )
+
+    def session(self, request):
+        token = request.cookies.get(SESSION_COOKIE)
+        if not token:
+            return None
+        with self.factory.begin() as uow:
+            return uow.sessions.get_active_by_token_hash(digest(token), now=now())
+
+    async def resolve(self, token: str):
+        def read():
+            with self.factory.begin() as uow:
+                session = uow.sessions.get_active_by_token_hash(digest(token), now=now())
+                if session is None:
+                    return None
+                uow.sessions.touch(
+                    session.id, now=now(), new_idle_expires_at=now() + timedelta(hours=12)
+                )
+                uow.commit()
+                return ActiveSession(session.user_id, session.csrf_token_hash)
+
+        return await run_in_threadpool(read)
+
+    def throttle(self, key, limit, seconds):
+        current = now()
+        with self.factory.begin() as uow:
+            state = uow.throttle.register_attempt(
+                key, now=current, window_seconds=seconds, max_attempts=limit, lock_seconds=seconds
+            )
+            uow.commit()
+        if state.attempts > limit or state.is_locked(current):
+            end = state.locked_until or state.window_start + timedelta(seconds=seconds)
+            raise ApiError(
+                429,
+                "rate_limited",
+                "Слишком много запросов.",
+                headers={"Retry-After": str(max(1, int((end - current).total_seconds())))},
+            )
+
+    def new_session(self, uow, user_id, request):
+        current = now()
+        token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        session = uow.sessions.create(
+            session_id=uuid4(),
+            user_id=user_id,
+            token_hash=digest(token),
+            csrf_token_hash=digest(csrf),
+            idle_expires_at=current + timedelta(hours=12),
+            expires_at=current + timedelta(days=7),
+            user_agent=request.headers.get("user-agent", "")[:256] or None,
+            ip_prefix=None,
+            now=current,
+        )
+        return token, csrf, session
+
+    def issue_recovery(self, email, recovery_code):
+        self.throttle(f"recovery:{digest(email).hex()}", 5, 86400)
+        with self.factory.begin_service() as uow:
+            user = uow.users.get_by_email(email)
+            if (
+                user is None
+                or user.status != "active"
+                or user.recovery_code_hash is None
+                or not hmac.compare_digest(
+                    user.recovery_code_hash, digest(recovery_code.strip().upper())
+                )
+            ):
+                raise ApiError(400, "invalid_recovery_code", "Неверный код восстановления.")
+            token = secrets.token_urlsafe(32)
+            current = now()
+            uow.tokens.issue(
+                token_id=uuid4(),
+                user_id=user.id,
+                purpose="password_reset",
+                token_hash=digest(token),
+                issued_via="admin_cli",
+                issued_by="admin_cli",
+                expires_at=current + timedelta(minutes=30),
+                now=current,
+            )
+            uow.throttle.reset(f"recovery:{digest(email).hex()}")
+            uow.commit()
+            return token
+
+
+def build_pg_auth_routes(service: PgAuth) -> APIRouter:
+    router = APIRouter()
+    factory = service.factory
+
+    def payload(user, workspace, session, csrf):
+        return {
+            "user": user_view(user),
+            "personal_workspace_id": workspace,
+            "session_expires_at": timestamp(min(session.expires_at, session.idle_expires_at)),
+            "csrf_token": csrf,
+        }
+
+    @router.post("/auth/register", operation_id="register", status_code=201)
+    async def register(body: Register, request: Request, response: Response):
+        if service.config.registration_mode != "open":
+            raise ApiError(403, "registration_closed", "Регистрация закрыта.")
+        await run_in_threadpool(service.throttle, f"register:{network(request)}", 5, 3600)
+        email, name = body.email.casefold(), name_of(body.display_name)
+        hashed = await service.passwords.hash_password(body.password, email)
+        code = service.passwords.recovery_code()
+
+        def create():
+            with factory.begin() as uow:
+                uow.conn.execute(text("SELECT pg_advisory_xact_lock(822651)"))
+                count = uow.conn.execute(
+                    text("""
+                    SELECT count(*) FROM findocs.users WHERE NOT is_system AND status != 'deleted'
+                    """)
+                ).scalar_one()
+                if count >= service.config.max_users:
+                    raise ApiError(403, "registration_closed", "Достигнут лимит аккаунтов.")
+                record = uow.users.create_with_personal_workspace(
+                    user_id=uuid4(),
+                    workspace_id=uuid4(),
+                    email=email,
+                    password_hash=hashed,
+                    recovery_code_hash=digest(code),
+                    display_name=name,
+                )
+                token, csrf, session = service.new_session(uow, record.user.id, request)
+                uow.audit.add(
+                    actor_user_id=record.user.id,
+                    workspace_id=record.personal_workspace_id,
+                    action="auth.registered",
+                    request_id=request.state.request_id,
+                )
+                uow.commit()
+                return record, token, csrf, session
+
+        record, token, csrf, session = await run_in_threadpool(create)
+        cookies(response, token, csrf)
+        return payload(record.user, record.personal_workspace_id, session, csrf) | {
+            "recovery_code": code
+        }
+
+    @router.post("/auth/login", operation_id="login")
+    async def login(body: Login, request: Request, response: Response):
+        email = body.email.casefold()
+        prefix = digest(f"{email}:{network(request)}").hex()
+        await run_in_threadpool(service.throttle, f"login:{prefix}", 5, 900)
+        try:
+            await run_in_threadpool(
+                service.throttle, f"login_email:{digest(email).hex()}", 20, 3600
+            )
+        except ApiError as exc:
+            if exc.status != 429:
+                raise
+            await asyncio.sleep(2)
+
+        def lookup():
+            with factory.begin() as uow:
+                return uow.users.get_by_email(email)
+
+        user = await run_in_threadpool(lookup)
+        account = (
+            Account(email, "", user.password_hash, b"")
+            if user and user.status == "active"
+            else None
+        )
+        stored_hash = await service.passwords.verify(account, body.password)
+        hashed = None
+        if service.passwords.hasher.check_needs_rehash(stored_hash):
+            hashed = await service.passwords._argon(service.passwords.hasher.hash, body.password)
+        old = await run_in_threadpool(service.session, request)
+
+        def start():
+            with factory.begin(user.id) as uow:
+                fresh = uow.users.get_by_id(user.id)
+                if fresh.status != "active" or fresh.password_hash != user.password_hash:
+                    raise ApiError(401, "invalid_credentials", "Неверный email или пароль.")
+                if old and old.user_id == user.id:
+                    uow.sessions.revoke(old.id, user_id=user.id, reason="logout", now=now())
+                rows = workspace_rows(uow, user.id)
+                if not rows:
+                    raise ApiError(503, "service_unavailable", "Личное пространство недоступно.")
+                if hashed is not None:
+                    uow.users.update_password(user.id, hashed)
+                token, csrf, session = service.new_session(uow, user.id, request)
+                uow.audit.add(
+                    actor_user_id=user.id,
+                    workspace_id=rows[0]["id"],
+                    action="auth.login",
+                    request_id=request.state.request_id,
+                )
+                uow.commit()
+                return rows[0]["id"], token, csrf, session
+
+        workspace, token, csrf, session = await run_in_threadpool(start)
+        cookies(response, token, csrf)
+        return payload(user, workspace, session, csrf)
+
+    @router.get("/auth/me", operation_id="getMe")
+    def me(request: Request):
+        session = service.session(request)
+        csrf = request.cookies.get(CSRF_COOKIE, "")
+        if session is None or not hmac.compare_digest(session.csrf_token_hash, digest(csrf)):
+            raise ApiError(403, "csrf_failed", "Cookie CSRF недоступна.")
+        with factory.begin(session.user_id) as uow:
+            return payload(
+                uow.users.get_by_id(session.user_id),
+                workspace_rows(uow, session.user_id)[0]["id"],
+                session,
+                csrf,
+            )
+
+    @router.get("/auth/sessions", operation_id="listSessions")
+    def sessions(request: Request):
+        current = service.session(request)
+        if current is None:
+            raise ApiError(401, "unauthenticated", "Требуется вход.")
+        with factory.begin(current.user_id) as uow:
+            return [
+                {
+                    "id": row.id,
+                    "current": row.id == current.id,
+                    "created_at": timestamp(row.created_at),
+                    "last_seen_at": timestamp(row.last_seen_at),
+                    "expires_at": timestamp(min(row.expires_at, row.idle_expires_at)),
+                    "user_agent": row.user_agent,
+                }
+                for row in uow.sessions.list_active(current.user_id, now=now())
+            ]
+
+    def revoke_current(request, response, *, all_sessions=False, session_id=None):
+        current = service.session(request)
+        if current is None:
+            raise ApiError(401, "unauthenticated", "Требуется вход.")
+        with factory.begin(current.user_id) as uow:
+            if all_sessions:
+                uow.sessions.revoke_all_for_user(current.user_id, reason="logout_all", now=now())
+            elif not uow.sessions.revoke(
+                session_id or current.id, user_id=current.user_id, reason="logout", now=now()
+            ):
+                raise ApiError(404, "session_not_found", "Сессия не найдена.")
+            uow.commit()
+        if all_sessions or session_id in (None, current.id):
+            clear(response)
+
+    @router.post("/auth/logout", operation_id="logout", status_code=204)
+    def logout(request: Request, response: Response):
+        revoke_current(request, response)
+
+    @router.post("/auth/logout-all", operation_id="logoutAll", status_code=204)
+    def logout_all(request: Request, response: Response):
+        revoke_current(request, response, all_sessions=True)
+
+    @router.delete("/auth/sessions/{session_id}", operation_id="revokeSession", status_code=204)
+    def revoke(request: Request, response: Response, session_id: UUID):
+        revoke_current(request, response, session_id=session_id)
+
+    async def verified(request, password):
+        session = await run_in_threadpool(service.session, request)
+        if session is None:
+            raise ApiError(401, "unauthenticated", "Требуется вход.")
+
+        def read():
+            with factory.begin(session.user_id) as uow:
+                return uow.users.get_by_id(session.user_id)
+
+        user = await run_in_threadpool(read)
+        await service.passwords.verify(Account(user.email, "", user.password_hash, b""), password)
+        return user, session
+
+    @router.post("/auth/password/change", operation_id="changePassword", status_code=204)
+    async def change(request: Request, body: ChangePassword):
+        user, session = await verified(request, body.current_password)
+        hashed = await service.passwords.hash_password(body.new_password, user.email)
+
+        def update():
+            with factory.begin(user.id) as uow:
+                current_hash = uow.conn.execute(
+                    text("""
+                    SELECT password_hash FROM findocs.users WHERE id=:uid FOR UPDATE
+                    """),
+                    {"uid": user.id},
+                ).scalar_one()
+                if current_hash != user.password_hash:
+                    raise ApiError(401, "invalid_credentials", "Пароль изменился.")
+                uow.users.update_password(user.id, hashed)
+                uow.sessions.revoke_all_for_user(
+                    user.id, reason="password_changed", now=now(), except_session_id=session.id
+                )
+                uow.commit()
+
+        await run_in_threadpool(update)
+
+    @router.post("/auth/recovery-code", operation_id="regenerateRecoveryCode")
+    async def regenerate(request: Request, body: PasswordConfirm):
+        user, _ = await verified(request, body.password)
+        code = service.passwords.recovery_code()
+
+        def update():
+            with factory.begin(user.id) as uow:
+                uow.users.set_recovery_code(user.id, digest(code))
+                uow.audit.add(
+                    actor_user_id=user.id,
+                    workspace_id=None,
+                    action="auth.recovery_code_regenerated",
+                    request_id=request.state.request_id,
+                )
+                uow.commit()
+
+        await run_in_threadpool(update)
+        return {"recovery_code": code}
+
+    @router.post("/auth/password/set", operation_id="setPasswordWithToken")
+    async def reset(request: Request, body: SetPassword):
+        await run_in_threadpool(service.throttle, f"token:{network(request)}", 20, 3600)
+        hashed = await service.passwords.hash_password(body.new_password, "")
+        code = service.passwords.recovery_code()
+
+        def update():
+            with factory.begin() as uow:
+                token = uow.tokens.consume(digest(body.token), purpose="password_reset", now=now())
+                if token is None:
+                    raise ApiError(400, "invalid_or_expired_token", "Ссылка недействительна.")
+                uow.users.update_password(token.user_id, hashed)
+                uow.users.set_recovery_code(token.user_id, digest(code))
+                uow.sessions.revoke_all_for_user(token.user_id, reason="password_reset", now=now())
+                uow.audit.add(
+                    actor_user_id=token.user_id,
+                    workspace_id=None,
+                    action="auth.token_consumed",
+                    request_id=request.state.request_id,
+                )
+                uow.commit()
+
+        await run_in_threadpool(update)
+        return {"recovery_code": code}
+
+    @router.patch("/users/me", operation_id="updateMe")
+    def update(request: Request, body: Profile):
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            updated = uow.users.update_display_name(user, name_of(body.display_name))
+            uow.commit()
+        return user_view(updated)
+
+    return router

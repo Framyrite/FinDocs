@@ -1,0 +1,224 @@
+"""Alpha workspace and document endpoints backed by A2 repositories."""
+
+import hashlib
+import re
+import unicodedata
+from datetime import datetime, timedelta
+from typing import Annotated, Literal
+from urllib.parse import quote
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, File, Form, Query, Request, UploadFile
+from fastapi.responses import StreamingResponse
+from starlette.concurrency import run_in_threadpool
+
+from app.api.alpha_http import ApiError
+from app.api.v1.cursors import CursorBinding, decode_cursor, encode_cursor
+from app.api.v1.memory_documents import Status
+from app.api.v1.postgres import document_view, require_workspace, workspace_rows
+from app.auth.alpha import now, timestamp
+from app.domain.blobs import BlobKey, BlobStorage
+from app.domain.documents import DocumentLimits, DocumentQuery, NewDocument
+from app.repositories.uow import UnitOfWorkFactory
+
+MAX_UPLOAD = 10 * 1024 * 1024
+
+
+def build_pg_document_routes(
+    factory: UnitOfWorkFactory, storage: BlobStorage, limits: DocumentLimits, secret: bytes
+) -> APIRouter:
+    router = APIRouter()
+    path = "/workspaces/{workspace_id}/documents"
+
+    def workspace_view(row):
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "kind": "personal",
+            "status": "active",
+            "my_role": "owner",
+            "member_count": 1,
+            "archived_at": None,
+            "delete_after": None,
+            "created_at": timestamp(row["created_at"]),
+            "updated_at": timestamp(row["updated_at"]),
+            "version": row["version"],
+            "usage": {
+                "document_count": row["document_count"],
+                "document_limit": limits.max_documents,
+                "storage_bytes": row["storage_bytes"],
+                "storage_limit_bytes": limits.max_storage_bytes,
+            },
+        }
+
+    @router.get("/workspaces", operation_id="listWorkspaces")
+    def list_workspaces(request: Request):
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            return [workspace_view(row) for row in workspace_rows(uow, user)]
+
+    @router.get("/workspaces/{workspace_id}", operation_id="getWorkspace")
+    def get_workspace(request: Request, workspace_id: UUID):
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            rows = workspace_rows(uow, user, workspace_id)
+            if not rows:
+                raise ApiError(404, "workspace_not_found", "Пространство не найдено.")
+            return workspace_view(rows[0])
+
+    @router.get(path, operation_id="listDocuments")
+    def list_documents(
+        request: Request,
+        workspace_id: UUID,
+        limit: int = Query(50, ge=1, le=100),
+        cursor: str | None = None,
+        q: str | None = Query(None, min_length=1, max_length=100),
+        status: Status | None = None,
+        format: Literal["txt", "pdf", "docx"] | None = None,
+        folder_id: UUID | Literal["root"] | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
+        sort: Literal["created_at", "size_bytes", "filename"] = "created_at",
+        order: Literal["asc", "desc"] = "desc",
+    ):
+        user = request.state.session.user_id
+        if folder_id not in (None, "root"):
+            raise ApiError(422, "validation_error", "Папки пока недоступны.")
+        dates = (created_from, created_to)
+        if any(value is not None and value.utcoffset() is None for value in dates):
+            raise ApiError(422, "validation_error", "Укажи часовой пояс.")
+        filters = hashlib.sha256(repr((q, status, format, folder_id, dates)).encode()).hexdigest()
+        binding = CursorBinding("listDocuments", workspace_id, filters, sort, order)
+        after = decode_cursor(cursor, binding, secret, now=now()) if cursor else None
+        query = DocumentQuery(
+            q, status, format, folder_id, created_from, created_to, sort, order, limit, after
+        )
+        with factory.begin(user) as uow:
+            ctx = require_workspace(uow, user, workspace_id)
+            result = uow.documents.list(ctx, query)
+        return {
+            "items": [document_view(row) for row in result.items],
+            "total": result.total,
+            "next_cursor": encode_cursor(result.next_key, binding, secret, now=now())
+            if result.next_key
+            else None,
+        }
+
+    def persist_upload(user, workspace, name, file):
+        prefix = file.read(8192)
+        if not prefix or b"\0" in prefix:
+            raise ApiError(422, "validation_error", "Файл пуст или содержит двоичные данные.")
+        document_id = uuid4()
+        key = BlobKey(workspace, document_id, "original")
+        with factory.begin(user) as uow:
+            require_workspace(uow, user, workspace)
+            uow.blobs.reserve(uow, key, workspace, timedelta(hours=1))
+            uow.commit()
+        with storage.open_writer(key, MAX_UPLOAD) as writer:
+            writer.write(prefix)
+            while chunk := file.read(64 * 1024):
+                writer.write(chunk)
+            info = writer.finish()
+        with factory.begin(user) as uow:
+            ctx = require_workspace(uow, user, workspace)
+            record = uow.documents.create(
+                ctx,
+                NewDocument(document_id, workspace, None, user, name, "txt", info),
+                limits,
+            )
+            uow.commit()
+        return document_view(record)
+
+    @router.post(path, operation_id="uploadDocument", status_code=202)
+    async def upload(
+        request: Request,
+        workspace_id: UUID,
+        file: Annotated[UploadFile, File()],
+        folder_id: Annotated[UUID | None, Form()] = None,
+    ):
+        if folder_id is not None:
+            raise ApiError(422, "validation_error", "Папки пока недоступны.")
+        name = unicodedata.normalize("NFC", (file.filename or "").strip())
+        if not 1 <= len(name) <= 255 or not name.isprintable() or "/" in name or "\\" in name:
+            raise ApiError(422, "validation_error", "Некорректное имя файла.")
+        if not name.casefold().endswith(".txt"):
+            raise ApiError(415, "unsupported_format", "Загрузи TXT-файл.")
+        if file.size and file.size > MAX_UPLOAD:
+            raise ApiError(413, "payload_too_large", "Размер файла превышает 10 МиБ.")
+        return await run_in_threadpool(
+            persist_upload, request.state.session.user_id, workspace_id, name, file.file
+        )
+
+    @router.get(path + "/{document_id}", operation_id="getDocument")
+    def get_document(request: Request, workspace_id: UUID, document_id: UUID):
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            ctx = require_workspace(uow, user, workspace_id)
+            return document_view(uow.documents.get(ctx, document_id))
+
+    @router.delete(path + "/{document_id}", operation_id="deleteDocument", status_code=204)
+    def delete_document(request: Request, workspace_id: UUID, document_id: UUID):
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            ctx = require_workspace(uow, user, workspace_id)
+            uow.documents.soft_delete(ctx, document_id)
+            uow.commit()
+
+    @router.get(
+        path + "/{document_id}/original",
+        operation_id="downloadOriginal",
+        responses={206: {"description": "Частичное содержимое"}},
+    )
+    def download(request: Request, workspace_id: UUID, document_id: UUID):
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            ctx = require_workspace(uow, user, workspace_id)
+            row = uow.documents.get(ctx, document_id)
+        key = BlobKey(workspace_id, document_id, "original")
+        size = row.size_bytes
+        headers = {"Accept-Ranges": "bytes"}
+        requested = request.headers.get("range")
+        if requested is None:
+            status = 200
+            blob = storage.open(key)
+        else:
+            match = re.fullmatch(r"bytes=([0-9]{0,20})-([0-9]{0,20})", requested)
+            if match and any(match.groups()):
+                first, last = match.groups()
+                start = int(first) if first else max(0, size - int(last))
+                end = min(size, int(last) + 1) if first and last else size
+            else:
+                start = end = 0
+            if not 0 <= start < end <= size:
+                raise ApiError(
+                    416,
+                    "invalid_range",
+                    "Диапазон недоступен.",
+                    headers={"Content-Range": f"bytes */{size}"},
+                )
+            status = 206
+            headers["Content-Range"] = f"bytes {start}-{end - 1}/{size}"
+            size = end - start
+            blob = storage.open_range(key, start, end)
+
+        def contents():
+            with blob:
+                while data := blob.read(64 * 1024):
+                    yield data
+
+        return StreamingResponse(
+            contents(),
+            status_code=status,
+            media_type="application/octet-stream",
+            headers=headers
+            | {
+                "Content-Disposition": "attachment; filename=\"document.txt\"; filename*=UTF-8''"
+                + quote(row.filename, safe=""),
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "sandbox",
+                "Cache-Control": "private, no-store",
+                "Content-Length": str(size),
+            },
+        )
+
+    return router
