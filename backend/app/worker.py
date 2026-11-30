@@ -49,7 +49,11 @@ def parse_txt(data, document_id):
         tempfile.TemporaryFile(dir=directory) as output,
     ):
         result = subprocess.run(
-            [sys.executable, "-m", "app.processing.isolated_txt", str(document_id)],
+            [
+                sys.executable,
+                str(APP_ROOT / "app" / "processing" / "isolated_txt.py"),
+                str(document_id),
+            ],
             cwd=directory,
             env=env,
             input=data,
