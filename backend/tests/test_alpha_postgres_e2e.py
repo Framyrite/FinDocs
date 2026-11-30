@@ -22,6 +22,7 @@ from app.auth.alpha import digest
 from app.core.alpha_config import AlphaSettings
 from app.domain.blobs import BlobKey
 from app.domain.exceptions import NotFound
+from app.llm.errors import LLMUnavailable
 from app.llm.mock import MockLLM
 from app.repositories.blobs import LocalBlobStorage
 from app.repositories.chats import PgChatRepository
@@ -69,7 +70,7 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
     worker = Worker(UnitOfWorkFactory(engine, engine), LocalBlobStorage(settings.blob_dir))
     email = f"alpha-{uuid4()}@example.test"
 
-    started, release = Event(), Event()
+    started, release, unavailable = Event(), Event(), Event()
     t1_entered, release_t1, repeat_at_lock = Event(), Event(), Event()
     original_begin = PgChatRepository.begin_generation
 
@@ -96,6 +97,8 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
         def generate(self, request):
             started.set()
             assert release.wait(5)
+            if unavailable.is_set():
+                raise LLMUnavailable("test LLM temporarily unavailable")
             return MockLLM().generate(request)
 
     def client(llm=None):
@@ -246,9 +249,41 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
             archived_error = http.post(messages, headers=headers, json=new_question)
             assert archived_error.status_code == 409
             assert archived_error.json()["error"]["code"] == "chat_archived"
+            active_messages = f"{workspace}/chats/{auto['id']}/messages"
+            unavailable.set()
+            llm_failure = question | {"client_message_id": str(uuid4())}
+            try:
+                failed = http.post(active_messages, headers=headers, json=llm_failure)
+            finally:
+                unavailable.clear()
+            assert failed.status_code == 503, failed.text
+            error = failed.json()["error"]
+            row = http.get(active_messages).json()["items"][-1]
+            assert error["code"] == row["error"]["code"] == "llm_unavailable"
+            assert error["details"]["assistant_message_id"] == row["id"]
+            assert row["generation_status"] == "failed"
+            retry = http.post(active_messages, headers=headers, json=llm_failure)
+            assert retry.status_code == 201 and retry.json()["assistant_message"]["id"] == row["id"]
+
+            original_open = LocalBlobStorage.open
+
+            def unavailable_extracted(storage, key):
+                if key.kind == "extracted_text":
+                    raise NotFound("blob_not_found")
+                return original_open(storage, key)
+
+            with monkeypatch.context() as missing_blob:
+                missing_blob.setattr(LocalBlobStorage, "open", unavailable_extracted)
+                corrupt = http.post(
+                    active_messages,
+                    headers=headers,
+                    json=question | {"client_message_id": str(uuid4())},
+                )
+                assert corrupt.status_code == 503
+                assert corrupt.json()["error"]["code"] == "service_unavailable"
+
             started.clear()
             release.clear()
-            active_messages = f"{workspace}/chats/{auto['id']}/messages"
             with ThreadPoolExecutor(max_workers=1) as pool:
                 generating = pool.submit(
                     http.post,

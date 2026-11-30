@@ -429,7 +429,10 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
             code = "llm_timeout" if isinstance(exc, LLMTimeout) else "llm_unavailable"
             await run_in_threadpool(finish, None, code)
             raise ApiError(
-                504 if code == "llm_timeout" else 503, code, "Модель недоступна."
+                504 if code == "llm_timeout" else 503,
+                code,
+                "Модель недоступна.",
+                details={"assistant_message_id": str(ticket.assistant_message_id)},
             ) from exc
         except Exception:
             await run_in_threadpool(finish, None, "generation_interrupted")

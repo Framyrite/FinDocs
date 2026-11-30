@@ -345,9 +345,19 @@ class MemoryChats:
             elif isinstance(exc, asyncio.CancelledError):
                 error = ApiError(503, "generation_interrupted", "Генерация прервана.")
             elif isinstance(exc, LLMTimeout):
-                error = ApiError(504, "llm_timeout", "Истекло время генерации.")
+                error = ApiError(
+                    504,
+                    "llm_timeout",
+                    "Истекло время генерации.",
+                    details={"assistant_message_id": str(row.assistant.id)},
+                )
             else:
-                error = ApiError(503, "llm_unavailable", "Модель недоступна.")
+                error = ApiError(
+                    503,
+                    "llm_unavailable",
+                    "Модель недоступна.",
+                    details={"assistant_message_id": str(row.assistant.id)},
+                )
             assistant.update(
                 generation_status="failed",
                 status=None,

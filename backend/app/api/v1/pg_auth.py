@@ -3,7 +3,6 @@
 import asyncio
 import hmac
 import os
-import pwd
 import secrets
 from datetime import timedelta
 from uuid import UUID, uuid4
@@ -200,7 +199,13 @@ class PgAuth:
         return token, csrf, session
 
     def issue_recovery(self, email, recovery_code, *, operator: str | None = None):
-        operator = operator or pwd.getpwuid(os.geteuid()).pw_name
+        if operator is None:
+            if os.name == "posix":
+                import pwd
+
+                operator = pwd.getpwuid(os.geteuid()).pw_name
+            else:
+                operator = os.getlogin()
         key = f"recovery:{digest(email).hex()}"
         self.check_throttle(key)
         with self.factory.begin_service() as uow:
