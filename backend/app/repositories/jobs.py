@@ -176,22 +176,39 @@ class PgJobRepository:
         now = datetime.now(UTC)
 
         def _run(conn: Connection) -> int:
-            rows = conn.execute(
+            candidates = conn.execute(
                 text(
                     """
-                    SELECT id, kind, attempts, max_attempts, document_id, cancel_requested
+                    SELECT id, document_id
                     FROM findocs.jobs
                     WHERE status = 'running' AND lease_until <= :now
                     ORDER BY lease_until ASC
                     LIMIT :limit
-                    FOR UPDATE SKIP LOCKED
                     """
                 ),
                 {"now": now, "limit": limit},
             ).all()
 
             count = 0
-            for r in rows:
+            for cand in candidates:
+                if cand.document_id is not None:
+                    conn.execute(
+                        text("SELECT id FROM findocs.documents WHERE id = :doc_id FOR UPDATE"),
+                        {"doc_id": cand.document_id},
+                    )
+                r = conn.execute(
+                    text(
+                        """
+                        SELECT id, kind, attempts, max_attempts, document_id, cancel_requested
+                        FROM findocs.jobs
+                        WHERE id = :jid AND status = 'running' AND lease_until <= :now
+                        FOR UPDATE SKIP LOCKED
+                        """
+                    ),
+                    {"jid": cand.id, "now": now},
+                ).one_or_none()
+                if r is None:
+                    continue
                 count += 1
                 if r.cancel_requested:
                     conn.execute(

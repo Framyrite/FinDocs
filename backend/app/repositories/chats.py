@@ -219,7 +219,6 @@ class PgChatRepository:
         return self.get_chat(uow, ctx, chat_id)
 
     def delete_chat(self, uow: Any, ctx: AccessContext, chat_id: UUID) -> None:
-        now = datetime.now(UTC)
         try:
             row = self._conn.execute(
                 text(
@@ -230,16 +229,6 @@ class PgChatRepository:
             ).one_or_none()
             if row is None:
                 raise NotFound("chat_not_found", "Чат не найден.")
-            self._conn.execute(
-                text(
-                    """
-                    INSERT INTO findocs.deletion_journal (
-                        entity_type, entity_id, workspace_id, action, occurred_at
-                    ) VALUES ('chat', :cid, :ws, 'deleted', :now)
-                    """
-                ),
-                {"cid": chat_id, "ws": ctx.workspace_id, "now": now},
-            )
         except DBAPIError as exc:
             translate_db_error(exc)
 
@@ -671,6 +660,19 @@ class PgChatRepository:
                 )
 
         try:
+            chat_row = self._conn.execute(
+                text(
+                    """
+                    SELECT id FROM findocs.chats
+                    WHERE id = (SELECT chat_id FROM findocs.chat_messages WHERE id = :aid)
+                    FOR UPDATE
+                    """
+                ),
+                {"aid": ticket.assistant_message_id},
+            ).one_or_none()
+            if chat_row is None:
+                return CompleteOutcome.STALE
+
             row = self._conn.execute(
                 text(
                     """

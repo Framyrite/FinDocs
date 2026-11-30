@@ -303,15 +303,38 @@ class PgProcessingRepository:
 
     def mark_failed(self, uow: Any, lease: JobLease, error_code: str, retryable: bool) -> None:
         now = datetime.now(UTC)
-        if lease.document_id is not None:
-            self._conn.execute(
-                text("SELECT id FROM findocs.documents WHERE id = :doc_id FOR UPDATE"),
-                {"doc_id": lease.document_id},
-            )
         self._verify_lease(lease, now)
         try:
+            if lease.document_id is not None:
+                self._conn.execute(
+                    text("SELECT id FROM findocs.documents WHERE id = :doc_id FOR UPDATE"),
+                    {"doc_id": lease.document_id},
+                )
+            job_row = self._conn.execute(
+                text("SELECT cancel_requested FROM findocs.jobs WHERE id = :jid FOR UPDATE"),
+                {"jid": lease.job_id},
+            ).one()
+            if job_row.cancel_requested:
+                self._conn.execute(
+                    text(
+                        """
+                        UPDATE findocs.jobs
+                        SET status = 'cancelled',
+                            lease_token = NULL,
+                            lease_until = NULL,
+                            locked_by = NULL,
+                            last_error_code = :err,
+                            finished_at = :now,
+                            updated_at = :now
+                        WHERE id = :jid
+                        """
+                    ),
+                    {"jid": lease.job_id, "err": error_code, "now": now},
+                )
+                return
+
             if retryable and lease.attempt < lease.max_attempts:
-                delay = timedelta(seconds=30 * (4 ** max(0, lease.attempt - 1)))
+                delay = timedelta(seconds=30 * (4 ** (lease.attempt - 1)))
                 self._conn.execute(
                     text(
                         """

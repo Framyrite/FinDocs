@@ -4,12 +4,15 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 from uuid import UUID
 
 from app.domain.blobs import BlobInfo
 from app.domain.common import UNSET, AccessContext, CursorKey, DocumentStatus, Page, Unset, UserRef
 from app.domain.jobs import JobLease
+
+if TYPE_CHECKING:
+    from app.domain.chats import ResolvedScope, RetrievedChunk
 from app.domain.processing import DocumentFormat, DocumentWarning, ProcessingResult
 
 
@@ -105,4 +108,6 @@ class ProcessingRepository(Protocol):
     ) -> PublishOutcome: ...
     def mark_failed(self, uow: Any, lease: JobLease, error_code: str, retryable: bool) -> None: ...
 
-    def chunks_for_scope(self, ctx: AccessContext, scope: Any) -> tuple[Any, ...]: ...
+    def chunks_for_scope(
+        self, ctx: AccessContext, scope: ResolvedScope
+    ) -> tuple[RetrievedChunk, ...]: ...

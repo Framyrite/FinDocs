@@ -1,0 +1,390 @@
+from __future__ import annotations
+
+import os
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import text
+
+from app.domain.chats import CompleteOutcome, GenerationOutput, WorkspaceScope
+from app.domain.common import AccessContext
+from app.repositories.chats import PgChatRepository
+from app.repositories.db import create_db_engine
+from app.repositories.documents import PgDocumentRepository
+from app.repositories.jobs import PgJobRepository
+from app.repositories.processing import PgProcessingRepository
+from app.repositories.uow import UnitOfWorkFactory
+
+pytestmark = pytest.mark.skipif(
+    os.getenv("FINDOCS_REQUIRE_DB_TESTS") != "1",
+    reason="DB integration tests disabled",
+)
+
+
+@pytest.fixture()
+def uow_factory():
+    app_url = os.environ["FINDOCS_TEST_APP_DATABASE_URL"]
+    worker_url = os.environ["FINDOCS_TEST_WORKER_DATABASE_URL"]
+    app_eng = create_db_engine(app_url)
+    worker_eng = create_db_engine(worker_url)
+    try:
+        yield UnitOfWorkFactory(app_eng, worker_eng), worker_eng
+    finally:
+        app_eng.dispose()
+        worker_eng.dispose()
+
+
+def _seed_user(factory: UnitOfWorkFactory):
+    uid = uuid4()
+    ws_id = uuid4()
+    email = f"vlad_{uid.hex[:10]}@example.com"
+    with factory.begin_service() as uow:
+        uow.conn.execute(
+            text(
+                "INSERT INTO findocs.users (id, email, password_hash, display_name) "
+                "VALUES (:id, :email, 'hash', 'User')"
+            ),
+            {"id": uid, "email": email},
+        )
+        uow.conn.execute(
+            text(
+                "INSERT INTO findocs.workspaces "
+                "(id, name, kind, personal_owner_id, created_by) "
+                "VALUES (:ws, 'Personal', 'personal', :uid, :uid)"
+            ),
+            {"ws": ws_id, "uid": uid},
+        )
+        uow.conn.execute(
+            text("INSERT INTO findocs.workspace_usage (workspace_id) VALUES (:ws)"),
+            {"ws": ws_id},
+        )
+        uow.conn.execute(
+            text(
+                "INSERT INTO findocs.workspace_members (workspace_id, user_id, role, added_by) "
+                "VALUES (:ws, :uid, 'owner', :uid)"
+            ),
+            {"ws": ws_id, "uid": uid},
+        )
+        uow.commit()
+    return uid, ws_id
+
+
+def _seed_doc_and_job(
+    factory: UnitOfWorkFactory, uid, ws_id, *, attempts: int = 3, max_attempts: int = 3
+):
+    doc_id = uuid4()
+    job_id = uuid4()
+    lease_tok = uuid4()
+    skey = f"ws/{ws_id}/doc/{doc_id}/original"
+    sha = b"\x01" * 32
+    past = datetime.now(UTC) - timedelta(minutes=5)
+    with factory.begin_service() as uow:
+        uow.conn.execute(
+            text(
+                "INSERT INTO findocs.blob_objects "
+                "(storage_key, workspace_id, kind, state, size_bytes, sha256) "
+                "VALUES (:key, :ws, 'original', 'committed', 128, :sha)"
+            ),
+            {"key": skey, "ws": ws_id, "sha": sha},
+        )
+        uow.conn.execute(
+            text(
+                "INSERT INTO findocs.documents "
+                "(id, workspace_id, uploaded_by, filename, format, "
+                "size_bytes, sha256, storage_key, status) "
+                "VALUES (:id, :ws, :uid, 'doc.pdf', 'pdf', 128, :sha, :key, 'uploaded')"
+            ),
+            {"id": doc_id, "ws": ws_id, "uid": uid, "sha": sha, "key": skey},
+        )
+        uow.conn.execute(
+            text(
+                "INSERT INTO findocs.jobs "
+                "(id, kind, dedup_key, workspace_id, document_id, status, attempts, max_attempts, "
+                "lease_token, lease_until, locked_by) "
+                "VALUES (:jid, 'process_document', :dkey, :ws, :doc, 'running', :att, :m_att, "
+                ":tok, :until, 'w1')"
+            ),
+            {
+                "jid": job_id,
+                "dkey": f"process_document:{doc_id}",
+                "ws": ws_id,
+                "doc": doc_id,
+                "att": attempts,
+                "m_att": max_attempts,
+                "tok": lease_tok,
+                "until": past,
+            },
+        )
+        uow.commit()
+    return doc_id, job_id
+
+
+def test_reap_expired_last_attempt_vs_soft_delete_no_deadlock(uow_factory) -> None:
+    factory, _ = uow_factory
+    uid, ws_id = _seed_user(factory)
+    doc_id, job_id = _seed_doc_and_job(factory, uid, ws_id, attempts=3, max_attempts=3)
+    ctx = AccessContext(user_id=uid, workspace_id=ws_id, role="owner", workspace_status="active")
+
+    def _reap() -> int:
+        with factory.begin_service() as uow:
+            res = PgJobRepository(uow.conn).reap_expired()
+            uow.commit()
+            return res
+
+    def _delete() -> None:
+        with factory.begin(user_id=uid) as uow:
+            PgDocumentRepository(uow.conn).soft_delete(ctx, doc_id)
+            uow.commit()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(_reap)
+        f2 = pool.submit(_delete)
+        f1.result(timeout=10)
+        f2.result(timeout=10)
+
+    with factory.begin_service() as uow:
+        doc = uow.conn.execute(
+            text("SELECT deleted_at FROM findocs.documents WHERE id = :id"),
+            {"id": doc_id},
+        ).one()
+        job = uow.conn.execute(
+            text("SELECT status FROM findocs.jobs WHERE id = :id"),
+            {"id": job_id},
+        ).one()
+    assert doc.deleted_at is not None
+    assert job.status in ("failed", "cancelled")
+
+
+def test_mark_failed_with_cancel_requested_transitions_to_cancelled(uow_factory) -> None:
+    factory, worker_eng = uow_factory
+    uid, ws_id = _seed_user(factory)
+    doc_id, _ = _seed_doc_and_job(factory, uid, ws_id, attempts=0, max_attempts=3)
+    with factory.begin_service() as uow:
+        uow.conn.execute(
+            text(
+                "UPDATE findocs.jobs SET status = 'queued', lease_token = NULL, "
+                "lease_until = NULL, locked_by = NULL WHERE document_id = :d"
+            ),
+            {"d": doc_id},
+        )
+        uow.commit()
+
+    jobs_repo = PgJobRepository(None, worker_engine=worker_eng)  # type: ignore[arg-type]
+    lease = jobs_repo.claim("w1", frozenset({"process_document"}))
+    assert lease is not None
+
+    with factory.begin_service() as uow:
+        uow.conn.execute(
+            text("UPDATE findocs.jobs SET cancel_requested = true WHERE id = :id"),
+            {"id": lease.job_id},
+        )
+        uow.commit()
+
+    with factory.begin_service() as uow:
+        PgProcessingRepository(uow.conn).mark_failed(uow, lease, "transient_err", retryable=True)
+        uow.commit()
+
+    with factory.begin_service() as uow:
+        row = uow.conn.execute(
+            text(
+                "SELECT status, lease_token, lease_until, locked_by, finished_at "
+                "FROM findocs.jobs WHERE id = :id"
+            ),
+            {"id": lease.job_id},
+        ).one()
+    assert row.status == "cancelled"
+    assert row.lease_token is None
+    assert row.lease_until is None
+    assert row.locked_by is None
+    assert row.finished_at is not None
+
+
+def test_complete_generation_vs_delete_chat_no_deadlock(uow_factory) -> None:
+    factory, _ = uow_factory
+    uid, ws_id = _seed_user(factory)
+    ctx = AccessContext(user_id=uid, workspace_id=ws_id, role="owner", workspace_status="active")
+
+    with factory.begin(user_id=uid) as uow:
+        chats = PgChatRepository(uow.conn)
+        chat = chats.create_chat(uow, ctx, chat_id=uuid4(), title="Race Chat")
+        ticket = chats.begin_generation(
+            uow, ctx, chat.id, uuid4(), "Q?", WorkspaceScope(), False, b"\x01" * 32
+        )
+        uow.commit()
+
+    out = GenerationOutput(
+        answer_status="answered", content="Answer", context=(), sources=(), meta={}
+    )
+
+    def _complete() -> CompleteOutcome:
+        with factory.begin(user_id=uid) as uow:
+            res = PgChatRepository(uow.conn).complete_generation(uow, ctx, ticket, out)
+            uow.commit()
+            return res
+
+    def _delete() -> None:
+        with factory.begin(user_id=uid) as uow:
+            PgChatRepository(uow.conn).delete_chat(uow, ctx, chat.id)
+            uow.commit()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(_complete)
+        f2 = pool.submit(_delete)
+        outcome = f1.result(timeout=10)
+        f2.result(timeout=10)
+
+    assert outcome in (CompleteOutcome.STORED, CompleteOutcome.STALE)
+
+
+def test_rls_cm_update_archived_workspace_and_archiving_during_generation(uow_factory) -> None:
+    factory, _ = uow_factory
+    uid, _ = _seed_user(factory)
+    ws_id = uuid4()
+    with factory.begin_service() as uow:
+        uow.conn.execute(
+            text(
+                "INSERT INTO findocs.workspaces (id, name, kind, personal_owner_id, created_by) "
+                "VALUES (:ws, 'SharedArch', 'shared', NULL, :uid)"
+            ),
+            {"ws": ws_id, "uid": uid},
+        )
+        uow.conn.execute(
+            text("INSERT INTO findocs.workspace_usage (workspace_id) VALUES (:ws)"),
+            {"ws": ws_id},
+        )
+        uow.conn.execute(
+            text(
+                "INSERT INTO findocs.workspace_members (workspace_id, user_id, role, added_by) "
+                "VALUES (:ws, :uid, 'owner', :uid)"
+            ),
+            {"ws": ws_id, "uid": uid},
+        )
+        uow.commit()
+    ctx = AccessContext(user_id=uid, workspace_id=ws_id, role="owner", workspace_status="active")
+
+    with factory.begin(user_id=uid) as uow:
+        chats = PgChatRepository(uow.conn)
+        chat = chats.create_chat(uow, ctx, chat_id=uuid4(), title="Arch Chat")
+        ticket = chats.begin_generation(
+            uow, ctx, chat.id, uuid4(), "Q?", WorkspaceScope(), False, b"\x02" * 32
+        )
+        uow.commit()
+
+    with factory.begin_service() as uow:
+        uow.conn.execute(
+            text(
+                "UPDATE findocs.workspaces SET status = 'archived', archived_at = now() "
+                "WHERE id = :ws"
+            ),
+            {"ws": ws_id},
+        )
+        uow.commit()
+
+    out = GenerationOutput(
+        answer_status="answered", content="Answer", context=(), sources=(), meta={}
+    )
+    with factory.begin(user_id=uid) as uow:
+        outcome = PgChatRepository(uow.conn).complete_generation(uow, ctx, ticket, out)
+        uow.commit()
+    assert outcome == CompleteOutcome.STALE
+
+    with factory.begin(user_id=uid) as uow:
+        assert PgChatRepository(uow.conn).get_chat(uow, ctx, chat.id).id == chat.id
+
+    with factory.begin_service() as uow:
+        fail_res = PgChatRepository(uow.conn).fail_generation(
+            uow, ctx, ticket, "workspace_archived"
+        )
+        uow.commit()
+    assert fail_res == CompleteOutcome.STORED
+
+    with factory.begin(user_id=uid) as uow:
+        PgChatRepository(uow.conn).delete_chat(uow, ctx, chat.id)
+        uow.commit()
+
+
+def test_chat_deletion_journal_trigger_direct_member_and_rollback(uow_factory) -> None:
+    factory, _ = uow_factory
+    u1, _ = _seed_user(factory)
+    u2, _ = _seed_user(factory)
+    shared_ws = uuid4()
+    with factory.begin_service() as uow:
+        uow.conn.execute(
+            text(
+                "INSERT INTO findocs.workspaces (id, name, kind, personal_owner_id, created_by) "
+                "VALUES (:ws, 'Shared', 'shared', NULL, :u1)"
+            ),
+            {"ws": shared_ws, "u1": u1},
+        )
+        uow.conn.execute(
+            text("INSERT INTO findocs.workspace_usage (workspace_id) VALUES (:ws)"),
+            {"ws": shared_ws},
+        )
+        uow.conn.execute(
+            text(
+                "INSERT INTO findocs.workspace_members (workspace_id, user_id, role, added_by) "
+                "VALUES (:ws, :u1, 'owner', :u1)"
+            ),
+            {"ws": shared_ws, "u1": u1},
+        )
+        uow.conn.execute(
+            text(
+                "INSERT INTO findocs.workspace_members (workspace_id, user_id, role, added_by) "
+                "VALUES (:ws, :u2, 'editor', :u1)"
+            ),
+            {"ws": shared_ws, "u2": u2, "u1": u1},
+        )
+        uow.commit()
+
+    ctx1 = AccessContext(
+        user_id=u1, workspace_id=shared_ws, role="owner", workspace_status="active"
+    )
+    ctx2 = AccessContext(
+        user_id=u2, workspace_id=shared_ws, role="editor", workspace_status="active"
+    )
+
+    with factory.begin(user_id=u1) as uow:
+        c1 = PgChatRepository(uow.conn).create_chat(uow, ctx1, chat_id=uuid4(), title="Direct")
+        c_rb = PgChatRepository(uow.conn).create_chat(uow, ctx1, chat_id=uuid4(), title="Rollback")
+        uow.commit()
+
+    with factory.begin(user_id=u2) as uow:
+        c2a = PgChatRepository(uow.conn).create_chat(uow, ctx2, chat_id=uuid4(), title="M1")
+        c2b = PgChatRepository(uow.conn).create_chat(uow, ctx2, chat_id=uuid4(), title="M2")
+        uow.commit()
+
+    with factory.begin(user_id=u1) as uow:
+        PgChatRepository(uow.conn).delete_chat(uow, ctx1, c_rb.id)
+        uow.rollback()
+
+    with factory.begin_service() as uow:
+        rb_cnt = uow.conn.execute(
+            text("SELECT count(*) FROM findocs.deletion_journal WHERE entity_id = :id"),
+            {"id": c_rb.id},
+        ).scalar_one()
+        assert rb_cnt == 0
+
+    with factory.begin(user_id=u1) as uow:
+        PgChatRepository(uow.conn).delete_chat(uow, ctx1, c1.id)
+        uow.commit()
+
+    with factory.begin_service() as uow:
+        uow.conn.execute(
+            text(
+                "DELETE FROM findocs.workspace_members WHERE workspace_id = :ws AND user_id = :u2"
+            ),
+            {"ws": shared_ws, "u2": u2},
+        )
+        uow.commit()
+
+    with factory.begin_service() as uow:
+        rows = uow.conn.execute(
+            text(
+                "SELECT entity_id, action FROM findocs.deletion_journal WHERE entity_id = ANY(:ids)"
+            ),
+            {"ids": [c1.id, c2a.id, c2b.id]},
+        ).all()
+    assert len(rows) == 3
+    assert all(r.action == "deleted" for r in rows)

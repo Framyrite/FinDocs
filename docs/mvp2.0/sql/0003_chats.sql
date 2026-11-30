@@ -189,6 +189,16 @@ END $$;
 CREATE TRIGGER workspace_members_delete_chats AFTER DELETE ON workspace_members
     FOR EACH ROW EXECUTE FUNCTION trg_members_delete_chats();
 
+CREATE FUNCTION trg_chats_deletion_journal() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = findocs, pg_catalog AS $$
+BEGIN
+    INSERT INTO deletion_journal (entity_type, entity_id, workspace_id, action)
+    VALUES ('chat', OLD.id, OLD.workspace_id, 'deleted');
+    RETURN NULL;
+END $$;
+CREATE TRIGGER chats_deletion_journal AFTER DELETE ON chats
+    FOR EACH ROW EXECUTE FUNCTION trg_chats_deletion_journal();
+
 -- RLS ---------------------------------------------------------------------------
 CREATE FUNCTION app_owns_chat(c uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = findocs, pg_catalog AS $$
@@ -201,7 +211,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = findocs, pg_catalog AS $$
                    WHERE cm.id = m AND c.owner_id = app_current_user_id() AND app_is_member(c.workspace_id))
 $$;
 REVOKE ALL ON FUNCTION app_owns_chat(uuid), app_owns_message(uuid), trg_messages_reply_order(),
-    trg_context_provenance(), trg_sources_provenance(), trg_members_delete_chats() FROM PUBLIC;
+    trg_context_provenance(), trg_sources_provenance(), trg_members_delete_chats(), trg_chats_deletion_journal() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app_owns_chat(uuid), app_owns_message(uuid) TO findocs_app;
 
 ALTER TABLE chats                     ENABLE ROW LEVEL SECURITY;
@@ -224,7 +234,8 @@ CREATE POLICY cm_select ON chat_messages FOR SELECT TO findocs_app USING (app_ow
 CREATE POLICY cm_write  ON chat_messages FOR INSERT TO findocs_app
     WITH CHECK (app_owns_chat(chat_id) AND app_can_write(workspace_id));
 CREATE POLICY cm_update ON chat_messages FOR UPDATE TO findocs_app
-    USING (app_owns_chat(chat_id)) WITH CHECK (app_owns_chat(chat_id));
+    USING (app_owns_chat(chat_id) AND app_can_write(workspace_id))
+    WITH CHECK (app_owns_chat(chat_id) AND app_can_write(workspace_id));
 
 CREATE POLICY mcd_select ON message_context_documents FOR SELECT TO findocs_app USING (app_owns_message(message_id));
 CREATE POLICY mcd_insert ON message_context_documents FOR INSERT TO findocs_app
