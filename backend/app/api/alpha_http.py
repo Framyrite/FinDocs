@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
+from starlette.formparsers import MultiPartException
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -79,24 +80,40 @@ class BodyLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
-        body = bytearray()
-        async for chunk in request.stream():
-            if len(body) + len(chunk) > limit:
+        seen = 0
+        exceeded = False
+        rejected = False
+
+        async def limited_receive() -> Message:
+            nonlocal seen, exceeded
+            if exceeded:
+                raise ApiError(413, "payload_too_large", "Тело запроса превышает лимит.")
+            event = await receive()
+            seen += len(event.get("body", b""))
+            if seen > limit:
+                exceeded = True
+                if media_type == "multipart/form-data":
+                    raise MultiPartException("Тело запроса превышает лимит.")
+                raise ApiError(413, "payload_too_large", "Тело запроса превышает лимит.")
+            return event
+
+        async def limited_send(event: Message) -> None:
+            nonlocal rejected
+            if not exceeded:
+                await send(event)
+            elif not rejected:
+                rejected = True
                 error = ApiError(413, "payload_too_large", "Тело запроса превышает лимит.")
                 await _error_response(request, error)(scope, receive, send)
-                return
-            body.extend(chunk)
 
-        sent = False
-
-        async def replay() -> Message:
-            nonlocal sent
-            if sent:
-                return await receive()
-            sent = True
-            return {"type": "http.request", "body": bytes(body), "more_body": False}
-
-        await self.app(scope, replay, send)
+        try:
+            await self.app(scope, limited_receive, limited_send)
+        except ApiError:
+            if not exceeded:
+                raise
+            if not rejected:
+                error = ApiError(413, "payload_too_large", "Тело запроса превышает лимит.")
+                await _error_response(request, error)(scope, receive, send)
 
 
 def configure_alpha_http(app: FastAPI) -> None:

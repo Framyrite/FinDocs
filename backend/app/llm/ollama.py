@@ -2,6 +2,7 @@
 
 import json
 import math
+from dataclasses import replace
 from typing import Literal, overload
 
 import httpx
@@ -260,13 +261,9 @@ class OllamaLLMAdapter(LLMAdapter):
             raise LLMUnavailable("Model returned an empty answer")
         return answer
 
-    def _generate_alpha(self, request: GenerationRequest) -> GenerationResult:
-        if not request.question.strip():
-            raise ValueError("Вопрос не может быть пустым.")
-        if not request.fragments:
-            return INSUFFICIENT
-
-        context = json.dumps(
+    @staticmethod
+    def _alpha_context(request: GenerationRequest) -> str:
+        return json.dumps(
             {
                 "history": [
                     {"question": turn.question, "answer": turn.answer} for turn in request.history
@@ -280,12 +277,55 @@ class OllamaLLMAdapter(LLMAdapter):
             ensure_ascii=False,
             separators=(",", ":"),
         )
-        estimated_tokens = math.ceil((len(ALPHA_SYSTEM_PROMPT) + len(context) + 200) / 2.5)
-        if (
-            estimated_tokens + self._settings.llm_max_output_tokens + 256
-            > self._settings.llm_context_tokens
-        ):
+
+    def prepare_generation(self, request: GenerationRequest) -> GenerationRequest:
+        budget = self._settings.llm_context_tokens - self._settings.llm_max_output_tokens - 256
+
+        def fits(candidate):
+            size = len(ALPHA_SYSTEM_PROMPT) + len(self._alpha_context(candidate)) + 200
+            return math.ceil(size / 2.5) <= budget
+
+        if fits(request):
+            return request
+        base = replace(request, fragments=(), history=())
+        selected = []
+        for fragment in request.fragments:
+            if fits(replace(base, fragments=(*selected, fragment))):
+                selected.append(fragment)
+        if not selected and request.fragments:
+            fragment = request.fragments[0]
+            low, high = 0, len(fragment.chunk.content)
+            while low < high:
+                size = (low + high + 1) // 2
+                chunk = replace(
+                    fragment.chunk,
+                    content=fragment.chunk.content[:size],
+                    end_char=fragment.chunk.start_char + size,
+                )
+                if fits(replace(base, fragments=(replace(fragment, chunk=chunk),))):
+                    low = size
+                else:
+                    high = size - 1
+            if low:
+                chunk = replace(
+                    fragment.chunk,
+                    content=fragment.chunk.content[:low],
+                    end_char=fragment.chunk.start_char + low,
+                )
+                selected.append(replace(fragment, chunk=chunk))
+        result = replace(base, fragments=tuple(selected))
+        for index in range(len(request.history)):
+            if fits(replace(result, history=request.history[index:])):
+                return replace(result, history=request.history[index:])
+        return result
+
+    def _generate_alpha(self, request: GenerationRequest) -> GenerationResult:
+        if not request.question.strip():
+            raise ValueError("Вопрос не может быть пустым.")
+        request = self.prepare_generation(request)
+        if not request.fragments:
             return INSUFFICIENT
+        context = self._alpha_context(request)
 
         payload = {
             "model": self._settings.llm_model,

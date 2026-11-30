@@ -30,7 +30,7 @@ class Profile(Input):
 
 
 class Register(Login, Profile):
-    pass
+    password: str
 
 
 class PasswordConfirm(Input):
@@ -39,12 +39,12 @@ class PasswordConfirm(Input):
 
 class ChangePassword(Input):
     current_password: Annotated[str, Field(min_length=1, max_length=128)]
-    new_password: Annotated[str, Field(max_length=128)]
+    new_password: str
 
 
 class SetPassword(Input):
     token: Annotated[str, Field(min_length=1, max_length=128)]
-    new_password: Annotated[str, Field(max_length=128)]
+    new_password: str
 
 
 def network(request: Request) -> str:
@@ -173,7 +173,7 @@ def build_auth_routes(service: AuthService) -> APIRouter:
     async def change_password(request: Request, body: ChangePassword):
         account = current(request)
         before = await service.verify(account, body.current_password)
-        hashed = await service.hash_password(body.new_password, account.email)
+        hashed = await service.hash_password(body.new_password, account.email, account.display_name)
         if account.password != before:
             raise ApiError(401, "invalid_credentials", "Неверный email или пароль.")
         account.password = hashed

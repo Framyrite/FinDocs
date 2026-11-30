@@ -314,6 +314,9 @@ class MemoryChats:
             if fragments:
                 context.update(history_context)
                 prompt = GenerationRequest(request.question, fragments, tuple(reversed(history)))
+                prepare = getattr(self.llm, "prepare_generation", None)
+                if prepare is not None:
+                    prompt = prepare(prompt)
                 async with self.semaphore:
                     result = await asyncio.to_thread(self.llm.generate, prompt)
                 sources = build_alpha_sources(

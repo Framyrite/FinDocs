@@ -104,7 +104,7 @@ def test_reset_is_single_use_and_revokes_sessions():
     with TestClient(app, base_url="https://testserver") as client:
         user, _ = register(client, "reset@example.test")
         token = app.state.auth_service.issue_recovery("reset@example.test", user["recovery_code"])
-        payload = {"token": token, "new_password": "следующий тестовый пароль 43"}
+        payload = {"token": token, "new_password": "следующий надёжный пароль 43"}
         response = client.post(
             "/api/v1/auth/password/set", json=payload, headers={"origin": ORIGIN}
         )
@@ -126,7 +126,7 @@ def test_reset_is_single_use_and_revokes_sessions():
 
 
 def test_dev_backend_cannot_run_on_stand():
-    with pytest.raises(ValueError, match="dev/test"):
+    with pytest.raises(ValueError, match="stand"):
         create_memory_app(AlphaSettings(env="stand"))
 
 

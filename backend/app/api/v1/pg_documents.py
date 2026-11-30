@@ -104,7 +104,7 @@ def build_pg_document_routes(
             else None,
         }
 
-    def persist_upload(user, workspace, name, file):
+    def persist_upload(user, workspace, name, file, request_id):
         prefix = file.read(8192)
         if not prefix or b"\0" in prefix:
             raise ApiError(422, "validation_error", "Файл пуст или содержит двоичные данные.")
@@ -126,6 +126,14 @@ def build_pg_document_routes(
                 NewDocument(document_id, workspace, None, user, name, "txt", info),
                 limits,
             )
+            uow.audit.add(
+                actor_user_id=user,
+                workspace_id=workspace,
+                action="document.uploaded",
+                target_type="document",
+                target_id=record.id,
+                request_id=request_id,
+            )
             uow.commit()
         return document_view(record)
 
@@ -146,7 +154,12 @@ def build_pg_document_routes(
         if file.size and file.size > MAX_UPLOAD:
             raise ApiError(413, "payload_too_large", "Размер файла превышает 10 МиБ.")
         return await run_in_threadpool(
-            persist_upload, request.state.session.user_id, workspace_id, name, file.file
+            persist_upload,
+            request.state.session.user_id,
+            workspace_id,
+            name,
+            file.file,
+            request.state.request_id,
         )
 
     @router.get(path + "/{document_id}", operation_id="getDocument")

@@ -110,3 +110,19 @@ def test_bad_model_format_and_timeout_are_distinct_from_refusal(generation_reque
         adapter.generate(generation_request)
 
     assert adapter.generate(replace(generation_request, fragments=())) == INSUFFICIENT
+
+
+def test_alpha_budget_chooses_short_evidence_and_preserves_its_offsets(generation_request):
+    first = generation_request.fragments[0]
+    long = "текст " * 5000
+    oversized = replace(
+        first,
+        fragment_id="F0",
+        chunk=replace(first.chunk, content=long, end_char=first.chunk.start_char + len(long)),
+    )
+    adapter = OllamaLLMAdapter(Settings(llm_context_tokens=1100, llm_max_output_tokens=100))
+    trimmed = adapter.prepare_generation(replace(generation_request, fragments=(oversized, first)))
+    assert trimmed.fragments == (first,)
+    partial = adapter.prepare_generation(replace(generation_request, fragments=(oversized,)))
+    (fragment,) = partial.fragments
+    assert fragment.chunk.content == long[: fragment.chunk.end_char - fragment.chunk.start_char]

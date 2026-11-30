@@ -73,6 +73,26 @@ class PgAuth:
             max_users=0,
         )
 
+        self.passwords.environment = config.env
+        if config.password_blocklist is not None:
+            lines = config.password_blocklist.read_text(encoding="utf-8").splitlines()
+            entries = frozenset(line.casefold() for line in lines if line)
+            if config.env == "stand" and len({line for line in lines if line}) < 100_000:
+                raise ValueError("Для stand нужен список минимум из 100 000 паролей.")
+            self.passwords.blocklist |= entries
+
+    def audit(self, action, *, user_id=None, request_id=None, outcome="success", meta=None):
+        with self.factory.begin(user_id) as uow:
+            uow.audit.add(
+                actor_user_id=user_id,
+                workspace_id=None,
+                action=action,
+                request_id=request_id,
+                outcome=outcome,
+                meta={} if meta is None else meta,
+            )
+            uow.commit()
+
     def session(self, request):
         token = request.cookies.get(SESSION_COOKIE)
         if not token:
@@ -151,6 +171,14 @@ class PgAuth:
                 expires_at=current + timedelta(minutes=30),
                 now=current,
             )
+            uow.audit.add(
+                actor_user_id=None,
+                workspace_id=None,
+                action="auth.reset_issued",
+                target_type="user",
+                target_id=user.id,
+                meta={"operator": "admin_cli"},
+            )
             uow.throttle.reset(f"recovery:{digest(email).hex()}")
             uow.commit()
             return token
@@ -174,7 +202,7 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
             raise ApiError(403, "registration_closed", "Регистрация закрыта.")
         await run_in_threadpool(service.throttle, f"register:{network(request)}", 5, 3600)
         email, name = body.email.casefold(), name_of(body.display_name)
-        hashed = await service.passwords.hash_password(body.password, email)
+        hashed = await service.passwords.hash_password(body.password, email, name)
         code = service.passwords.recovery_code()
 
         def create():
@@ -235,7 +263,17 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
             if user and user.status == "active"
             else None
         )
-        stored_hash = await service.passwords.verify(account, body.password)
+        try:
+            stored_hash = await service.passwords.verify(account, body.password)
+        except ApiError:
+            await run_in_threadpool(
+                service.audit,
+                "auth.login_failed",
+                request_id=request.state.request_id,
+                outcome="denied",
+                meta={"reason": "invalid_credentials"},
+            )
+            raise
         hashed = None
         if service.passwords.hasher.check_needs_rehash(stored_hash):
             hashed = await service.passwords._argon(service.passwords.hasher.hash, body.password)
@@ -243,6 +281,10 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
 
         def start():
             with factory.begin(user.id) as uow:
+                uow.conn.execute(
+                    text("SELECT id FROM findocs.users WHERE id=:uid FOR UPDATE"),
+                    {"uid": user.id},
+                )
                 fresh = uow.users.get_by_id(user.id)
                 if fresh.status != "active" or fresh.password_hash != user.password_hash:
                     raise ApiError(401, "invalid_credentials", "Неверный email или пароль.")
@@ -310,6 +352,12 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
                 session_id or current.id, user_id=current.user_id, reason="logout", now=now()
             ):
                 raise ApiError(404, "session_not_found", "Сессия не найдена.")
+            uow.audit.add(
+                actor_user_id=current.user_id,
+                workspace_id=None,
+                action="auth.logout",
+                request_id=request.state.request_id,
+            )
             uow.commit()
         if all_sessions or session_id in (None, current.id):
             clear(response)
@@ -342,7 +390,9 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
     @router.post("/auth/password/change", operation_id="changePassword", status_code=204)
     async def change(request: Request, body: ChangePassword):
         user, session = await verified(request, body.current_password)
-        hashed = await service.passwords.hash_password(body.new_password, user.email)
+        hashed = await service.passwords.hash_password(
+            body.new_password, user.email, user.display_name
+        )
 
         def update():
             with factory.begin(user.id) as uow:
@@ -357,6 +407,12 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
                 uow.users.update_password(user.id, hashed)
                 uow.sessions.revoke_all_for_user(
                     user.id, reason="password_changed", now=now(), except_session_id=session.id
+                )
+                uow.audit.add(
+                    actor_user_id=user.id,
+                    workspace_id=None,
+                    action="auth.password_changed",
+                    request_id=request.state.request_id,
                 )
                 uow.commit()
 
@@ -392,6 +448,12 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
                 token = uow.tokens.consume(digest(body.token), purpose="password_reset", now=now())
                 if token is None:
                     raise ApiError(400, "invalid_or_expired_token", "Ссылка недействительна.")
+                user = uow.users.get_by_id(token.user_id)
+                if user is None or user.status != "active":
+                    raise ApiError(400, "invalid_or_expired_token", "Ссылка недействительна.")
+                service.passwords.validate_password(
+                    body.new_password, user.email, user.display_name
+                )
                 uow.users.update_password(token.user_id, hashed)
                 uow.users.set_recovery_code(token.user_id, digest(code))
                 uow.sessions.revoke_all_for_user(token.user_id, reason="password_reset", now=now())

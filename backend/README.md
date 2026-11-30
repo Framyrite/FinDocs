@@ -631,7 +631,7 @@ Unicode-координатами, якорем TXT, метаданными то�
 dev/test запуска используй отдельную точку входа:
 
 ```bash
-FINDOCS_ENV=dev FINDOCS_AUTH_MODE=accounts python -m uvicorn app.alpha_dev:app --host 127.0.0.1 --port 8000 --workers 1 --no-access-log
+FINDOCS_ENV=dev FINDOCS_AUTH_MODE=accounts python -m uvicorn app.alpha_dev:app --host 127.0.0.1 --port 8000 --workers 1 --no-proxy-headers --no-access-log
 PYTHONPATH=.. python -m pytest tests/test_alpha_memory_e2e.py -q
 ```
 
@@ -658,7 +658,7 @@ PYTHONPATH=.. python -m pytest tests/test_alpha_memory_e2e.py -q
 процесс разбора TXT запускается с лимитами процессора, памяти и файлов.
 
 ```bash
-python -m uvicorn app.alpha_pg:create_postgres_app --factory --workers 1 --no-access-log
+python -m uvicorn app.alpha_pg:create_postgres_app --factory --workers 1 --no-proxy-headers --no-access-log
 python -m app.worker
 python -m app.alpha_pg reset-password --email user@example.test
 ```
@@ -669,3 +669,12 @@ python -m app.alpha_pg reset-password --email user@example.test
 ```bash
 PYTHONPATH=.. python -m pytest tests/test_alpha_postgres_e2e.py -q
 ```
+
+Если API работает за прокси, задай `FINDOCS_TRUSTED_PROXIES` JSON-массивом
+адресов или подсетей ближайших доверенных прокси. Флаг `--no-proxy-headers`
+оставляет проверку заголовков приложению.
+
+В `stand` задай `FINDOCS_PASSWORD_BLOCKLIST` путём к локальному UTF-8-файлу
+из минимум 100 000 паролей, по одному на строку. Файл готовится из принятого
+командой списка распространённых паролей. Также обязательны HTTPS Origin,
+Ollama, закрытая регистрация и непустой секрет курсоров.

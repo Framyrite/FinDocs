@@ -85,7 +85,7 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
         routes=(
             build_pg_auth_routes(auth),
             build_pg_document_routes(factory, storage, limits, secret),
-            build_pg_chat_routes(factory, storage, llm, secret),
+            build_pg_chat_routes(factory, storage, llm, secret, config.llm_max_concurrency),
         ),
     )
 

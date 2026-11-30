@@ -1,5 +1,6 @@
 """Configuration for the Alpha application and its worker."""
 
+from ipaddress import ip_network
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -16,6 +17,7 @@ class AlphaSettings(Settings):
     blob_dir: Path = BACKEND_DIR / "blobs"
     allowed_origins: tuple[str, ...] = ("http://localhost:5173", "http://127.0.0.1:5173")
     trusted_proxies: tuple[str, ...] = ()
+    password_blocklist: Path | None = None
     cursor_secret: SecretStr | None = None
     argon2_max_concurrency: int = Field(default=2, ge=1)
     registration_mode: Literal["open", "closed"] = "open"
@@ -41,8 +43,32 @@ class AlphaSettings(Settings):
                 raise ValueError("FINDOCS_ALLOWED_ORIGINS принимает только точные HTTP(S) origin.")
         return origins
 
+    @field_validator("trusted_proxies")
+    @classmethod
+    def validate_trusted_proxies(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        for value in values:
+            network = ip_network(value, strict=False)
+            if network.prefixlen == 0:
+                raise ValueError("Нельзя доверять всем узлам как proxy.")
+        return values
+
     @model_validator(mode="after")
     def validate_environment(self) -> "AlphaSettings":
         if self.env == "stand" and self.auth_mode == "legacy_single_user":
             raise ValueError("Режим legacy_single_user разрешён только в dev/test.")
+        if self.env == "stand" and (
+            self.debug
+            or self.llm_provider == "mock"
+            or self.registration_mode == "open"
+            or not self.allowed_origins
+            or any(not origin.startswith("https://") for origin in self.allowed_origins)
+            or not self.cursor_secret
+            or not self.cursor_secret.get_secret_value().strip()
+            or self.password_blocklist is None
+            or not self.password_blocklist.is_file()
+        ):
+            raise ValueError(
+                "stand требует HTTPS, Ollama, закрытую регистрацию, секрет курсоров, "
+                "файл слабых паролей и отключённый debug."
+            )
         return self

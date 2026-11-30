@@ -6,6 +6,7 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Query, Request, Response
+from sqlalchemy import text
 from starlette.concurrency import run_in_threadpool
 
 from app.api.alpha_http import ApiError
@@ -74,11 +75,11 @@ def title(value):
     return value.strip()
 
 
-def build_pg_chat_routes(factory, storage, llm, secret: bytes) -> APIRouter:
+def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int = 1) -> APIRouter:
     router = APIRouter()
     base = "/workspaces/{workspace_id}/chats"
     path = base + "/{chat_id}"
-    semaphore = asyncio.Semaphore(1)
+    semaphore = asyncio.Semaphore(concurrency)
 
     def cursor_key(cursor, binding):
         return decode_cursor(cursor, binding, secret, now=now()) if cursor else None
@@ -116,6 +117,8 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes) -> APIRouter:
         with factory.begin(user) as uow:
             ctx = require_workspace(uow, user, workspace_id)
             row = uow.chats.create_chat(uow, ctx, chat_id=uuid4(), title=name)
+            if "title" in body.model_fields_set:
+                row = uow.chats.update_chat(uow, ctx, row.id, row.version, title=name)
             uow.commit()
         return chat_view(row)
 
@@ -217,6 +220,14 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes) -> APIRouter:
         def begin():
             with factory.begin(user) as uow:
                 ctx = require_workspace(uow, user, workspace_id)
+                # Serialize the replay decision with begin_generation's write.
+                uow.conn.execute(
+                    text("""
+                        SELECT id FROM findocs.chats
+                        WHERE id=:id AND workspace_id=:ws AND owner_id=:owner FOR UPDATE
+                        """),
+                    {"id": chat_id, "ws": workspace_id, "owner": user},
+                )
                 chat = uow.chats.get_chat(uow, ctx, chat_id)
                 if chat.status != "active":
                     raise ApiError(409, "chat_archived", "Чат в архиве.")
@@ -247,6 +258,19 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes) -> APIRouter:
                         repo_scope,
                         body.use_history,
                         fingerprint,
+                    )
+                if ticket.seq == 1 and chat.title_source == "default":
+                    question = normalized.question
+                    cut = question[:60]
+                    if len(question) > 60 and not question[60].isspace():
+                        cut = cut.rsplit(maxsplit=1)[0] if " " in cut else cut
+                    uow.conn.execute(
+                        text("""
+                            UPDATE findocs.chats SET title=:title, title_source='auto',
+                                version=version+1
+                            WHERE id=:id AND title_source='default'
+                            """),
+                        {"id": chat_id, "title": cut.rstrip()},
                     )
                 uow.commit()
                 return None, ticket, resolved
@@ -286,6 +310,10 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes) -> APIRouter:
                 for i, row in enumerate(ranked[:TOP_K], start=1)
             )
             prompt = GenerationRequest(normalized.question, fragments, tuple(reversed(history)))
+            prepare = getattr(llm, "prepare_generation", None)
+            if prepare is not None:
+                prompt = prepare(prompt)
+            fragments = prompt.fragments
             result = llm.generate(prompt)
             extracted = {}
             context = inherited | {frag.chunk.document_id for frag in fragments}
@@ -350,8 +378,19 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes) -> APIRouter:
                 return serialize(uow, ctx, uow.chats.find_by_client_id(uow, ctx, chat_id, key))
 
         try:
-            async with semaphore:
+            try:
+                await asyncio.wait_for(semaphore.acquire(), timeout=5)
+            except TimeoutError as exc:
+                raise ApiError(
+                    503,
+                    "service_unavailable",
+                    "Очередь генерации занята.",
+                    headers={"Retry-After": "5"},
+                ) from exc
+            try:
                 output = await run_in_threadpool(generate)
+            finally:
+                semaphore.release()
         except LLMUnavailable as exc:
             code = "llm_timeout" if isinstance(exc, LLMTimeout) else "llm_unavailable"
             await run_in_threadpool(finish, None, code)

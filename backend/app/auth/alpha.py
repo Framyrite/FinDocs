@@ -97,6 +97,10 @@ class AuthService:
         registration_open: bool,
         max_users: int,
     ) -> None:
+        self.blocklist = frozenset(
+            {"passwordpassword", "password123456789", "123456789012345", "qwertyuiopasdfg"}
+        )
+        self.environment = ""
         self.repo = repo
         self.registration_open = registration_open
         self.max_users = max_users
@@ -125,17 +129,30 @@ class AuthService:
             raise ApiError(401, "invalid_credentials", "Неверный email или пароль.")
         return stored
 
-    async def hash_password(self, password: str, email: str) -> str:
-        weak = {"passwordpassword", "password123456789", "123456789012345", "qwertyuiopasdfg"}
-        if (
-            not 15 <= len(password) <= 128
-            or password.casefold() in weak
-            or (password.casefold() == email.casefold())
-            or len(set(password)) == 1
-        ):
+    def validate_password(self, password: str, email: str, display_name: str = "") -> None:
+        normalized = password.casefold()
+        local = email.partition("@")[0]
+        expected = (
+            email,
+            local if len(local) >= 3 else "",
+            display_name,
+            "findocs",
+            self.environment,
+        )
+        reason = None
+        if not 15 <= len(password) <= 128:
+            reason = "length"
+        elif any(value and value.casefold() in normalized for value in expected):
+            reason = "expected"
+        elif normalized in self.blocklist or len(set(password)) == 1:
+            reason = "compromised"
+        if reason:
             raise ApiError(
-                422, "weak_password", "Выбери другой пароль.", details={"reason": "compromised"}
+                422, "weak_password", "Выбери другой пароль.", details={"reason": reason}
             )
+
+    async def hash_password(self, password: str, email: str, display_name: str = "") -> str:
+        self.validate_password(password, email, display_name)
         return await self._argon(self.hasher.hash, password)
 
     @staticmethod
@@ -146,7 +163,7 @@ class AuthService:
     async def register(self, email: str, name: str, password: str) -> tuple[Account, str]:
         if not self.registration_open:
             raise ApiError(403, "registration_closed", "Регистрация закрыта.")
-        hashed = await self.hash_password(password, email)
+        hashed = await self.hash_password(password, email, name)
         if email in self.repo.emails:
             raise ApiError(409, "email_taken", "Этот email уже используется.")
         if len(self.repo.accounts) >= self.max_users:
@@ -206,7 +223,7 @@ class AuthService:
         if record is None or record[1] <= now():
             raise ApiError(400, "invalid_or_expired_token", "Ссылка недействительна.")
         account = self.repo.accounts[record[0]]
-        hashed = await self.hash_password(password, account.email)
+        hashed = await self.hash_password(password, account.email, account.display_name)
         if self.repo.tokens.get(key) != record or record[1] <= now():
             raise ApiError(400, "invalid_or_expired_token", "Ссылка недействительна.")
         del self.repo.tokens[key]

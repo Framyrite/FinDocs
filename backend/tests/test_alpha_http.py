@@ -170,3 +170,55 @@ def test_legacy_mode_requires_storage_isolation():
 
     with pytest.raises(ValueError, match="отдельная БД"):
         create_alpha_app(AlphaSettings(env="dev", auth_mode="legacy_single_user"))
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"debug": True},
+        {"llm_provider": "mock"},
+        {"registration_mode": "open"},
+        {"allowed_origins": ("http://example.test",)},
+        {"cursor_secret": " "},
+        {"password_blocklist": None},
+    ],
+)
+def test_stand_rejects_unsafe_settings(tmp_path, override):
+    blocklist = tmp_path / "passwords.txt"
+    blocklist.write_text("test-only\n")
+    valid = {
+        "env": "stand",
+        "llm_provider": "ollama",
+        "registration_mode": "closed",
+        "allowed_origins": ("https://example.test",),
+        "cursor_secret": "secret-for-test",
+        "password_blocklist": blocklist,
+    }
+    assert AlphaSettings(**valid).env == "stand"
+    with pytest.raises(ValueError, match="stand"):
+        AlphaSettings(**(valid | override))
+
+
+def test_alpha_proxy_headers_are_used_only_for_trusted_peers():
+    from fastapi import APIRouter, Request
+    from fastapi.testclient import TestClient
+
+    from app.alpha import create_alpha_app
+    from app.api.v1.auth import network
+
+    router = APIRouter()
+
+    @router.post("/auth/login")
+    async def client_network(request: Request):
+        return {"network": network(request)}
+
+    app = create_alpha_app(AlphaSettings(trusted_proxies=("192.0.2.1",)), routes=(router,))
+    headers = {"origin": "http://localhost:5173", "x-forwarded-for": "198.51.100.10"}
+    with TestClient(app, client=("192.0.2.1", 55000)) as trusted:
+        assert trusted.post("/api/v1/auth/login", headers=headers).json() == {
+            "network": "198.51.100.0/24"
+        }
+    with TestClient(app, client=("203.0.113.1", 55000)) as untrusted:
+        assert untrusted.post("/api/v1/auth/login", headers=headers).json() == {
+            "network": "203.0.113.0/24"
+        }

@@ -2,6 +2,7 @@
 
 import httpx
 from fastapi import APIRouter, Depends, FastAPI
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.api.alpha_health import LlmProbe, PersistenceHealth, PersistenceProbe, build_health_router
 from app.api.alpha_http import configure_alpha_http
@@ -46,6 +47,11 @@ def create_alpha_app(
         lifespan=lifespan,
     )
     configure_alpha_http(application)
+    if config.trusted_proxies:
+        application.add_middleware(
+            ProxyHeadersMiddleware,
+            trusted_hosts=list(config.trusted_proxies),
+        )
     application.include_router(
         build_health_router(check_persistence, check_llm if check_llm is not None else probe_llm)
     )
