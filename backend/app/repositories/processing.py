@@ -303,13 +303,13 @@ class PgProcessingRepository:
 
     def mark_failed(self, uow: Any, lease: JobLease, error_code: str, retryable: bool) -> None:
         now = datetime.now(UTC)
-        self._verify_lease(lease, now)
         try:
             if lease.document_id is not None:
                 self._conn.execute(
                     text("SELECT id FROM findocs.documents WHERE id = :doc_id FOR UPDATE"),
                     {"doc_id": lease.document_id},
                 )
+            self._verify_lease(lease, now)
             job_row = self._conn.execute(
                 text("SELECT cancel_requested FROM findocs.jobs WHERE id = :jid FOR UPDATE"),
                 {"jid": lease.job_id},

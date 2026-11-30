@@ -661,15 +661,18 @@ class PublishOutcome(Enum):
 
 class ProcessingRepository(Protocol):
     def publish_run(self, uow: UnitOfWork, lease: JobLease, run: ProcessingRunResult) -> PublishOutcome:
-        """Только worker (begin_service). Первая команда — проверка аренды
+        """Только worker (begin_service). Единый порядок блокировок documents → jobs (без дедлока с soft_delete):
+        сначала FOR UPDATE документа, затем проверка аренды
         (SELECT … FROM jobs WHERE id AND lease_token AND status='running' AND lease_until > now() FOR UPDATE);
-        нет строки → LeaseLost, вызывающий откатывает. Затем FOR UPDATE документа; удалён → DOCUMENT_GONE.
+        нет строки → LeaseLost, вызывающий откатывает. Документ удалён → DOCUMENT_GONE.
         Иначе: processing_runs + блоки + чанки + векторы + blob committed + переключение active_run_id
         + предыдущий run → superseded + job succeeded. Коммитит вызывающий.
         Raises: LeaseLost, IntegrityViolation."""
     def mark_failed(self, uow: UnitOfWork, lease: JobLease, error_code: str, retryable: bool) -> None:
-        """Проверка аренды как выше. retryable и попытки остались → queued с backoff; иначе — конечное
-        состояние (error для первичной, reprocess_state=failed при наличии активного run). Raises: LeaseLost."""
+        """Порядок блокировок documents → jobs (при наличии document_id: сначала FOR UPDATE документа,
+        затем проверка аренды FOR UPDATE по jobs). Если cancel_requested=true → cancelled со сбросом аренды;
+        иначе при retryable и оставшихся попытках → queued с backoff, либо конечное состояние
+        (error для первичной, reprocess_state=failed при наличии активного run). Raises: LeaseLost."""
     def chunks_for_scope(self, ctx: AccessContext, scope: ResolvedScope) -> tuple[RetrievedChunk, ...]:
         """Все чанки run из scope (для lexical baseline), score=0, rank=0."""
 ```

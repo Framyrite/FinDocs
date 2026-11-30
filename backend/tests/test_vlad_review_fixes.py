@@ -10,6 +10,7 @@ from sqlalchemy import text
 
 from app.domain.chats import CompleteOutcome, GenerationOutput, WorkspaceScope
 from app.domain.common import AccessContext
+from app.domain.exceptions import LeaseLost
 from app.repositories.chats import PgChatRepository
 from app.repositories.db import create_db_engine
 from app.repositories.documents import PgDocumentRepository
@@ -388,3 +389,57 @@ def test_chat_deletion_journal_trigger_direct_member_and_rollback(uow_factory) -
         ).all()
     assert len(rows) == 3
     assert all(r.action == "deleted" for r in rows)
+
+
+def test_mark_failed_vs_soft_delete_no_deadlock(uow_factory) -> None:
+    factory, worker_eng = uow_factory
+    uid, ws_id = _seed_user(factory)
+    doc_id, _ = _seed_doc_and_job(factory, uid, ws_id, attempts=0, max_attempts=3)
+    with factory.begin_service() as uow:
+        uow.conn.execute(
+            text(
+                "UPDATE findocs.jobs SET status = 'queued', lease_token = NULL, "
+                "lease_until = NULL, locked_by = NULL WHERE document_id = :d"
+            ),
+            {"d": doc_id},
+        )
+        uow.commit()
+
+    lease = PgJobRepository(None, worker_engine=worker_eng).claim(  # type: ignore[arg-type]
+        "w1", frozenset({"process_document"})
+    )
+    assert lease is not None
+    ctx = AccessContext(user_id=uid, workspace_id=ws_id, role="owner", workspace_status="active")
+
+    def _fail() -> str:
+        try:
+            with factory.begin_service() as uow:
+                PgProcessingRepository(uow.conn).mark_failed(uow, lease, "err", retryable=True)
+                uow.commit()
+            return "ok"
+        except LeaseLost:
+            return "lease_lost"
+
+    def _delete() -> None:
+        with factory.begin(user_id=uid) as uow:
+            PgDocumentRepository(uow.conn).soft_delete(ctx, doc_id)
+            uow.commit()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(_fail)
+        f2 = pool.submit(_delete)
+        res = f1.result(timeout=10)
+        f2.result(timeout=10)
+
+    assert res in ("ok", "lease_lost")
+    with factory.begin_service() as uow:
+        doc = uow.conn.execute(
+            text("SELECT deleted_at FROM findocs.documents WHERE id = :id"),
+            {"id": doc_id},
+        ).one()
+        job = uow.conn.execute(
+            text("SELECT status FROM findocs.jobs WHERE id = :id"),
+            {"id": lease.job_id},
+        ).one()
+    assert doc.deleted_at is not None
+    assert job.status == "cancelled"
