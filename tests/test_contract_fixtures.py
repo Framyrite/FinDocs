@@ -15,13 +15,6 @@ ROOT = Path(__file__).resolve().parent.parent
 OPENAPI_PATH = ROOT / "docs" / "mvp2.0" / "openapi.yaml"
 FIXTURES_DIR = ROOT / "qa" / "contracts" / "fixtures"
 
-# Схемы, падающие на текущем openapi.yaml из-за allOf поверх additionalProperties: false.
-# После contract-change PR с правкой openapi.yaml strict=True напомнит убрать этот список.
-KNOWN_OPENAPI_ALLOF_BUGS = {
-    "register_response.json",
-    "source_detail.json",
-}
-
 
 def _build_format_checker():
     fc = copy.deepcopy(Draft202012Validator.FORMAT_CHECKER)
@@ -44,7 +37,9 @@ def _load_manifest() -> dict[str, str]:
 
 def test_fixtures_manifest_complete() -> None:
     manifest = _load_manifest()
-    json_files = {p.name for p in FIXTURES_DIR.glob("*.json") if p.name != "schemas.json"}
+    json_files = {
+        p.name for p in FIXTURES_DIR.glob("*.json") if p.name != "schemas.json"
+    }
     assert set(manifest.keys()) == json_files, (
         f"schemas.json mismatch: extra={set(manifest) - json_files}, "
         f"missing={json_files - set(manifest)}"
@@ -53,25 +48,15 @@ def test_fixtures_manifest_complete() -> None:
 
 _REGISTRY = Registry().with_resource(
     "urn:findocs:openapi",
-    DRAFT202012.create_resource(yaml.safe_load(OPENAPI_PATH.read_text(encoding="utf-8"))),
+    DRAFT202012.create_resource(
+        yaml.safe_load(OPENAPI_PATH.read_text(encoding="utf-8"))
+    ),
 )
 _FORMAT_CHECKER = _build_format_checker()
 _MANIFEST = _load_manifest()
 
 _PARAMS = [
-    pytest.param(
-        fname,
-        schema_name,
-        id=fname,
-        marks=(
-            pytest.mark.xfail(
-                strict=True,
-                reason="allOf + additionalProperties: false in openapi.yaml",
-            )
-            if fname in KNOWN_OPENAPI_ALLOF_BUGS
-            else ()
-        ),
-    )
+    pytest.param(fname, schema_name, id=fname)
     for fname, schema_name in sorted(_MANIFEST.items())
 ]
 
@@ -84,5 +69,7 @@ def test_contract_fixture_matches_openapi(filename: str, schema_name: str) -> No
         registry=_REGISTRY,
         format_checker=_FORMAT_CHECKER,
     )
-    errors = [f"{list(err.path)}: {err.message}" for err in validator.iter_errors(payload)]
+    errors = [
+        f"{list(err.path)}: {err.message}" for err in validator.iter_errors(payload)
+    ]
     assert not errors, f"{filename} ({schema_name}) failed validation: {errors}"
