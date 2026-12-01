@@ -4,6 +4,9 @@ from typing import Any
 
 from psycopg.pq import TransactionStatus
 from sqlalchemy import Engine, create_engine, event
+from sqlalchemy.engine import make_url
+
+DEFAULT_CONNECT_TIMEOUT_SECONDS = 5
 
 
 def create_db_engine(
@@ -13,8 +16,11 @@ def create_db_engine(
     max_overflow: int = 5,
 ) -> Engine:
     """Создаёт SQLAlchemy Engine со сбросом findocs.user_id при возврате соединения в пул."""
+    url = make_url(database_url)
+    if "connect_timeout" not in url.query:
+        url = url.update_query_dict({"connect_timeout": str(DEFAULT_CONNECT_TIMEOUT_SECONDS)})
     engine = create_engine(
-        database_url,
+        url,
         pool_size=pool_size,
         max_overflow=max_overflow,
         pool_pre_ping=True,

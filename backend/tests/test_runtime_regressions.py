@@ -80,6 +80,18 @@ def test_worker_stops_before_touching_storage_on_mode_mismatch(tmp_path, monkeyp
     engine.dispose.assert_called_once()
 
 
+@pytest.mark.parametrize(("query", "expected"), [("", "5"), ("?connect_timeout=2", "2")])
+def test_database_engine_sets_connect_timeout_unless_configured(query, expected):
+    from app.repositories.db import create_db_engine
+
+    engine = create_db_engine(f"postgresql+psycopg://user:pass@127.0.0.1/test{query}")
+    try:
+        _, options = engine.dialect.create_connect_args(engine.url)
+        assert options["connect_timeout"] == expected
+    finally:
+        engine.dispose()
+
+
 def test_worker_retries_database_connection_at_startup(monkeypatch):
     from unittest.mock import Mock
 

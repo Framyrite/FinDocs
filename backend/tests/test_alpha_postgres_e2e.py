@@ -1,6 +1,7 @@
 """Cross-layer Alpha regression with real RLS, blobs, and worker fencing."""
 
 import errno
+import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -720,6 +721,58 @@ def auth_test_settings(tmp_path):
         blob_dir=tmp_path / "blobs",
         max_users=500,
     )
+
+
+def test_document_reads_preserve_supported_warning_shapes(tmp_path):
+    settings = auth_test_settings(tmp_path)
+    origin = {"origin": "http://localhost:5173"}
+    engine = create_db_engine(WORKER_DSN)
+    try:
+        with TestClient(
+            create_postgres_app(settings),
+            base_url="https://testserver",
+            client=isolated_test_peer(),
+        ) as client:
+            response = client.post(
+                "/api/v1/auth/register",
+                headers=origin,
+                json={
+                    "email": f"warnings-{uuid4()}@example.test",
+                    "display_name": "Тест",
+                    "password": "синтетический пароль 82",
+                },
+            )
+            assert response.status_code == 201, response.text
+            account = response.json()
+            path = f"/api/v1/workspaces/{account['personal_workspace_id']}/documents"
+            upload = client.post(
+                path,
+                headers=origin | {"x-csrf-token": account["csrf_token"]},
+                files={"file": ("sample.txt", b"sample")},
+            )
+            assert upload.status_code == 202, upload.text
+            document_id = upload.json()["id"]
+            warnings = [
+                {"code": "content_truncated"},
+                {"code": "unsupported_elements_skipped"},
+                {"code": "pages_without_text", "pages": [2]},
+            ]
+            with engine.begin() as conn:
+                conn.execute(
+                    text("UPDATE findocs.documents SET warnings=CAST(:data AS jsonb) WHERE id=:id"),
+                    {"id": document_id, "data": json.dumps(warnings)},
+                )
+                conn.execute(
+                    text("UPDATE findocs.jobs SET status='cancelled' WHERE document_id=:id"),
+                    {"id": document_id},
+                )
+            single = client.get(f"{path}/{document_id}")
+            listing = client.get(path)
+            assert single.status_code == listing.status_code == 200
+            assert single.json()["warnings"] == warnings
+            assert listing.json()["items"][0]["warnings"] == warnings
+    finally:
+        engine.dispose()
 
 
 def test_worker_rejects_a_nul_in_txt_without_retry(tmp_path):

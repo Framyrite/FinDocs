@@ -57,7 +57,12 @@ def document_view(record: DocumentRecord) -> dict:
         "error_code": error_code,
         "error_message": ERROR_MESSAGES.get(error_code),
         "operation": None,
-        "warnings": [asdict(item) for item in record.warnings],
+        "warnings": [
+            {"code": item.code, "pages": list(item.pages)}
+            if item.code == "pages_without_text"
+            else {"code": item.code}
+            for item in record.warnings
+        ],
         "size_bytes": record.size_bytes,
         "page_count": record.page_count,
         "uploaded_by": asdict(record.uploaded_by),
