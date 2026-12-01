@@ -3,6 +3,8 @@
 from dataclasses import asdict
 from uuid import UUID
 
+from fastapi import Depends, Request
+from fastapi.routing import APIRoute
 from sqlalchemy import text
 
 from app.api.alpha_http import ApiError
@@ -42,6 +44,49 @@ def require_workspace(uow: UnitOfWork, user: UUID, workspace_id: UUID) -> Access
     if not workspace_rows(uow, user, workspace_id):
         raise ApiError(404, "workspace_not_found", "Пространство не найдено.")
     return AccessContext(user, workspace_id, "owner", "active")
+
+
+WORKSPACE_ACTIONS = {
+    "getWorkspace": "workspace.read",
+    "listDocuments": "document.read",
+    "uploadDocument": "document.write",
+    "getDocument": "document.read",
+    "deleteDocument": "document.delete",
+    "downloadOriginal": "document.read",
+    "listChats": "chat.own",
+    "createChat": "chat.own",
+    "getChat": "chat.own",
+    "updateChat": "chat.own",
+    "deleteChat": "chat.own",
+    "listMessages": "chat.own",
+    "getSource": "chat.own",
+    "askQuestion": "chat.ask",
+}
+
+
+def workspace_route(factory):
+    class WorkspaceRoute(APIRoute):
+        def __init__(self, path, endpoint, **kwargs):
+            operation = kwargs.get("operation_id")
+            if "{workspace_id}" in path:
+                action = WORKSPACE_ACTIONS.get(operation)
+                if action is None:
+                    raise ValueError(f"Missing workspace access action for {operation}")
+
+                def check_access(request: Request, workspace_id: UUID):
+                    with factory.begin(request.state.session.user_id) as uow:
+                        require_workspace(uow, request.state.session.user_id, workspace_id)
+
+                check_access.workspace_action = action
+                kwargs["dependencies"] = list(kwargs.get("dependencies") or []) + [
+                    Depends(check_access)
+                ]
+                kwargs["openapi_extra"] = dict(kwargs.get("openapi_extra") or {}) | {
+                    "x-rbac-action": action
+                }
+            super().__init__(path, endpoint, **kwargs)
+
+    return WorkspaceRoute
 
 
 def document_view(record: DocumentRecord) -> dict:

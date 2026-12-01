@@ -725,6 +725,80 @@ def auth_test_settings(tmp_path):
     )
 
 
+def test_upload_rate_limit_rejects_before_blob_write(tmp_path, monkeypatch):
+    settings = auth_test_settings(tmp_path)
+    origin = {"origin": "http://localhost:5173"}
+    with TestClient(
+        create_postgres_app(settings),
+        base_url="https://testserver",
+        client=isolated_test_peer(),
+    ) as client:
+        registration = client.post(
+            "/api/v1/auth/register",
+            headers=origin,
+            json={
+                "email": f"upload-limit-{uuid4()}@example.test",
+                "display_name": "Тест",
+                "password": "синтетический пароль 82",
+            },
+        )
+        assert registration.status_code == 201, registration.text
+        account = registration.json()
+        headers = origin | {"x-csrf-token": account["csrf_token"]}
+        path = f"/api/v1/workspaces/{account['personal_workspace_id']}/documents"
+        for _ in range(30):
+            response = client.post(path, headers=headers, files={"file": ("sample.txt", b"test")})
+            assert response.status_code == 202, response.text
+
+        def unexpected_writer(*args, **kwargs):
+            pytest.fail("rate-limited upload attempted to write a blob")
+
+        monkeypatch.setattr(LocalBlobStorage, "open_writer", unexpected_writer)
+        response = client.post(path, headers=headers, files={"file": ("sample.txt", b"test")})
+        assert response.status_code == 429
+        assert response.json()["error"]["code"] == "too_many_requests"
+        assert int(response.headers["Retry-After"]) > 0
+
+
+def test_workspace_routes_declare_contract_actions_and_reject_unregistered_action(tmp_path):
+    from fastapi import APIRouter
+
+    from app.api.v1.pg_chats import build_pg_chat_routes
+    from app.api.v1.pg_documents import build_pg_document_routes
+    from app.api.v1.postgres import WORKSPACE_ACTIONS, workspace_route
+    from app.domain.documents import DocumentLimits
+
+    app = create_postgres_app(auth_test_settings(tmp_path))
+    actual = app.openapi()
+    contract_path = Path(__file__).resolve().parents[2] / "docs/mvp2.0/openapi.yaml"
+    expected = yaml.safe_load(contract_path.read_text(encoding="utf-8"))
+    for path, methods in actual["paths"].items():
+        if "{workspace_id}" not in path:
+            continue
+        contract = expected["paths"][path.removeprefix("/api")]
+        for method, operation in methods.items():
+            assert operation["x-rbac-action"] == contract[method]["x-rbac-action"]
+
+    routes = (
+        build_pg_document_routes(None, None, DocumentLimits(50, 1024), b"secret", None).routes
+        + build_pg_chat_routes(None, None, MockLLM(), b"secret").routes
+    )
+    for route in routes:
+        if "{workspace_id}" in route.path:
+            action = WORKSPACE_ACTIONS[route.operation_id]
+            assert any(
+                getattr(dependency.call, "workspace_action", None) == action
+                for dependency in route.dependant.dependencies
+            )
+
+    router = APIRouter(route_class=workspace_route(None))
+    with pytest.raises(ValueError, match="Missing workspace access action"):
+
+        @router.get("/workspaces/{workspace_id}/new", operation_id="unregistered")
+        def new_route():
+            return {}
+
+
 def test_database_probe_cancels_slow_sql_and_leaves_pool_usable():
     engine = create_db_engine(APP_DSN)
     factory = UnitOfWorkFactory(engine)

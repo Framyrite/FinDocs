@@ -599,13 +599,13 @@ Backend предоставляет HTTP API `/documents` и `/chat/ask`, сов�
 Из каталога `backend` запусти отдельное приложение Alpha:
 
 ```bash
-python -m uvicorn app.alpha:app --host 127.0.0.1 --port 8000 --no-access-log
+python -m uvicorn app.alpha_pg:create_postgres_app --factory --host 127.0.0.1 --port 8000 --no-access-log
 curl -i http://127.0.0.1:8000/api/health
 curl -i http://127.0.0.1:8000/api/ready
 ```
 
 `/api/health` проверяет, что процесс отвечает. `/api/ready` возвращает
-`503 fail` до подключения проверок БД, ревизии и хранилища. При исправном
+`503 fail` при недоступности БД, неверной ревизии или недоступном хранилище. При исправном
 хранилище недоступность Ollama даёт `200 degraded`. Запуск с `--no-access-log`
 оставляет журнал приложения с шаблоном маршрута, статусом, длительностью и
 `X-Request-ID`.

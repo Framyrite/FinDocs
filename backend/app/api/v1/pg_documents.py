@@ -18,7 +18,7 @@ from app.api.v1.auth import TextValue
 from app.api.v1.cursors import CursorBinding, decode_cursor, encode_cursor
 from app.api.v1.documents_http import MAX_TXT_BYTES, original_range, txt_too_large
 from app.api.v1.memory_documents import Status
-from app.api.v1.postgres import document_view, require_workspace, workspace_rows
+from app.api.v1.postgres import document_view, require_workspace, workspace_route, workspace_rows
 from app.api.v1.responses import Document, DocumentPage, Workspace, WorkspaceList, errors
 from app.auth.alpha import now, timestamp
 from app.domain.blobs import BlobKey, BlobStorage
@@ -35,9 +35,13 @@ BINARY_CONTENT = {
 
 
 def build_pg_document_routes(
-    factory: UnitOfWorkFactory, storage: BlobStorage, limits: DocumentLimits, secret: bytes
+    factory: UnitOfWorkFactory,
+    storage: BlobStorage,
+    limits: DocumentLimits,
+    secret: bytes,
+    throttle,
 ) -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(route_class=workspace_route(factory))
     path = "/workspaces/{workspace_id}/documents"
 
     def workspace_view(row):
@@ -200,6 +204,7 @@ def build_pg_document_routes(
             raise ApiError(415, "unsupported_format", "Загрузи TXT-файл.")
         if file.size is not None and file.size > MAX_TXT_BYTES:
             raise txt_too_large()
+        await run_in_threadpool(throttle, f"upload:{request.state.session.user_id}", 30, 60)
         return await run_in_threadpool(
             persist_upload,
             request.state.session.user_id,

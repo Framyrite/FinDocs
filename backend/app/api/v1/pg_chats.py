@@ -14,7 +14,7 @@ from app.api.v1.auth import TextValue
 from app.api.v1.cursors import CursorBinding, decode_cursor, encode_cursor
 from app.api.v1.memory_chats import ChatCreate, ChatPatch
 from app.api.v1.pg_chat_inputs import Question
-from app.api.v1.postgres import require_workspace
+from app.api.v1.postgres import require_workspace, workspace_route
 from app.api.v1.responses import Chat, ChatPage, MessageExchange, MessagePage, SourceDetail, errors
 from app.auth.alpha import now, timestamp
 from app.chat.alpha_requests import (
@@ -97,7 +97,7 @@ def title(value):
 
 
 def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int = 1) -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(route_class=workspace_route(factory))
     base = "/workspaces/{workspace_id}/chats"
     path = base + "/{chat_id}"
     semaphore = asyncio.Semaphore(concurrency)
