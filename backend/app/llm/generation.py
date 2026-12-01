@@ -8,20 +8,35 @@ from app.domain.retrieval import RetrievedChunk
 from app.retrieval.lexical import normalize_stems
 
 MAX_SOURCES = 10
+# Horizontal spaces keep facts from consuming the next line or list item.
+_SPACE = r"[ \t\u00a0\u202f]"
+_MONTH = (
+    r"(?:январ[ьяею]|феврал[ьяею]|март[аеу]?|апрел[ьяею]|ма[йяею]|"
+    r"июн[ьяею]|июл[ьяею]|август[аеу]?|сентябр[ьяею]|октябр[ьяею]|"
+    r"ноябр[ьяею]|декабр[ьяею]|янв|фев|мар|апр|июн|июл|авг|сен|сент|окт|ноя|дек|"
+    r"january|february|march|april|may|june|july|august|september|october|november|"
+    r"december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)"
+)
+MONTH = re.compile(_MONTH + r"\b\.?", re.IGNORECASE)
+_MAGNITUDE = (
+    r"(?:тысяч(?:а|и|у|ей)?|тыс\.?|миллион(?:а|ов)?|млн\.?|миллиард(?:а|ов)?|"
+    r"млрд\.?|thousand|million|billion|k|m|bn)"
+)
+_PERCENT = r"(?:процент(?:а|ов|у|е|ом|ами|ах|ы)?|percent|per[ \t\u00a0\u202f]+cent)"
+_CURRENCY = (
+    r"(?:руб(?:л(?:ей|я|ь))?\.?|евро|доллар(?:ов|а)?|копе(?:ек|йка|йки)|"
+    r"rubles?|rub|euros?|eur|dollars?|usd|cents?)"
+)
 NUMERIC_FACT = re.compile(
-    r"(?<!\w)(?:[€₽$]\s*)?[+−-]?\d+(?:[.,/:–-]\d+|[ \u00a0\u202f]\d{3}(?!\d))*"
-    r"(?:\s*[%€₽$]|\s+(?:руб(?:л(?:ей|я|ь))?\.?|евро|доллар(?:ов|а)?)\b)?",
+    rf"(?<!\w)(?:[€₽$]{_SPACE}*)?[+−-]?\d+"
+    rf"(?:[.,/:–-]\d+|{_SPACE}\d{{3}}(?!\d))*"
+    rf"(?:\.?{_SPACE}+{_MONTH}\b\.?(?:{_SPACE}+\d{{4}}(?:{_SPACE}*(?:г(?:од(?:а)?)?\.?|year))?)?"
+    rf"|{_SPACE}*[%€₽$]|{_SPACE}+{_MAGNITUDE}(?!\w)(?:{_SPACE}+(?:{_CURRENCY}(?!\w)|[€₽$]))?"
+    rf"|{_SPACE}+(?:{_CURRENCY}|{_PERCENT})(?!\w))?",
     re.IGNORECASE,
 )
 
 LIST_MARKER = re.compile(r"(?m)^[ \t]*(?P<number>\d+)(?P<separator>[.)])[ \t]+(?=[^\s\d])")
-MONTH = re.compile(
-    r"(?:январ[ьяею]|феврал[ьяею]|март[аеу]?|апрел[ьяею]|ма[йяею]|"
-    r"июн[ьяею]|июл[ьяею]|август[аеу]?|сентябр[ьяею]|октябр[ьяею]|"
-    r"ноябр[ьяею]|декабр[ьяею]|january|february|march|april|may|june|july|"
-    r"august|september|october|november|december)\b",
-    re.IGNORECASE,
-)
 
 
 def safe_span(
@@ -162,7 +177,11 @@ def validate_generation_result(
                 markers.update(marker.start() for marker in run)
             index += 1
         return {
-            re.sub(r"\s+", "", match.group().casefold()).replace("−", "-")
+            re.sub(
+                r"(?:процент(?:а|ов|у|е|ом|ами|ах|ы)?|percent)$",
+                "%",
+                re.sub(r"\s+", "", match.group().casefold()).replace("−", "-"),
+            )
             for match in NUMERIC_FACT.finditer(text)
             if not any(
                 marker.start() in markers and marker.start() <= match.start() < marker.end()

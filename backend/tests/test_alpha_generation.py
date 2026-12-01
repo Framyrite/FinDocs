@@ -240,3 +240,115 @@ def test_empty_safe_spans_remain_inside_window_and_are_dropped(generation_reques
     chunk = generation_request.fragments[0].chunk
     chunk = replace(chunk, content=text, end_char=chunk.start_char + len(text))
     assert bounded_fragments((replace(generation_request.fragments[0], chunk=chunk),), "") == ()
+
+
+@pytest.mark.parametrize(
+    "fact", ["12 тысяч рублей", "12 million dollars", "12 марта 2025", "12 Mar. 2025"]
+)
+def test_textual_amounts_and_dates_are_atomic(generation_request, fact):
+    from app.llm.generation import safe_span, validate_generation_result
+
+    text = "Факт " + fact + " конец"
+    for boundary in (len("Факт 12"), len("Факт ") + len(fact) - 1):
+        start, end = safe_span(text, 0, boundary)
+        assert text[start:end] == "Факт "
+        start, end = safe_span(text, boundary, len(text))
+        assert text[start:end] == " конец"
+    fragment = generation_request.fragments[0]
+    chunk = replace(fragment.chunk, content=text, end_char=fragment.chunk.start_char + len(text))
+    request = replace(generation_request, fragments=(replace(fragment, chunk=chunk),))
+    full = GenerationResult("full", fact, ("F1",))
+    assert validate_generation_result(request, full) == full
+    assert validate_generation_result(request, replace(full, answer="12")) == INSUFFICIENT
+
+
+def test_abbreviated_dates_are_not_list_markers(generation_request):
+    from app.llm.generation import validate_generation_result
+
+    for answer in ("1. янв. 2025\n2. фев. 2025", "1. Jan. 2025\n2. Feb. 2025"):
+        assert (
+            validate_generation_result(
+                generation_request, GenerationResult("full", answer, ("F1",))
+            )
+            == INSUFFICIENT
+        )
+
+
+def test_citation_rejects_chunk_boundaries_inside_original_facts(generation_request):
+    fragment = generation_request.fragments[0]
+    result = GenerationResult("full", "12", ("F1",))
+    for original, start, end in (
+        ("Сумма 12 тысяч рублей", 0, 8),
+        ("Сумма 12000", 6, 8),
+        ("Дата 12 марта 2025", 5, 7),
+        ("Сумма 12000", 8, 11),
+    ):
+        chunk = replace(fragment.chunk, content=original[start:end], start_char=start, end_char=end)
+        request = replace(generation_request, fragments=(replace(fragment, chunk=chunk),))
+        assert not build_alpha_sources(
+            request,
+            replace(result, answer=chunk.content),
+            {chunk.run_id: original},
+            {chunk.document_id: "source.txt"},
+        )
+
+    original = "предисловие ставка 12%"
+    start = 3
+    chunk = replace(
+        fragment.chunk, content=original[start:], start_char=start, end_char=len(original)
+    )
+    request = replace(generation_request, fragments=(replace(fragment, chunk=chunk),))
+    assert build_alpha_sources(
+        request,
+        replace(result, answer="12%"),
+        {chunk.run_id: original},
+        {chunk.document_id: "source.txt"},
+    )
+
+
+@pytest.mark.parametrize("fact", ["12 процентов", "12 процента", "12 percent", "12 per cent"])
+def test_percent_words_are_atomic_and_equivalent_to_symbol(generation_request, fact):
+    from app.llm.generation import safe_span, validate_generation_result
+
+    text = "Ставка " + fact
+    start, end = safe_span(text, 0, len("Ставка 12"))
+    assert text[start:end] == "Ставка "
+    fragment = generation_request.fragments[0]
+    chunk = replace(fragment.chunk, content=text, end_char=fragment.chunk.start_char + len(text))
+    request = replace(generation_request, fragments=(replace(fragment, chunk=chunk),))
+    result = GenerationResult("full", "12%", ("F1",))
+    assert validate_generation_result(request, result) == result
+    assert validate_generation_result(request, replace(result, answer="12")) == INSUFFICIENT
+    chunk = replace(chunk, content="Ставка 12%", end_char=chunk.start_char + len("Ставка 12%"))
+    request = replace(request, fragments=(replace(fragment, chunk=chunk),))
+    assert validate_generation_result(request, replace(result, answer=fact)) == replace(
+        result, answer=fact
+    )
+
+
+def test_real_tokenizer_partial_number_cannot_be_cited(generation_request):
+    from app.llm.generation import validate_generation_result
+    from app.processing.chunking import split_into_chunk_ranges
+    from app.processing.tokenizer import load_tokenizer
+
+    tokenizer = load_tokenizer()
+    for count in range(335, 351):
+        original = "слово " * count + "сумма 12345678 рублей"
+        number_start = original.index("12345678")
+        candidates = [
+            (start, end)
+            for start, end in split_into_chunk_ranges(original, tokenizer)
+            if number_start < end < number_start + 8
+        ]
+        if candidates:
+            break
+    assert candidates
+    start, end = candidates[0]
+    fragment = generation_request.fragments[0]
+    chunk = replace(fragment.chunk, content=original[start:end], start_char=start, end_char=end)
+    request = replace(generation_request, fragments=(replace(fragment, chunk=chunk),))
+    result = GenerationResult("full", original[number_start:end], ("F1",))
+    assert validate_generation_result(request, result) == result
+    assert not build_alpha_sources(
+        request, result, {chunk.run_id: original}, {chunk.document_id: "source.txt"}
+    )

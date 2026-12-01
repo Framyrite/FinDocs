@@ -6,7 +6,12 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.llm.generation import GenerationRequest, GenerationResult, validate_generation_result
+from app.llm.generation import (
+    NUMERIC_FACT,
+    GenerationRequest,
+    GenerationResult,
+    validate_generation_result,
+)
 
 
 class TxtLocation(BaseModel):
@@ -45,6 +50,7 @@ def build_alpha_sources(
     checked = validate_generation_result(request, result)
     used = set(checked.used_fragments)
     sources = []
+    boundaries_by_run: dict[UUID, set[int]] = {}
     for fragment in request.fragments:
         if fragment.fragment_id not in used:
             continue
@@ -60,6 +66,8 @@ def build_alpha_sources(
             or chunk.content != extracted[chunk.start_char : chunk.end_char]
         ):
             return ()
+
+        boundaries_by_run.setdefault(chunk.run_id, set()).update((chunk.start_char, chunk.end_char))
 
         sources.append(
             AlphaSource(
@@ -80,4 +88,11 @@ def build_alpha_sources(
                 availability="available",
             )
         )
+    for run_id, boundaries in boundaries_by_run.items():
+        last_boundary = max(boundaries)
+        for match in NUMERIC_FACT.finditer(extracted_by_run[run_id]):
+            if match.start() >= last_boundary:
+                break
+            if any(match.start() < boundary < match.end() for boundary in boundaries):
+                return ()
     return tuple(sources)
