@@ -7,6 +7,7 @@ import {
   ApiResponseError,
   type ApiErrorMetadata,
 } from "./errors";
+import { notifySessionExpired } from "./session-events";
 
 // Сохраняем существующие импорты компонентов и тестов из ./client.
 // Классы теперь общие для реального клиента и mock.
@@ -179,6 +180,17 @@ export async function request<T>(
     }
 
     metadata.retryAfterSeconds = readRetryAfter(response, metadata.details);
+
+    // Ошибка гостевого входа не означает потерю существующей сессии.
+    // Отменённый старый запрос также не должен очищать новую сессию.
+    if (
+      isV1 &&
+      response.status === 401 &&
+      !GUEST_POST_PATHS.has(path) &&
+      !options.signal?.aborted
+    ) {
+      notifySessionExpired();
+    }
 
     // Никаких автоматических повторов: решение принимает соответствующий UI.
     throw new ApiRequestError(
