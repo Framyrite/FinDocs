@@ -5,11 +5,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "npm run api:check && tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "vitest",
-    "format": "prettier --write \"src/**/*.{ts,tsx,css}\""
+    "format": "prettier --write \"src/**/*.{ts,tsx,css}\"",
+    "api:generate": "npm run generate --workspace=@findocs/api-types",
+    "api:check": "npm run check --workspace=@findocs/api-types"
   },
   "dependencies": {
     "react": "^19.3.1",
@@ -37,5 +39,8 @@
   },
   "overrides": {
     "minimatch": "11.0.1"
-  }
+  },
+  "workspaces": [
+    "tools/api-types"
+  ]
 }
