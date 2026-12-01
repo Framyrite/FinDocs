@@ -32,7 +32,12 @@ from app.domain.exceptions import (
     StorageUnavailable,
     VersionConflict,
 )
-from app.legacy import database_owner, legacy_guard, validate_database_owner
+from app.legacy import (
+    database_owner,
+    database_probe_transaction,
+    legacy_guard,
+    validate_database_owner,
+)
 from app.llm.mock import MockLLM
 from app.llm.ollama import OllamaLLMAdapter
 from app.repositories.blobs import LocalBlobStorage
@@ -61,7 +66,7 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
     def probe():
         db, migrations = "fail", "fail"
         try:
-            with factory.begin() as uow:
+            with database_probe_transaction(factory) as uow:
                 uow.conn.execute(text("SELECT 1"))
                 db = "ok"
                 revision = uow.conn.execute(text("SELECT version_num FROM findocs.alembic_version"))

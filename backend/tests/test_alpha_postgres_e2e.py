@@ -18,6 +18,7 @@ from referencing import Registry
 from referencing.jsonschema import DRAFT202012
 from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError
 
 from app.alpha_pg import create_postgres_app
 from app.api.v1.auth import CSRF_COOKIE
@@ -27,6 +28,7 @@ from app.auth.alpha import digest
 from app.core.alpha_config import AlphaSettings
 from app.domain.blobs import BlobKey
 from app.domain.exceptions import NotFound
+from app.legacy import database_probe_transaction
 from app.llm.errors import LLMUnavailable
 from app.llm.mock import MockLLM
 from app.repositories import blobs
@@ -721,6 +723,22 @@ def auth_test_settings(tmp_path):
         blob_dir=tmp_path / "blobs",
         max_users=500,
     )
+
+
+def test_database_probe_cancels_slow_sql_and_leaves_pool_usable():
+    engine = create_db_engine(APP_DSN)
+    factory = UnitOfWorkFactory(engine)
+    try:
+        with factory.begin() as uow:
+            timeout = uow.conn.execute(text("SHOW statement_timeout")).scalar_one()
+        with pytest.raises(OperationalError) as error, database_probe_transaction(factory) as uow:
+            uow.conn.execute(text("SELECT pg_sleep(3)"))
+        assert error.value.orig.sqlstate == "57014"
+        with factory.begin() as uow:
+            assert uow.conn.execute(text("SELECT 1")).scalar_one() == 1
+            assert uow.conn.execute(text("SHOW statement_timeout")).scalar_one() == timeout
+    finally:
+        engine.dispose()
 
 
 def test_document_reads_preserve_supported_warning_shapes(tmp_path):

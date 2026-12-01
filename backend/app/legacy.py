@@ -1,6 +1,7 @@
 """Local access to a dedicated PostgreSQL legacy workspace."""
 
 import re
+from contextlib import contextmanager
 from ipaddress import ip_address
 
 from fastapi import Request
@@ -29,8 +30,15 @@ def validate_database_owner(uow, mode):
     return row.owner_id
 
 
-def database_owner(factory, mode):
+@contextmanager
+def database_probe_transaction(factory):
     with factory.begin() as uow:
+        uow.conn.execute(text("SET LOCAL statement_timeout = '2s'"))
+        yield uow
+
+
+def database_owner(factory, mode):
+    with database_probe_transaction(factory) as uow:
         return validate_database_owner(uow, mode)
 
 
