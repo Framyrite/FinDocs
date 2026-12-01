@@ -1,4 +1,4 @@
-import { API_BASE_URL } from "./config";
+import { API_BASE_URL, USE_MOCK } from "./config";
 import { CSRF_HEADER_NAME, readCsrfToken } from "./csrf";
 import {
   ApiCsrfError,
@@ -110,13 +110,12 @@ export async function request<T>(
   let response: Response;
 
   try {
-    response = await fetch(url, {
+    const init: RequestInit = {
       ...options,
       headers,
-
       // Cookie сессии отправляет браузер. HttpOnly cookie в JS не читается.
-      // Запрещаем redirect для v1, чтобы не переслать CSRF или тело
-      // запроса по чужому Location.
+      // Запрещаем перенаправления, чтобы не переслать тело запроса
+      // или CSRF-токен по чужому Location.
       ...(isV1
         ? ({
             credentials: "same-origin",
@@ -124,12 +123,17 @@ export async function request<T>(
             redirect: "error",
           } as const)
         : {}),
-    });
-  } catch (error) {
-    if (isAbortError(error)) {
-      throw error;
-    }
+    };
 
+    if (isV1 && USE_MOCK) {
+      // Заглушка выбирается явно. Сбой настоящего API не включает её.
+      const { authMockRequest } = await import("../mocks/auth-v1");
+      response = await authMockRequest(endpoint, init);
+    } else {
+      response = await fetch(url, init);
+    }
+  } catch (error) {
+    if (isAbortError(error)) throw error;
     throw new ApiNetworkError(error);
   }
 

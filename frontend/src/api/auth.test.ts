@@ -7,7 +7,10 @@ import { authApi } from "./auth";
 import { ApiRequestError, ApiResponseError } from "./errors";
 
 // Используем реальный клиент и официальные фикстуры Q1, без живого backend.
-vi.mock("./config", () => ({ API_BASE_URL: "/api" }));
+vi.mock("./config", () => ({
+  API_BASE_URL: "/api",
+  USE_MOCK: false,
+}));
 
 const fetchMock = vi.fn<typeof fetch>();
 

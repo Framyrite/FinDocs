@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiCsrfError, ApiRequestError, request } from "./client";
 
-const config = vi.hoisted(() => ({ API_BASE_URL: "/api" }));
+const config = vi.hoisted(() => ({
+  API_BASE_URL: "/api",
+  USE_MOCK: false,
+}));
 vi.mock("./config", () => config);
 
 const fetchMock = vi.fn<typeof fetch>();
@@ -10,11 +13,7 @@ function clearCookies() {
   document.cookie = "findocs_csrf=; Max-Age=0; Path=/";
 }
 
-function response(
-  data: unknown,
-  status: number,
-  headers: HeadersInit = {},
-) {
+function response(data: unknown, status: number, headers: HeadersInit = {}) {
   return new Response(JSON.stringify(data), {
     status,
     headers: { "Content-Type": "application/json", ...headers },
@@ -75,11 +74,7 @@ describe("Cookie-сессия и CSRF в API v1", () => {
     },
   );
 
-  it.each([
-    "/v1/auth/register",
-    "/v1/auth/login",
-    "/v1/auth/password/set",
-  ])(
+  it.each(["/v1/auth/register", "/v1/auth/login", "/v1/auth/password/set"])(
     "гостевой POST %s не требует и не отправляет CSRF сессии",
     async (path) => {
       await request(path, {
