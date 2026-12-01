@@ -993,3 +993,68 @@ def test_postgres_session_errors_distinguish_unknown_idle_absolute_and_revoked(t
                 assert denied.json()["error"]["code"] == "session_expired"
     finally:
         engine.dispose()
+
+
+def test_postgres_question_with_filler_terms_finds_source(tmp_path):
+    settings = AlphaSettings(
+        env="test",
+        database_url=APP_DSN,
+        worker_database_url=WORKER_DSN,
+        cursor_secret="ephemeral-test-cursor-secret",
+        blob_dir=tmp_path / "blobs",
+        max_users=500,
+    )
+    engine = create_db_engine(WORKER_DSN)
+    worker = Worker(UnitOfWorkFactory(engine, engine), LocalBlobStorage(settings.blob_dir))
+    origin = {"origin": "http://localhost:5173"}
+    try:
+        with TestClient(
+            create_postgres_app(settings),
+            base_url="https://testserver",
+            client=isolated_test_peer(),
+        ) as http:
+            registered = http.post(
+                "/api/v1/auth/register",
+                headers=origin,
+                json={
+                    "email": f"university-{uuid4()}@example.test",
+                    "display_name": "Тест",
+                    "password": "синтетический пароль 82",
+                },
+            )
+            assert registered.status_code == 201, registered.text
+            account = registered.json()
+            headers = origin | {"x-csrf-token": account["csrf_token"]}
+            workspace = f"/api/v1/workspaces/{account['personal_workspace_id']}"
+            source_text = "Университет основан в 1990."
+            uploaded = http.post(
+                workspace + "/documents",
+                headers=headers,
+                files={"file": ("sample.txt", source_text.encode())},
+            )
+            assert uploaded.status_code == 202, uploaded.text
+            document = uploaded.json()["id"]
+            for _ in range(10):
+                worker.run_one()
+                if http.get(f"{workspace}/documents/{document}").json()["status"] == "ready":
+                    break
+            assert http.get(f"{workspace}/documents/{document}").json()["status"] == "ready"
+            created = http.post(workspace + "/chats", headers=headers, json={})
+            assert created.status_code == 201, created.text
+            response = http.post(
+                f"{workspace}/chats/{created.json()['id']}/messages",
+                headers=headers,
+                json={
+                    "client_message_id": str(uuid4()),
+                    "question": "В каком году основан университет?",
+                    "scope": {"type": "documents", "document_ids": [document]},
+                    "use_history": False,
+                },
+            )
+            assert response.status_code == 201, response.text
+            answer = response.json()["assistant_message"]
+            assert answer["status"] == "answered"
+            (source,) = answer["sources"]
+            assert source["quote"] == source_text[source["start_char"] : source["end_char"]]
+    finally:
+        engine.dispose()

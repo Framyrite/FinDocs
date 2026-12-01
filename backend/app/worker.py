@@ -29,6 +29,7 @@ from app.processing import (
 from app.repositories.blobs import LocalBlobStorage
 from app.repositories.db import create_db_engine
 from app.repositories.gc import BlobGarbageCollector
+from app.repositories.retention import PgRetentionRepository
 from app.repositories.uow import UnitOfWorkFactory
 
 logger = logging.getLogger(__name__)
@@ -256,6 +257,7 @@ class Worker:
     def sweep(self, timeout_seconds):
         with self.factory.begin_service() as uow:
             uow.jobs.reap_expired()
+            PgRetentionRepository(uow.conn).cleanup_batch()
             uow.conn.execute(
                 text("""
                 UPDATE findocs.chat_messages SET generation_status='failed',

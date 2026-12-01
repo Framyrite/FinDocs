@@ -139,3 +139,15 @@ def test_acronym_evidence_excludes_generic_candidates() -> None:
 
     assert found
     assert all("FIFO" in item.chunk.content for item in found)
+
+
+def test_shared_ranking_preserves_guarded_fallback() -> None:
+    from app.retrieval.lexical import rank_texts
+
+    text = (QA_DIR / "only_text.txt").read_text(encoding="utf-8")
+    question = (
+        "Почему странные или нереалистичные сны после "
+        "интенсивного обучения помогают лучше усваивать навыки?"
+    )
+    (match,) = rank_texts(question, [text])
+    assert 0.5 <= match.coverage < 0.6

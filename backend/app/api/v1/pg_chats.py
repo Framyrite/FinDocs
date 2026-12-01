@@ -28,7 +28,7 @@ from app.domain.common import UNSET
 from app.domain.exceptions import NotFound, StorageUnavailable
 from app.llm.errors import LLMTimeout, LLMUnavailable
 from app.llm.generation import ContextFragment, GenerationRequest, HistoryTurn, bounded_fragments
-from app.retrieval.lexical import TOP_K, normalize_stems
+from app.retrieval.lexical import normalize_stems, rank_texts
 
 
 def chat_view(row):
@@ -328,13 +328,11 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
             expanded = bool(history and len(set(normalize_stems(query))) < 6)
             if expanded:
                 query += " " + history[0][0].question
-            terms = set(normalize_stems(query))
-            ranked = []
-            for chunk in chunks if terms else ():
-                score = len(terms & set(normalize_stems(chunk.content))) / len(terms)
-                if score >= 0.6:
-                    ranked.append(replace(chunk, score=score))
-            ranked.sort(key=lambda row: (-row.score, row.document_id, row.position))
+            chunks = sorted(chunks, key=lambda row: (row.document_id, row.position))
+            ranked = [
+                replace(chunks[match.index], score=match.coverage)
+                for match in rank_texts(query, (chunk.content for chunk in chunks))
+            ]
             if not ranked:
                 searched = history_dependencies(history, (), used_for_search=expanded)
                 return GenerationOutput(
@@ -346,7 +344,7 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
                 )
             fragments = tuple(
                 ContextFragment(f"F{i}", row, allowed[row.document_id].filename)
-                for i, row in enumerate(ranked[:TOP_K], start=1)
+                for i, row in enumerate(ranked, start=1)
             )
             prompt = GenerationRequest(
                 normalized.question,

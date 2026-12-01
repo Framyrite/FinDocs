@@ -19,7 +19,7 @@ from app.chat.alpha_sources import build_alpha_sources
 from app.domain.retrieval import RetrievedChunk
 from app.llm.errors import LLMTimeout, LLMUnavailable
 from app.llm.generation import ContextFragment, GenerationRequest, HistoryTurn, bounded_fragments
-from app.retrieval.lexical import TOP_K, normalize_stems
+from app.retrieval.lexical import normalize_stems, rank_texts
 
 type ChatStatus = Literal["active", "archived"]
 
@@ -162,16 +162,11 @@ class MemoryChats:
 
     @staticmethod
     def retrieve(documents, question):
-        terms = set(normalize_stems(question))
-        if not terms:
-            return ()
-        matches = []
-        for document in documents:
-            for chunk in document.result.chunks:
-                score = len(terms & set(normalize_stems(chunk.content))) / len(terms)
-                if score >= 0.6:
-                    matches.append((score, document, chunk))
-        matches.sort(key=lambda item: (-item[0], item[1].id, item[2].position))
+        chunks = sorted(
+            ((document, chunk) for document in documents for chunk in document.result.chunks),
+            key=lambda item: (item[0].id, item[1].position),
+        )
+        matches = rank_texts(question, (chunk.content for _, chunk in chunks))
         return tuple(
             ContextFragment(
                 f"F{rank}",
@@ -185,13 +180,14 @@ class MemoryChats:
                     chunk.start_char,
                     chunk.end_char,
                     doc.result.blocks[chunk.block_position].anchor,
-                    score,
+                    match.coverage,
                     rank,
                     "lexical",
                 ),
                 doc.name,
             )
-            for rank, (score, doc, chunk) in enumerate(matches[:TOP_K], start=1)
+            for rank, match in enumerate(matches, start=1)
+            for doc, chunk in (chunks[match.index],)
         )
 
     async def ask(self, chat: Chat, body: Question):

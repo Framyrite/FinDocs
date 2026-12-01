@@ -14,6 +14,34 @@ NUMERIC_FACT = re.compile(
     re.IGNORECASE,
 )
 
+LIST_MARKER = re.compile(r"(?m)^[ \t]*(?P<number>\d+)(?P<separator>[.)])[ \t]+(?=[^\s\d])")
+MONTH = re.compile(
+    r"(?:январ[ьяею]|феврал[ьяею]|март[аеу]?|апрел[ьяею]|ма[йяею]|"
+    r"июн[ьяею]|июл[ьяею]|август[аеу]?|сентябр[ьяею]|октябр[ьяею]|"
+    r"ноябр[ьяею]|декабр[ьяею]|january|february|march|april|may|june|july|"
+    r"august|september|october|november|december)\b",
+    re.IGNORECASE,
+)
+
+
+def safe_span(
+    text: str, start: int, end: int, numeric_matches: tuple[re.Match, ...] | None = None
+) -> tuple[int, int]:
+    """Trim partial words and numeric facts without extending the requested span."""
+    original_start, original_end = start, end
+    for match in numeric_matches if numeric_matches is not None else NUMERIC_FACT.finditer(text):
+        if match.start() < start < match.end():
+            start = match.end()
+        if match.start() < end < match.end():
+            end = match.start()
+    while 0 < start < len(text) and text[start - 1].isalnum() and text[start].isalnum():
+        start += 1
+    while 0 < end < len(text) and text[end - 1].isalnum() and text[end].isalnum():
+        end -= 1
+    if start >= end:
+        return original_start, original_start
+    return max(start, original_start), min(end, original_end)
+
 
 @dataclass(frozen=True, slots=True)
 class ContextFragment:
@@ -33,16 +61,22 @@ def bounded_fragments(
         if len(chunk.content) <= 4000:
             windows = [(0, len(chunk.content))]
         else:
+            numeric_matches = tuple(NUMERIC_FACT.finditer(chunk.content))
             windows = [
-                (start, min(start + 4000, len(chunk.content)))
+                safe_span(
+                    chunk.content, start, min(start + 4000, len(chunk.content)), numeric_matches
+                )
                 for start in range(0, len(chunk.content), 3500)
             ]
             windows.sort(
-                key=lambda span: -len(
-                    terms & set(normalize_stems(chunk.content[span[0] : span[1]]))
+                key=lambda span: (
+                    -len(terms & set(normalize_stems(chunk.content[span[0] : span[1]]))),
+                    span[0] == span[1],
                 )
             )
         start, end = windows[0]
+        if start == end:
+            continue
         result.append(
             ContextFragment(
                 f"F{len(result) + 1}",
@@ -104,9 +138,36 @@ def validate_generation_result(
         return INSUFFICIENT
 
     def facts(text: str) -> set[str]:
+        candidates = tuple(LIST_MARKER.finditer(text))
+        markers = set()
+        index = 0
+        while index < len(candidates):
+            first = candidates[index]
+            run = [first]
+            while index + 1 < len(candidates):
+                current, following = candidates[index], candidates[index + 1]
+                if (
+                    int(following.group("number")) != int(current.group("number")) + 1
+                    or following.group("separator") != first.group("separator")
+                    or text[current.end() : following.start()].count("\n") != 1
+                ):
+                    break
+                run.append(following)
+                index += 1
+            if (
+                len(run) >= 2
+                and int(first.group("number")) == 1
+                and not any(MONTH.match(text, marker.end()) for marker in run)
+            ):
+                markers.update(marker.start() for marker in run)
+            index += 1
         return {
             re.sub(r"\s+", "", match.group().casefold()).replace("−", "-")
             for match in NUMERIC_FACT.finditer(text)
+            if not any(
+                marker.start() in markers and marker.start() <= match.start() < marker.end()
+                for marker in candidates
+            )
         }
 
     supported_facts = set().union(*(facts(fragment_by_id[key].chunk.content) for key in used))

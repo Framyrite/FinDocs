@@ -17,6 +17,7 @@ from app.llm.generation import (
     MAX_SOURCES,
     GenerationRequest,
     GenerationResult,
+    safe_span,
     validate_generation_result,
 )
 
@@ -306,6 +307,7 @@ class OllamaLLMAdapter(LLMAdapter):
                     low = size
                 else:
                     high = size - 1
+            _, low = safe_span(fragment.chunk.content, 0, low)
             if low:
                 chunk = replace(
                     fragment.chunk,

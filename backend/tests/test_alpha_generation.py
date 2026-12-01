@@ -155,3 +155,88 @@ def test_long_evidence_is_bounded_and_keeps_relevant_tail_coordinates(generation
     )
     assert source.quote == original[source.start_char : source.end_char]
     assert len(source.quote) <= 4000
+
+
+def test_boundaries_do_not_expose_partial_words_or_numeric_facts(generation_request):
+    from app.llm.generation import bounded_fragments, safe_span, validate_generation_result
+
+    start, end = safe_span("слово 12 000 рублей конец", 9, 12)
+    assert start == end
+    fragment = generation_request.fragments[0]
+    content = "а " * 1999 + "12000 " + "б " * 2000
+    chunk = replace(
+        fragment.chunk, content=content, end_char=fragment.chunk.start_char + len(content)
+    )
+    (bounded,) = bounded_fragments((replace(fragment, chunk=chunk),), "а")
+    assert bounded.chunk.content == content[: bounded.chunk.end_char - chunk.start_char]
+    assert len(bounded.chunk.content) <= 4000
+    request = replace(generation_request, fragments=(bounded,))
+    assert (
+        validate_generation_result(request, GenerationResult("full", "12", ("F1",))) == INSUFFICIENT
+    )
+    start, end = safe_span("текст 12000 после", 8, 17)
+    assert "12000" not in "текст 12000 после"[start:end]
+
+
+def test_ordered_list_markers_are_not_numeric_facts(generation_request):
+    from app.llm.generation import validate_generation_result
+
+    first = generation_request.fragments[0]
+    content = "Первый пункт и второй пункт. Сумма 12 рублей."
+    chunk = replace(first.chunk, content=content, end_char=first.chunk.start_char + len(content))
+    request = replace(generation_request, fragments=(replace(first, chunk=chunk),))
+    result = GenerationResult("full", "1. Первый пункт\n2. Второй пункт", ("F1",))
+    assert validate_generation_result(request, result) == result
+    assert (
+        validate_generation_result(request, replace(result, answer="1. Сумма 13 рублей"))
+        == INSUFFICIENT
+    )
+    assert (
+        validate_generation_result(request, replace(result, answer="1. 2026 год")) == INSUFFICIENT
+    )
+    assert validate_generation_result(request, replace(result, answer="12. мая")) == INSUFFICIENT
+
+
+def test_ollama_prefix_does_not_clip_numeric_fact(generation_request):
+    first = generation_request.fragments[0]
+    adapter = OllamaLLMAdapter(Settings(llm_context_tokens=1100, llm_max_output_tokens=100))
+    content = "а " * 5000
+    chunk = replace(first.chunk, content=content, end_char=first.chunk.start_char + len(content))
+    request = replace(generation_request, fragments=(replace(first, chunk=chunk),))
+    (part,) = adapter.prepare_generation(request).fragments
+    boundary = len(part.chunk.content)
+    content = "а " * (boundary // 2 - 1) + "12000000000000000000" + " б" * 5000
+    chunk = replace(chunk, content=content, end_char=chunk.start_char + len(content))
+    request = replace(request, fragments=(replace(first, chunk=chunk),))
+    (part,) = adapter.prepare_generation(request).fragments
+    assert part.chunk.content == content[: part.chunk.end_char - chunk.start_char]
+    assert "12000000000000000000" not in part.chunk.content
+    assert not part.chunk.content[-1:].isdigit()
+
+
+def test_consecutive_dates_are_not_list_markers(generation_request):
+    from app.llm.generation import validate_generation_result
+
+    for answer in (
+        "12. мая\n13. июня",
+        "1. мая\n2. июня",
+        "1. May\n2. June",
+        "1. Первый пункт\n2) Второй пункт",
+    ):
+        assert (
+            validate_generation_result(
+                generation_request, GenerationResult("full", answer, ("F1",))
+            )
+            == INSUFFICIENT
+        )
+
+
+def test_empty_safe_spans_remain_inside_window_and_are_dropped(generation_request):
+    from app.llm.generation import bounded_fragments, safe_span
+
+    text = "1" * 9000
+    start, end = safe_span(text, 3500, 7500)
+    assert 3500 <= start <= end <= 7500
+    chunk = generation_request.fragments[0].chunk
+    chunk = replace(chunk, content=text, end_char=chunk.start_char + len(text))
+    assert bounded_fragments((replace(generation_request.fragments[0], chunk=chunk),), "") == ()

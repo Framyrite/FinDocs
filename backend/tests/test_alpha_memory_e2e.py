@@ -200,3 +200,27 @@ def test_document_deleted_during_generation_never_publishes():
         assistant = client.get(url).json()["items"][-1]
         assert assistant["generation_status"] == "failed"
         assert not assistant["content"] and not assistant["sources"]
+
+
+def test_memory_question_with_filler_terms_finds_source():
+    with TestClient(create_memory_app(), base_url="https://testserver") as client:
+        user, headers = register(client, "university@example.test")
+        workspace = f"/api/v1/workspaces/{user['personal_workspace_id']}"
+        text = "Университет основан в 1990."
+        _, document = put_document(client, workspace, headers, text)
+        chat = client.post(workspace + "/chats", json={}, headers=headers).json()
+        response = client.post(
+            f"{workspace}/chats/{chat['id']}/messages",
+            headers=headers,
+            json={
+                "client_message_id": str(uuid4()),
+                "question": "В каком году основан университет?",
+                "scope": {"type": "documents", "document_ids": [document["id"]]},
+                "use_history": False,
+            },
+        )
+        assert response.status_code == 201, response.text
+        answer = response.json()["assistant_message"]
+        assert answer["status"] == "answered"
+        (source,) = answer["sources"]
+        assert source["quote"] == text[source["start_char"] : source["end_char"]]
