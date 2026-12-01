@@ -168,6 +168,7 @@ jobs:
         working-directory: backend
         env:
           FINDOCS_DATABASE_URL: postgresql+psycopg://findocs_app:findocs_app_dev@127.0.0.1:5432/findocs
+          FINDOCS_WORKER_DATABASE_URL: postgresql+psycopg://findocs_worker:findocs_worker_dev@127.0.0.1:5432/findocs
           FINDOCS_CURSOR_SECRET: openapi-check-only
           FINDOCS_BLOB_DIR: /tmp/findocs-alpha-openapi-blobs
           FINDOCS_MAX_USERS: "500"

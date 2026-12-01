@@ -1,5 +1,6 @@
 """Cross-layer Alpha regression with real RLS, blobs, and worker fencing."""
 
+import asyncio
 import errno
 import json
 import os
@@ -758,6 +759,52 @@ def test_upload_rate_limit_rejects_before_blob_write(tmp_path, monkeypatch):
         assert response.status_code == 429
         assert response.json()["error"]["code"] == "too_many_requests"
         assert int(response.headers["Retry-After"]) > 0
+
+        async def send_without_reading():
+            calls = 0
+            messages = []
+            cookies = (
+                f"{SESSION_COOKIE}={client.cookies.get(SESSION_COOKIE)}; "
+                f"{CSRF_COOKIE}={client.cookies.get(CSRF_COOKIE)}"
+            )
+            scope = {
+                "type": "http",
+                "asgi": {"version": "3.0", "spec_version": "2.3"},
+                "http_version": "1.1",
+                "method": "POST",
+                "scheme": "https",
+                "path": path,
+                "raw_path": path.encode(),
+                "query_string": b"",
+                "root_path": "",
+                "client": ("192.0.2.1", 50000),
+                "server": ("testserver", 443),
+                "headers": [
+                    (b"host", b"testserver"),
+                    (b"origin", b"http://localhost:5173"),
+                    (b"x-csrf-token", account["csrf_token"].encode()),
+                    (b"cookie", cookies.encode()),
+                    (b"content-type", b"multipart/form-data; boundary=example"),
+                ],
+            }
+
+            async def receive():
+                nonlocal calls
+                calls += 1
+                await asyncio.Event().wait()
+
+            async def send(message):
+                messages.append(message)
+
+            await asyncio.wait_for(client.app(scope, receive, send), timeout=5)
+            assert calls == 0
+            start = next(
+                message for message in messages if message["type"] == "http.response.start"
+            )
+            assert start["status"] == 429
+            assert dict(start["headers"])[b"retry-after"]
+
+        asyncio.run(send_without_reading())
 
 
 def test_workspace_routes_declare_contract_actions_and_reject_unregistered_action(tmp_path):

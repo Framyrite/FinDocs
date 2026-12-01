@@ -64,8 +64,19 @@ WORKSPACE_ACTIONS = {
 }
 
 
-def workspace_route(factory):
+def workspace_route(factory, upload_preflight=None):
     class WorkspaceRoute(APIRoute):
+        def get_route_handler(self):
+            handler = super().get_route_handler()
+            if self.operation_id != "uploadDocument" or upload_preflight is None:
+                return handler
+
+            async def handle_upload(request: Request):
+                await upload_preflight(request)
+                return await handler(request)
+
+            return handle_upload
+
         def __init__(self, path, endpoint, **kwargs):
             operation = kwargs.get("operation_id")
             if "{workspace_id}" in path:

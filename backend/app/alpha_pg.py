@@ -3,6 +3,7 @@
 import logging
 import sys
 from contextlib import asynccontextmanager
+from uuid import UUID
 
 from fastapi import Request
 from sqlalchemy import text
@@ -16,6 +17,8 @@ from app.api.alpha_openapi import configure_alpha_openapi
 from app.api.v1.pg_auth import PgAuth, build_pg_auth_routes
 from app.api.v1.pg_chats import build_pg_chat_routes
 from app.api.v1.pg_documents import build_pg_document_routes
+from app.api.v1.postgres import require_workspace
+from app.api.v1.security import build_route_guard
 from app.auth.recovery_cli import reset_password_command
 from app.core.alpha_config import AlphaSettings
 from app.domain.chats import ScopeError
@@ -94,20 +97,38 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
         except Exception as exc:
             raise ApiError(503, "service_unavailable", "Хранилище недоступно.") from exc
 
+    guard = (
+        legacy_guard(None, config.allowed_origins, resolve_owner=verify_database_mode)
+        if config.auth_mode == "legacy_single_user"
+        else build_route_guard(config.allowed_origins, auth.resolve)
+    )
+
+    async def upload_preflight(request: Request):
+        if config.auth_mode == "accounts":
+            await verify_database_mode()
+        await guard(request)
+        try:
+            workspace_id = UUID(request.path_params["workspace_id"])
+        except ValueError as exc:
+            raise ApiError(422, "validation_error", "Некорректный идентификатор.") from exc
+
+        def check():
+            with factory.begin(request.state.session.user_id) as uow:
+                require_workspace(uow, request.state.session.user_id, workspace_id)
+            auth.throttle(f"upload:{request.state.session.user_id}", 30, 60)
+
+        await run_in_threadpool(check)
+
     app = create_alpha_app(
         config,
         check_persistence=check_persistence,
         resolve_session=auth.resolve,
         lifespan=lifespan,
         prerequisite_guard=verify_database_mode if config.auth_mode == "accounts" else None,
-        local_legacy_guard=(
-            legacy_guard(None, config.allowed_origins, resolve_owner=verify_database_mode)
-            if config.auth_mode == "legacy_single_user"
-            else None
-        ),
+        local_legacy_guard=(guard if config.auth_mode == "legacy_single_user" else None),
         routes=(
             *((build_pg_auth_routes(auth),) if config.auth_mode == "accounts" else ()),
-            build_pg_document_routes(factory, storage, limits, secret, auth.throttle),
+            build_pg_document_routes(factory, storage, limits, secret, upload_preflight),
             build_pg_chat_routes(factory, storage, llm, secret, config.llm_max_concurrency),
         ),
     )

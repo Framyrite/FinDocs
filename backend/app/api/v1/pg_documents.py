@@ -39,9 +39,9 @@ def build_pg_document_routes(
     storage: BlobStorage,
     limits: DocumentLimits,
     secret: bytes,
-    throttle,
+    upload_preflight,
 ) -> APIRouter:
-    router = APIRouter(route_class=workspace_route(factory))
+    router = APIRouter(route_class=workspace_route(factory, upload_preflight))
     path = "/workspaces/{workspace_id}/documents"
 
     def workspace_view(row):
@@ -204,7 +204,6 @@ def build_pg_document_routes(
             raise ApiError(415, "unsupported_format", "Загрузи TXT-файл.")
         if file.size is not None and file.size > MAX_TXT_BYTES:
             raise txt_too_large()
-        await run_in_threadpool(throttle, f"upload:{request.state.session.user_id}", 30, 60)
         return await run_in_threadpool(
             persist_upload,
             request.state.session.user_id,
