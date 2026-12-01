@@ -1272,7 +1272,7 @@ components:
       description: '`insufficient_storage` — на сервере мало свободного места'
       content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}
     GenerationFailed:
-      description: '`llm_unavailable` (503) / `llm_timeout` (504). Вопрос и ответ со статусом failed сохранены; повтор — тем же client_message_id. details.assistant_message_id'
+      description: '`llm_unavailable` (503) / `llm_timeout` (504). Если sweeper прервал попытку генерации, исходный запрос может вернуть `service_unavailable` (503). В этих случаях details.assistant_message_id указывает на сохранённый ответ; клиент может повторить запрос с тем же client_message_id.'
       content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}
 
   schemas:
