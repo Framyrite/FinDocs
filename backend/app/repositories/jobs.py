@@ -172,10 +172,15 @@ class PgJobRepository:
                 return _run(conn)
         return _run(self._conn)
 
-    def reap_expired(self, limit: int = 100) -> int:
+    def reap_expired(self, limit: int = 100, *, statement_timeout_ms: int | None = None) -> int:
         now = datetime.now(UTC)
 
         def _run(conn: Connection) -> int:
+            if statement_timeout_ms is not None:
+                conn.execute(
+                    text("SELECT set_config('statement_timeout', :timeout, true)"),
+                    {"timeout": f"{statement_timeout_ms}ms"},
+                )
             candidates = conn.execute(
                 text(
                     """
@@ -192,10 +197,24 @@ class PgJobRepository:
             count = 0
             for cand in candidates:
                 if cand.document_id is not None:
-                    conn.execute(
-                        text("SELECT id FROM findocs.documents WHERE id = :doc_id FOR UPDATE"),
+                    locked = conn.execute(
+                        text(
+                            "SELECT id FROM findocs.documents WHERE id = :doc_id "
+                            "FOR UPDATE SKIP LOCKED"
+                        ),
                         {"doc_id": cand.document_id},
-                    )
+                    ).one_or_none()
+                    if (
+                        locked is None
+                        and conn.execute(
+                            text("SELECT 1 FROM findocs.documents WHERE id = :doc_id"),
+                            {"doc_id": cand.document_id},
+                        ).first()
+                        is not None
+                    ):
+                        # A busy document must not block other jobs. A missing document
+                        # still allows the orphaned job to be reaped.
+                        continue
                 r = conn.execute(
                     text(
                         """
@@ -271,7 +290,7 @@ class PgJobRepository:
                                         ELSE status
                                     END,
                                     error_code = CASE
-                                        WHEN active_run_id IS NULL THEN 'lease_expired'
+                                        WHEN active_run_id IS NULL THEN 'processing_failed'
                                         ELSE error_code
                                     END,
                                     reprocess_state = CASE
@@ -279,7 +298,7 @@ class PgJobRepository:
                                         ELSE NULL
                                     END,
                                     reprocess_error_code = CASE
-                                        WHEN active_run_id IS NOT NULL THEN 'lease_expired'
+                                        WHEN active_run_id IS NOT NULL THEN 'processing_failed'
                                         ELSE NULL
                                     END,
                                     version = version + 1,

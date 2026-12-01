@@ -44,6 +44,8 @@ def require_workspace(uow: UnitOfWork, user: UUID, workspace_id: UUID) -> Access
 
 
 def document_view(record: DocumentRecord) -> dict:
+    # Older reaper versions persisted the internal lease error on documents.
+    error_code = "processing_failed" if record.error_code == "lease_expired" else record.error_code
     return {
         "id": record.id,
         "workspace_id": record.workspace_id,
@@ -51,8 +53,8 @@ def document_view(record: DocumentRecord) -> dict:
         "filename": record.filename,
         "format": record.format,
         "status": record.status,
-        "error_code": record.error_code,
-        "error_message": ERROR_MESSAGES.get(record.error_code),
+        "error_code": error_code,
+        "error_message": ERROR_MESSAGES.get(error_code),
         "operation": None,
         "warnings": [asdict(item) for item in record.warnings],
         "size_bytes": record.size_bytes,

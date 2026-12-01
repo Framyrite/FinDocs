@@ -109,17 +109,23 @@ def build_auth_routes(service: AuthService) -> APIRouter:
     @router.post("/auth/login", operation_id="login")
     async def login(body: Login, request: Request, response: Response):
         email = body.email.casefold()
-        repo.hit("login_pair", f"{email}:{network(request)}", 5, 900)
-        try:
-            repo.hit("login_email", email, 20, 3600)
-        except ApiError:
+        pair_key = f"{email}:{network(request)}"
+        if repo.login_delay(pair_key, email):
             await asyncio.sleep(2)
         account = repo.accounts.get(repo.emails.get(email))
-        stored = await service.verify(account, body.password)
+        try:
+            stored = await service.verify(account, body.password)
+        except ApiError as exc:
+            if exc.code == "invalid_credentials":
+                repo.record_login_failure(pair_key, email)
+            raise
+        hashed = None
         if service.hasher.check_needs_rehash(stored):
             hashed = await service._argon(service.hasher.hash, body.password)
-            if account.password != stored:
-                raise ApiError(401, "invalid_credentials", "Неверный email или пароль.")
+        repo.login_delay(pair_key, email)
+        if account.password != stored:
+            raise ApiError(401, "invalid_credentials", "Неверный email или пароль.")
+        if hashed is not None:
             account.password = hashed
         return set_session(request, response, account)
 

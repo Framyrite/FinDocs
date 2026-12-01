@@ -256,7 +256,9 @@ class Worker:
 
     def sweep(self, timeout_seconds):
         with self.factory.begin_service() as uow:
-            uow.jobs.reap_expired()
+            # The reaper opens its own transaction, so its timeout must be set there.
+            uow.jobs.reap_expired(statement_timeout_ms=2000)
+            uow.conn.execute(text("SET LOCAL statement_timeout = '2s'"))
             PgRetentionRepository(uow.conn).cleanup_batch()
             # Serialize with begin/retry/completion in the same chat-first order.
             chat_ids = (
@@ -300,7 +302,7 @@ class Worker:
                         {"chat_ids": list(set(changed))},
                     )
             uow.commit()
-        BlobGarbageCollector().cleanup_batch(self.factory, self.storage)
+        BlobGarbageCollector().cleanup_batch(self.factory, self.storage, statement_timeout_ms=2000)
 
 
 def run_iteration(worker, timeout_seconds, next_sweep):

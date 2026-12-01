@@ -14,6 +14,7 @@ from argon2.exceptions import VerifyMismatchError
 
 from app.api.alpha_http import ApiError
 from app.api.v1.security import ActiveSession
+from app.domain.auth import ThrottleState
 
 
 def now() -> datetime:
@@ -68,6 +69,37 @@ class MemoryAuthRepository:
         self.sessions: dict[bytes, Session] = {}
         self.tokens: dict[bytes, tuple[UUID, datetime]] = {}
         self.throttle: dict[tuple[str, str], deque[datetime]] = defaultdict(deque)
+        self.login_throttle: dict[tuple[str, str], ThrottleState] = {}
+
+    def login_delay(self, pair_key: str, email: str) -> bool:
+        current = now()
+        pair = self.login_throttle.get(("pair", pair_key))
+        if pair and pair.is_locked(current):
+            delay = max(1, int((pair.locked_until - current).total_seconds()))
+            raise ApiError(
+                429,
+                "too_many_requests",
+                "Слишком много запросов.",
+                headers={"Retry-After": str(delay)},
+            )
+        state = self.login_throttle.get(("email", email))
+        return bool(state and state.is_locked(current))
+
+    def record_login_failure(self, pair_key: str, email: str) -> None:
+        current = now()
+        for kind, key, threshold, seconds in (
+            ("pair", pair_key, 5, 900),
+            ("email", email, 20, 3600),
+        ):
+            state = self.login_throttle.get((kind, key))
+            if state and state.is_locked(current):
+                continue
+            if state is None or state.window_start <= current - timedelta(seconds=seconds):
+                start, attempts = current, 1
+            else:
+                start, attempts = state.window_start, state.attempts + 1
+            locked_until = current + timedelta(seconds=seconds) if attempts >= threshold else None
+            self.login_throttle[kind, key] = ThrottleState(key, start, attempts, locked_until)
 
     def hit(self, kind: str, key: str, capacity: int, seconds: int) -> None:
         current = now()
