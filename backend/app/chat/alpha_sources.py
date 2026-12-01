@@ -19,7 +19,7 @@ class TxtLocation(BaseModel):
 
     kind: Literal["txt"]
     start_char: int = Field(ge=0)
-    end_char: int = Field(gt=0)
+    end_char: int = Field(ge=1)
 
 
 class AlphaSource(BaseModel):

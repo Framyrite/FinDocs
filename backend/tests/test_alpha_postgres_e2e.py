@@ -722,6 +722,54 @@ def auth_test_settings(tmp_path):
     )
 
 
+def test_worker_rejects_a_nul_in_txt_without_retry(tmp_path):
+    settings = auth_test_settings(tmp_path)
+    origin = {"origin": "http://localhost:5173"}
+    engine = create_db_engine(WORKER_DSN)
+    try:
+        worker = Worker(UnitOfWorkFactory(engine, engine), LocalBlobStorage(settings.blob_dir))
+        with TestClient(
+            create_postgres_app(settings),
+            base_url="https://testserver",
+            client=isolated_test_peer(),
+        ) as client:
+            signed = client.post(
+                "/api/v1/auth/register",
+                headers=origin,
+                json={
+                    "email": f"nul-{uuid4()}@example.test",
+                    "display_name": "Тест",
+                    "password": "синтетический пароль 82",
+                },
+            )
+            assert signed.status_code == 201, signed.text
+            account = signed.json()
+            path = f"/api/v1/workspaces/{account['personal_workspace_id']}/documents"
+            upload = client.post(
+                path,
+                headers=origin | {"x-csrf-token": account["csrf_token"]},
+                files={"file": ("sample.txt", b"a" * 8192 + b"\0")},
+            )
+            assert upload.status_code == 202
+            document_id = upload.json()["id"]
+            with engine.begin() as conn:
+                conn.execute(
+                    text("UPDATE findocs.jobs SET run_after='1900-01-01' WHERE document_id=:id"),
+                    {"id": document_id},
+                )
+            assert worker.run_one()
+            document = client.get(f"{path}/{document_id}").json()
+            assert (document["status"], document["error_code"]) == ("error", "document_corrupted")
+            with engine.connect() as conn:
+                job = conn.execute(
+                    text("SELECT status, attempts FROM findocs.jobs WHERE document_id=:id"),
+                    {"id": document_id},
+                ).one()
+            assert tuple(job) == ("failed", 1)
+    finally:
+        engine.dispose()
+
+
 def test_parallel_upload_quota_reclaims_unpublished_blob(tmp_path, monkeypatch):
     settings = auth_test_settings(tmp_path).model_copy(
         update={"max_documents": 1, "min_free_disk_gb": 0}

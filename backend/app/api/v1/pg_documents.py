@@ -18,6 +18,7 @@ from app.api.v1.cursors import CursorBinding, decode_cursor, encode_cursor
 from app.api.v1.documents_http import MAX_TXT_BYTES, original_range, txt_too_large
 from app.api.v1.memory_documents import Status
 from app.api.v1.postgres import document_view, require_workspace, workspace_rows
+from app.api.v1.responses import Document, DocumentPage, Workspace, WorkspaceList, errors
 from app.auth.alpha import now, timestamp
 from app.domain.blobs import BlobKey, BlobStorage
 from app.domain.documents import DocumentLimits, DocumentQuery, NewDocument
@@ -25,6 +26,11 @@ from app.domain.exceptions import BlobTooLarge, QuotaExceeded
 from app.repositories.uow import UnitOfWorkFactory
 
 logger = logging.getLogger(__name__)
+BINARY_CONTENT = {
+    "application/octet-stream": {
+        "schema": {"type": "string", "contentMediaType": "application/octet-stream"}
+    }
+}
 
 
 def build_pg_document_routes(
@@ -54,13 +60,23 @@ def build_pg_document_routes(
             },
         }
 
-    @router.get("/workspaces", operation_id="listWorkspaces")
+    @router.get(
+        "/workspaces",
+        operation_id="listWorkspaces",
+        response_model=WorkspaceList,
+        responses=errors(401),
+    )
     def list_workspaces(request: Request):
         user = request.state.session.user_id
         with factory.begin(user) as uow:
             return {"items": [workspace_view(row) for row in workspace_rows(uow, user)]}
 
-    @router.get("/workspaces/{workspace_id}", operation_id="getWorkspace")
+    @router.get(
+        "/workspaces/{workspace_id}",
+        operation_id="getWorkspace",
+        response_model=Workspace,
+        responses=errors(401, 404, 422),
+    )
     def get_workspace(request: Request, workspace_id: UUID):
         user = request.state.session.user_id
         with factory.begin(user) as uow:
@@ -69,7 +85,12 @@ def build_pg_document_routes(
                 raise ApiError(404, "workspace_not_found", "Пространство не найдено.")
             return workspace_view(rows[0])
 
-    @router.get(path, operation_id="listDocuments")
+    @router.get(
+        path,
+        operation_id="listDocuments",
+        response_model=DocumentPage,
+        responses=errors(400, 401, 404, 422),
+    )
     def list_documents(
         request: Request,
         workspace_id: UUID,
@@ -156,7 +177,13 @@ def build_pg_document_routes(
             raise
         return document_view(record)
 
-    @router.post(path, operation_id="uploadDocument", status_code=202)
+    @router.post(
+        path,
+        operation_id="uploadDocument",
+        status_code=202,
+        response_model=Document,
+        responses=errors(401, 403, 404, 409, 413, 415, 422, 429, 507),
+    )
     async def upload(
         request: Request,
         workspace_id: UUID,
@@ -181,14 +208,24 @@ def build_pg_document_routes(
             request.state.request_id,
         )
 
-    @router.get(path + "/{document_id}", operation_id="getDocument")
+    @router.get(
+        path + "/{document_id}",
+        operation_id="getDocument",
+        response_model=Document,
+        responses=errors(401, 404, 422),
+    )
     def get_document(request: Request, workspace_id: UUID, document_id: UUID):
         user = request.state.session.user_id
         with factory.begin(user) as uow:
             ctx = require_workspace(uow, user, workspace_id)
             return document_view(uow.documents.get(ctx, document_id))
 
-    @router.delete(path + "/{document_id}", operation_id="deleteDocument", status_code=204)
+    @router.delete(
+        path + "/{document_id}",
+        operation_id="deleteDocument",
+        status_code=204,
+        responses=errors(401, 403, 404, 409, 422),
+    )
     def delete_document(request: Request, workspace_id: UUID, document_id: UUID):
         user = request.state.session.user_id
         with factory.begin(user) as uow:
@@ -209,7 +246,15 @@ def build_pg_document_routes(
     @router.get(
         path + "/{document_id}/original",
         operation_id="downloadOriginal",
-        responses={206: {"description": "Частичное содержимое"}},
+        response_class=StreamingResponse,
+        responses=errors(401, 404, 416, 422)
+        | {
+            200: {
+                "content": BINARY_CONTENT,
+                "headers": {"Content-Disposition": {"schema": {"type": "string"}}},
+            },
+            206: {"description": "Частичное содержимое", "content": BINARY_CONTENT},
+        },
     )
     def download(request: Request, workspace_id: UUID, document_id: UUID):
         user = request.state.session.user_id

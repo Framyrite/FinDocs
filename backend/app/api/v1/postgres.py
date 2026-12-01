@@ -12,6 +12,7 @@ from app.domain.documents import DocumentRecord
 from app.repositories.uow import UnitOfWork
 
 ERROR_MESSAGES = {
+    "document_corrupted": "Файл повреждён или не читается.",
     "txt_encoding": "Файл должен быть в кодировке UTF-8.",
     "empty_document": "В документе нет текста.",
     "content_too_large": "В документе слишком много текста.",

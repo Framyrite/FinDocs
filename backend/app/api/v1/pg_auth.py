@@ -23,10 +23,20 @@ from app.api.v1.auth import (
     network,
 )
 from app.api.v1.postgres import workspace_rows
+from app.api.v1.responses import (
+    AuthResponse,
+    RecoveryCodeResponse,
+    RegisterResponse,
+    SessionList,
+    User,
+    errors,
+)
 from app.api.v1.security import SESSION_COOKIE, ActiveSession
 from app.auth.alpha import Account, AuthService, MemoryAuthRepository, digest, now, timestamp
 from app.core.alpha_config import AlphaSettings
 from app.repositories.uow import UnitOfWorkFactory
+
+SESSION_COOKIE_HEADERS = {"Set-Cookie": {"schema": {"type": "string"}}}
 
 
 def user_view(user):
@@ -275,7 +285,14 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
             "csrf_token": csrf,
         }
 
-    @router.post("/auth/register", operation_id="register", status_code=201)
+    @router.post(
+        "/auth/register",
+        operation_id="register",
+        status_code=201,
+        response_model=RegisterResponse,
+        responses=errors(403, 409, 422, 429) | {201: {"headers": SESSION_COOKIE_HEADERS}},
+        openapi_extra={"security": []},
+    )
     async def register(body: Register, request: Request, response: Response):
         if service.config.registration_mode != "open":
             raise ApiError(403, "registration_closed", "Регистрация закрыта.")
@@ -318,7 +335,13 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
             "recovery_code": code
         }
 
-    @router.post("/auth/login", operation_id="login")
+    @router.post(
+        "/auth/login",
+        operation_id="login",
+        response_model=AuthResponse,
+        responses=errors(401, 403, 422, 429) | {200: {"headers": SESSION_COOKIE_HEADERS}},
+        openapi_extra={"security": []},
+    )
     async def login(body: Login, request: Request, response: Response):
         email = body.email.casefold()
         email_hash = digest(email).hex()
@@ -392,7 +415,9 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
         cookies(response, token, csrf)
         return payload(user, workspace, session, csrf)
 
-    @router.get("/auth/me", operation_id="getMe")
+    @router.get(
+        "/auth/me", operation_id="getMe", response_model=AuthResponse, responses=errors(401, 403)
+    )
     def me(request: Request):
         session = service.session(request)
         csrf = request.cookies.get(CSRF_COOKIE, "")
@@ -408,7 +433,12 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
                 csrf,
             )
 
-    @router.get("/auth/sessions", operation_id="listSessions")
+    @router.get(
+        "/auth/sessions",
+        operation_id="listSessions",
+        response_model=SessionList,
+        responses=errors(401),
+    )
     def sessions(request: Request):
         current = service.session(request)
         if current is None:
@@ -449,15 +479,22 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
         if all_sessions or session_id in (None, current.id):
             clear(response)
 
-    @router.post("/auth/logout", operation_id="logout", status_code=204)
+    @router.post("/auth/logout", operation_id="logout", status_code=204, responses=errors(401, 403))
     def logout(request: Request, response: Response):
         revoke_current(request, response)
 
-    @router.post("/auth/logout-all", operation_id="logoutAll", status_code=204)
+    @router.post(
+        "/auth/logout-all", operation_id="logoutAll", status_code=204, responses=errors(401, 403)
+    )
     def logout_all(request: Request, response: Response):
         revoke_current(request, response, all_sessions=True)
 
-    @router.delete("/auth/sessions/{session_id}", operation_id="revokeSession", status_code=204)
+    @router.delete(
+        "/auth/sessions/{session_id}",
+        operation_id="revokeSession",
+        status_code=204,
+        responses=errors(401, 403, 404, 422),
+    )
     def revoke(request: Request, response: Response, session_id: UUID):
         revoke_current(request, response, session_id=session_id)
 
@@ -474,7 +511,12 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
         await service.passwords.verify(Account(user.email, "", user.password_hash, b""), password)
         return user, session
 
-    @router.post("/auth/password/change", operation_id="changePassword", status_code=204)
+    @router.post(
+        "/auth/password/change",
+        operation_id="changePassword",
+        status_code=204,
+        responses=errors(401, 403, 422, 429),
+    )
     async def change(request: Request, body: ChangePassword):
         user, session = await verified(request, body.current_password)
         hashed = await service.passwords.hash_password(
@@ -504,7 +546,12 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
 
         await run_in_threadpool(update)
 
-    @router.post("/auth/recovery-code", operation_id="regenerateRecoveryCode")
+    @router.post(
+        "/auth/recovery-code",
+        operation_id="regenerateRecoveryCode",
+        response_model=RecoveryCodeResponse,
+        responses=errors(401, 403, 422, 429),
+    )
     async def regenerate(request: Request, body: PasswordConfirm):
         user, _ = await verified(request, body.password)
         code = service.passwords.recovery_code()
@@ -530,7 +577,13 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
         await run_in_threadpool(update)
         return {"recovery_code": code}
 
-    @router.post("/auth/password/set", operation_id="setPasswordWithToken")
+    @router.post(
+        "/auth/password/set",
+        operation_id="setPasswordWithToken",
+        response_model=RecoveryCodeResponse,
+        responses=errors(400, 403, 422, 429),
+        openapi_extra={"security": []},
+    )
     async def reset(request: Request, body: SetPassword):
         await run_in_threadpool(service.throttle, f"token:{network(request)}", 20, 3600)
         token_hash = digest(body.token)
@@ -589,7 +642,9 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
         await run_in_threadpool(update)
         return {"recovery_code": code}
 
-    @router.patch("/users/me", operation_id="updateMe")
+    @router.patch(
+        "/users/me", operation_id="updateMe", response_model=User, responses=errors(401, 403, 422)
+    )
     def update(request: Request, body: Profile):
         user = request.state.session.user_id
         with factory.begin(user) as uow:

@@ -1,0 +1,281 @@
+"""Response models for the PostgreSQL Alpha endpoints."""
+
+from typing import Annotated, Any, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema
+
+from app.api.v1.cursors import MAX_TOKEN_LENGTH
+from app.api.v1.pg_chat_inputs import ScopeInput
+from app.chat.alpha_sources import TxtLocation
+
+Timestamp = Annotated[str, WithJsonSchema({"type": "string", "format": "date-time"})]
+Email = Annotated[str, WithJsonSchema({"type": "string", "format": "email", "maxLength": 254})]
+Version = Annotated[int, Field(ge=1)]
+Positive = Annotated[int, Field(ge=1)]
+Count = Annotated[int, Field(ge=0)]
+NullableText = Annotated[str | None, WithJsonSchema({"type": ["string", "null"]})]
+NullableCount = Annotated[Count | None, WithJsonSchema({"type": ["integer", "null"], "minimum": 0})]
+NullablePositive = Annotated[
+    Positive | None, WithJsonSchema({"type": ["integer", "null"], "minimum": 1})
+]
+Cursor = Annotated[
+    Annotated[str, Field(max_length=MAX_TOKEN_LENGTH)] | None,
+    WithJsonSchema({"type": ["string", "null"], "maxLength": MAX_TOKEN_LENGTH}),
+]
+UserAgent = Annotated[
+    Annotated[str, Field(max_length=256)] | None,
+    WithJsonSchema({"type": ["string", "null"], "maxLength": 256}),
+]
+RecoveryCode = Annotated[str, Field(pattern=r"^[A-Z2-9]{4}(-[A-Z2-9]{4}){4}$")]
+DocumentFormat = Literal["txt", "pdf", "docx"]
+
+
+class ApiResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ErrorBody(ApiResponse):
+    code: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$")]
+    message: str
+    details: dict[str, Any] = Field(default_factory=dict)
+    request_id: Annotated[str, Field(max_length=64)]
+
+
+class ErrorResponse(ApiResponse):
+    error: ErrorBody
+
+
+def errors(*statuses: int) -> dict[int, dict]:
+    responses = {status: {"model": ErrorResponse} for status in statuses}
+    if 429 in responses:
+        responses[429]["headers"] = {"Retry-After": {"schema": {"type": "integer", "minimum": 1}}}
+    if 416 in responses:
+        responses[416]["headers"] = {"Content-Range": {"schema": {"type": "string"}}}
+    return responses
+
+
+class User(ApiResponse):
+    id: UUID
+    email: Email
+    display_name: str
+    created_at: Timestamp
+
+
+class AuthResponse(ApiResponse):
+    user: User
+    personal_workspace_id: UUID
+    session_expires_at: Timestamp
+    csrf_token: str
+
+
+class RegisterResponse(AuthResponse):
+    recovery_code: RecoveryCode
+
+
+class RecoveryCodeResponse(ApiResponse):
+    recovery_code: RecoveryCode
+
+
+class Session(ApiResponse):
+    id: UUID
+    current: bool
+    created_at: Timestamp
+    last_seen_at: Timestamp
+    expires_at: Timestamp
+    user_agent: UserAgent
+
+
+class SessionList(ApiResponse):
+    items: Annotated[list[Session], Field(max_length=50)]
+
+
+class WorkspaceUsage(ApiResponse):
+    document_count: Count
+    document_limit: Positive
+    storage_bytes: Count
+    storage_limit_bytes: Positive
+
+
+class Workspace(ApiResponse):
+    id: UUID
+    name: Annotated[str, Field(min_length=1, max_length=100)]
+    kind: Literal["personal", "shared"]
+    status: Literal["active", "archived", "pending_deletion"]
+    my_role: Literal["owner", "editor", "viewer"]
+    member_count: Positive
+    usage: WorkspaceUsage
+    created_at: Timestamp
+    updated_at: Timestamp
+    archived_at: Timestamp | None
+    delete_after: Timestamp | None
+    version: Version
+
+
+class WorkspaceList(ApiResponse):
+    items: list[Workspace]
+
+
+class UserRef(ApiResponse):
+    id: UUID
+    display_name: str
+    deleted: bool
+
+
+class UnreadablePages(ApiResponse):
+    code: Literal["pages_without_text"]
+    pages: Annotated[list[Positive], Field(max_length=1000)]
+
+
+class DocumentWarning(ApiResponse):
+    code: Literal["content_truncated", "unsupported_elements_skipped"]
+
+
+class DocumentOperation(ApiResponse):
+    kind: Literal["reprocess"]
+    state: Literal["queued", "running", "failed"]
+    error_code: NullableText
+    error_message: NullableText
+
+
+class Document(ApiResponse):
+    id: UUID
+    workspace_id: UUID
+    folder_id: UUID | None
+    filename: Annotated[str, Field(min_length=1, max_length=255)]
+    format: DocumentFormat
+    status: Literal["uploaded", "processing", "ready", "error"]
+    error_code: NullableText
+    error_message: NullableText
+    operation: DocumentOperation | None
+    warnings: list[UnreadablePages | DocumentWarning]
+    size_bytes: Positive
+    page_count: NullableCount
+    uploaded_by: UserRef
+    can_delete: bool
+    created_at: Timestamp
+    updated_at: Timestamp
+    version: Version
+
+
+class DocumentPage(ApiResponse):
+    items: list[Document]
+    total: Count
+    next_cursor: Cursor
+
+
+class Chat(ApiResponse):
+    id: UUID
+    workspace_id: UUID
+    title: Annotated[str, Field(min_length=1, max_length=120)]
+    title_source: Literal["default", "auto", "user"]
+    status: Literal["active", "archived"]
+    generating: bool
+    created_at: Timestamp
+    updated_at: Timestamp
+    last_message_at: Timestamp | None
+    version: Version
+
+
+class ChatPage(ApiResponse):
+    items: list[Chat]
+    next_cursor: Cursor
+
+
+class TableRef(ApiResponse):
+    table: Positive
+    row: Positive
+
+
+NullableTableRef = Annotated[
+    TableRef | None,
+    WithJsonSchema(TableRef.model_json_schema() | {"type": ["object", "null"]}),
+]
+
+
+class PdfLocation(ApiResponse):
+    kind: Literal["pdf"]
+    page: Positive
+    table: NullableTableRef
+
+
+class DocxLocation(ApiResponse):
+    kind: Literal["docx"]
+    paragraph: NullablePositive
+    section: Annotated[list[Annotated[str, Field(max_length=200)]], Field(max_length=9)]
+    table: NullableTableRef
+
+
+Location = Annotated[TxtLocation | PdfLocation | DocxLocation, Field(discriminator="kind")]
+
+
+class Source(ApiResponse):
+    id: UUID
+    document_id: UUID
+    filename: str
+    format: DocumentFormat
+    run_id: UUID
+    block_id: UUID
+    chunk_id: UUID
+    start_char: Count
+    end_char: Positive
+    quote: str
+    location: Location
+    location_label: str
+    availability: Literal["available", "reprocessed"]
+
+
+class SourceContext(ApiResponse):
+    before: Annotated[str, Field(max_length=1500)]
+    after: Annotated[str, Field(max_length=1500)]
+
+
+class SourceDetail(Source):
+    context: SourceContext | None
+
+
+class UserMessage(ApiResponse):
+    id: UUID
+    seq: Positive
+    role: Literal["user"]
+    content: str
+    scope: ScopeInput
+    use_history: bool
+    created_at: Timestamp
+
+
+class GenerationError(ApiResponse):
+    code: Literal[
+        "llm_unavailable",
+        "llm_timeout",
+        "generation_interrupted",
+        "context_changed",
+        "internal_error",
+    ]
+    message: str
+
+
+class AssistantMessage(ApiResponse):
+    id: UUID
+    seq: Annotated[int, Field(ge=2)]
+    role: Literal["assistant"]
+    reply_to_id: UUID
+    generation_status: Literal["pending", "completed", "failed"]
+    status: Literal["answered", "partial", "insufficient_info"] | None
+    content: str
+    redacted: bool
+    error: GenerationError | None
+    sources: Annotated[list[Source], Field(max_length=10)]
+    created_at: Timestamp
+    updated_at: Timestamp
+
+
+class MessagePage(ApiResponse):
+    items: list[Annotated[UserMessage | AssistantMessage, Field(discriminator="role")]]
+    next_cursor: Cursor
+
+
+class MessageExchange(ApiResponse):
+    user_message: UserMessage
+    assistant_message: AssistantMessage
+    chat: Chat

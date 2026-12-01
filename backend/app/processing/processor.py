@@ -6,7 +6,7 @@ from app.domain.processing import Anchor, ExtractedBlock, ExtractedChunk
 from app.domain.processing import ProcessingResult as ProcessingResultV2
 
 from .chunking import CHUNK_OVERLAP, CHUNK_SIZE, split_into_chunk_ranges, split_into_token_windows
-from .errors import ContentTooLargeError, TokenizerContractError
+from .errors import ContentTooLargeError, InvalidTxtContentError, TokenizerContractError
 from .models import Chunk, DocumentBlock, ProcessingResult
 from .tokenizer import TOKENIZER_SHA256, load_tokenizer
 from .txt import decode_txt
@@ -17,6 +17,8 @@ MAX_EXTRACTED_CHARS = 5_000_000
 def process_txt_v2(data: bytes, document_id: UUID) -> ProcessingResultV2:
     """Extract a TXT document for the v1 API pipeline without storage or HTTP."""
     text = decode_txt(data)
+    if "\0" in text:
+        raise InvalidTxtContentError("Файл повреждён или не читается.")
     if len(text) > MAX_EXTRACTED_CHARS:
         raise ContentTooLargeError("В документе слишком много текста.")
 

@@ -80,6 +80,81 @@ def test_worker_stops_before_touching_storage_on_mode_mismatch(tmp_path, monkeyp
     engine.dispose.assert_called_once()
 
 
+def test_worker_retries_database_connection_at_startup(monkeypatch):
+    from unittest.mock import Mock
+
+    from sqlalchemy.exc import OperationalError
+
+    from app import worker
+
+    factory = Mock()
+    verify = Mock(side_effect=[OperationalError(None, None, OSError("not ready")), None])
+    sleep = Mock()
+    monkeypatch.setattr(worker, "database_owner", verify)
+    monkeypatch.setattr(worker.time, "sleep", sleep)
+
+    worker.wait_for_database(factory, "accounts")
+
+    assert verify.call_count == 2
+    verify.assert_called_with(factory, "accounts")
+    sleep.assert_called_once_with(1)
+
+
+def test_document_page_accepts_cursor_for_a_long_unicode_filename():
+    from datetime import UTC, datetime
+
+    from app.api.v1.cursors import CursorBinding, CursorKey, decode_cursor, encode_cursor
+    from app.api.v1.responses import DocumentPage
+
+    binding = CursorBinding("listDocuments", uuid4(), "filter", "filename", "asc")
+    initial = CursorKey("д" * 250 + ".txt", uuid4())
+    current = datetime.now(UTC)
+    cursor = encode_cursor(initial, binding, b"secret", now=current)
+
+    assert len(cursor) > 512
+    assert DocumentPage(items=[], total=2, next_cursor=cursor).next_cursor == cursor
+    assert decode_cursor(cursor, binding, b"secret", now=current) == initial
+
+
+def test_openapi_preserves_the_handlers_actual_response_schema():
+    from fastapi import FastAPI
+    from fastapi.responses import PlainTextResponse
+
+    from app.api.alpha_openapi import configure_alpha_openapi
+
+    app = FastAPI()
+
+    @app.get("/api/v1/auth/me", operation_id="getMe", response_class=PlainTextResponse)
+    def me():
+        return "example"
+
+    configure_alpha_openapi(app, accounts=True)
+    response = app.openapi()["paths"]["/api/v1/auth/me"]["get"]["responses"]["200"]
+
+    assert set(response["content"]) == {"text/plain"}
+
+
+def test_worker_reports_parser_memory_failure_as_timeout(tmp_path, monkeypatch):
+    from threading import Event
+
+    from app import worker
+
+    parser = tmp_path / "app" / "processing" / "isolated_txt.py"
+    parser.parent.mkdir(parents=True)
+    parser.write_text(
+        "from app.processing import isolated_txt\n"
+        "def exhaust_memory():\n"
+        "    raise MemoryError\n"
+        "isolated_txt.parse_input = exhaust_memory\n"
+        "raise SystemExit(isolated_txt.main())\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(worker, "APP_ROOT", tmp_path)
+
+    with pytest.raises(TimeoutError, match="exceeded its limits"):
+        worker.parse_txt(b"test", uuid4(), Event())
+
+
 def test_worker_terminates_parser_on_lease_loss(tmp_path, monkeypatch):
     from threading import Event
 

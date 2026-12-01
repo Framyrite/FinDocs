@@ -1211,7 +1211,7 @@ components:
       name: cursor
       in: query
       description: Непрозрачный курсор из `next_cursor`. Подписан сервером и привязан к маршруту, пространству, фильтрам и сортировке; чужой/изменённый — `400 invalid_cursor`.
-      schema: {type: string, minLength: 1, maxLength: 512, pattern: '^[A-Za-z0-9_-]+$'}
+      schema: {type: string, minLength: 1, maxLength: 4096, pattern: '^[A-Za-z0-9_-]+$'}
 
   requestBodies:
     VersionOnly:
@@ -1286,7 +1286,7 @@ components:
     Timestamp: {type: string, format: date-time, description: 'ISO 8601 UTC с суффиксом Z, точность до миллисекунд', examples: ['2026-12-01T09:00:00.000Z']}
     Version: {type: integer, minimum: 1, description: Версия для оптимистической блокировки}
     OpaqueToken: {type: string, minLength: 43, maxLength: 64, pattern: '^[A-Za-z0-9_-]+$', description: base64url от 256 случайных бит}
-    NextCursor: {type: [string, 'null'], maxLength: 512}
+    NextCursor: {type: [string, 'null'], maxLength: 4096}
 
     ErrorResponse:
       type: object

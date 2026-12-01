@@ -7,8 +7,6 @@ from typing import Literal
 from fastapi import APIRouter, Response
 from pydantic import BaseModel, ConfigDict
 
-from app.api.health import HealthResponse
-
 type CheckStatus = Literal["ok", "fail"]
 
 
@@ -21,6 +19,12 @@ class PersistenceHealth:
 
 type PersistenceProbe = Callable[[], Awaitable[PersistenceHealth]]
 type LlmProbe = Callable[[], Awaitable[bool]]
+
+
+class HealthResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["ok"]
 
 
 class ReadyChecks(BaseModel):
@@ -42,11 +46,16 @@ class ReadyResponse(BaseModel):
 def build_health_router(check_persistence: PersistenceProbe, check_llm: LlmProbe) -> APIRouter:
     router = APIRouter(prefix="/api", tags=["service"])
 
-    @router.get("/health", operation_id="getHealth")
+    @router.get("/health", operation_id="getHealth", openapi_extra={"security": []})
     async def health() -> HealthResponse:
-        return HealthResponse()
+        return HealthResponse(status="ok")
 
-    @router.get("/ready", operation_id="getReady", responses={503: {"model": ReadyResponse}})
+    @router.get(
+        "/ready",
+        operation_id="getReady",
+        responses={503: {"model": ReadyResponse}},
+        openapi_extra={"security": []},
+    )
     async def ready(response: Response) -> ReadyResponse:
         try:
             persistence = await check_persistence()

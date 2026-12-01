@@ -3,6 +3,7 @@
 from .errors import (
     ContentTooLargeError,
     EmptyDocumentError,
+    InvalidTxtContentError,
     InvalidTxtEncodingError,
     TokenizerContractError,
     TxtProcessingError,
@@ -16,6 +17,7 @@ __all__ = [
     "Chunk",
     "ProcessingResult",
     "TxtProcessingError",
+    "InvalidTxtContentError",
     "InvalidTxtEncodingError",
     "EmptyDocumentError",
     "ContentTooLargeError",

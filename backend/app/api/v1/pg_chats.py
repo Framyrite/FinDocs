@@ -14,6 +14,7 @@ from app.api.v1.cursors import CursorBinding, decode_cursor, encode_cursor
 from app.api.v1.memory_chats import ChatCreate, ChatPatch
 from app.api.v1.pg_chat_inputs import Question
 from app.api.v1.postgres import require_workspace
+from app.api.v1.responses import Chat, ChatPage, MessageExchange, MessagePage, SourceDetail, errors
 from app.auth.alpha import now, timestamp
 from app.chat.alpha_requests import Scope, ScopeInputError, history_dependencies, normalize_question
 from app.chat.alpha_sources import build_alpha_sources
@@ -105,7 +106,12 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
             else None,
         }
 
-    @router.get(base, operation_id="listChats")
+    @router.get(
+        base,
+        operation_id="listChats",
+        response_model=ChatPage,
+        responses=errors(400, 401, 404, 422),
+    )
     def list_chats(
         request: Request,
         workspace_id: UUID,
@@ -123,7 +129,13 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
             )
         return page(result, binding, chat_view)
 
-    @router.post(base, operation_id="createChat", status_code=201)
+    @router.post(
+        base,
+        operation_id="createChat",
+        status_code=201,
+        response_model=Chat,
+        responses=errors(401, 403, 404, 409, 422),
+    )
     def create(request: Request, workspace_id: UUID, body: ChatCreate):
         user = request.state.session.user_id
         custom = "title" in body.model_fields_set
@@ -140,7 +152,7 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
             uow.commit()
         return chat_view(row)
 
-    @router.get(path, operation_id="getChat")
+    @router.get(path, operation_id="getChat", response_model=Chat, responses=errors(401, 404, 422))
     def get(request: Request, workspace_id: UUID, chat_id: UUID):
         user = request.state.session.user_id
         with factory.begin(user) as uow:
@@ -148,7 +160,12 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
                 uow.chats.get_chat(uow, require_workspace(uow, user, workspace_id), chat_id)
             )
 
-    @router.patch(path, operation_id="updateChat")
+    @router.patch(
+        path,
+        operation_id="updateChat",
+        response_model=Chat,
+        responses=errors(401, 403, 404, 409, 422),
+    )
     def patch(request: Request, workspace_id: UUID, chat_id: UUID, body: ChatPatch):
         user, fields = request.state.session.user_id, body.model_fields_set
         if fields == {"version"} or ("status" in fields and body.status is None):
@@ -166,14 +183,21 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
             uow.commit()
         return chat_view(row)
 
-    @router.delete(path, operation_id="deleteChat", status_code=204)
+    @router.delete(
+        path, operation_id="deleteChat", status_code=204, responses=errors(401, 403, 404, 422)
+    )
     def delete(request: Request, workspace_id: UUID, chat_id: UUID):
         user = request.state.session.user_id
         with factory.begin(user) as uow:
             uow.chats.delete_chat(uow, require_workspace(uow, user, workspace_id), chat_id)
             uow.commit()
 
-    @router.get(path + "/messages", operation_id="listMessages")
+    @router.get(
+        path + "/messages",
+        operation_id="listMessages",
+        response_model=MessagePage,
+        responses=errors(400, 401, 404, 422),
+    )
     def messages(
         request: Request,
         workspace_id: UUID,
@@ -188,7 +212,12 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
             result = uow.chats.list_messages(uow, ctx, chat_id, limit, cursor_key(cursor, binding))
         return page(result, binding, message_view)
 
-    @router.get(path + "/messages/{message_id}/sources/{source_id}", operation_id="getSource")
+    @router.get(
+        path + "/messages/{message_id}/sources/{source_id}",
+        operation_id="getSource",
+        response_model=SourceDetail,
+        responses=errors(410, 401, 404, 422),
+    )
     def source(
         request: Request, workspace_id: UUID, chat_id: UUID, message_id: UUID, source_id: UUID
     ):
@@ -203,7 +232,9 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
         path + "/messages",
         operation_id="askQuestion",
         status_code=201,
-        responses={200: {"description": "Сохранённый результат"}},
+        response_model=MessageExchange,
+        responses=errors(401, 403, 404, 409, 422, 429, 503, 504)
+        | {200: {"description": "Сохранённый результат", "model": MessageExchange}},
     )
     async def ask(
         request: Request, response: Response, workspace_id: UUID, chat_id: UUID, body: Question

@@ -20,6 +20,7 @@ from app.auth.alpha import Account, AuthService, now, timestamp
 from app.processing import (
     ContentTooLargeError,
     EmptyDocumentError,
+    InvalidTxtContentError,
     InvalidTxtEncodingError,
     process_txt_v2,
 )
@@ -146,6 +147,9 @@ class MemoryDocuments:
                     result = await asyncio.to_thread(process_txt_v2, document.original, document.id)
                 except InvalidTxtEncodingError as exc:
                     error = ("txt_encoding", str(exc))
+                    break
+                except InvalidTxtContentError as exc:
+                    error = ("document_corrupted", str(exc))
                     break
                 except EmptyDocumentError as exc:
                     error = ("empty_document", str(exc))

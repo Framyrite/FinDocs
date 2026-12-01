@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from pydantic import TypeAdapter
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 
 from app.core.alpha_config import AlphaSettings
 from app.domain.blobs import BlobKey
@@ -26,8 +27,10 @@ from app.legacy import database_owner
 from app.processing import (
     ContentTooLargeError,
     EmptyDocumentError,
+    InvalidTxtContentError,
     InvalidTxtEncodingError,
 )
+from app.processing.isolated_txt import MEMORY_LIMIT_EXIT_CODE
 from app.repositories.blobs import LocalBlobStorage
 from app.repositories.db import create_db_engine
 from app.repositories.gc import BlobGarbageCollector
@@ -96,7 +99,7 @@ def parse_txt(data, document_id, lost):
                     process.kill()
             returncode = process.returncode
         require_lease(lost)
-        if returncode < 0:
+        if returncode < 0 or returncode == MEMORY_LIMIT_EXIT_CODE:
             raise TimeoutError("TXT parser exceeded its limits.")
         if returncode or output.tell() > 64 * 1024 * 1024:
             raise RuntimeError("TXT parser failed.")
@@ -105,7 +108,12 @@ def parse_txt(data, document_id, lost):
     if "error" in data:
         errors = {
             kind.__name__: kind
-            for kind in (InvalidTxtEncodingError, EmptyDocumentError, ContentTooLargeError)
+            for kind in (
+                InvalidTxtEncodingError,
+                InvalidTxtContentError,
+                EmptyDocumentError,
+                ContentTooLargeError,
+            )
         }
         raise errors[data["error"]]
     outcome = TypeAdapter(ProcessingResult).validate_python(data["result"])
@@ -173,6 +181,7 @@ class Worker:
                     name
                     for kind, name in (
                         (InvalidTxtEncodingError, "txt_encoding"),
+                        (InvalidTxtContentError, "document_corrupted"),
                         (EmptyDocumentError, "empty_document"),
                         (ContentTooLargeError, "content_too_large"),
                         ((TimeoutError, subprocess.TimeoutExpired), "processing_timeout"),
@@ -392,6 +401,17 @@ def run_iteration(worker, timeout_seconds, next_sweep):
     return next_sweep
 
 
+def wait_for_database(factory, mode):
+    for delay in (1, 2, 4, 8, 15, 30, 30):
+        try:
+            database_owner(factory, mode)
+            return
+        except OperationalError:
+            logger.warning("Worker database is unavailable; retrying in %s seconds", delay)
+            time.sleep(delay)
+    database_owner(factory, mode)
+
+
 def main():
     logging.basicConfig(level=logging.INFO)
     config = AlphaSettings()
@@ -401,7 +421,7 @@ def main():
     try:
         factory = UnitOfWorkFactory(engine, engine)
         try:
-            database_owner(factory, config.auth_mode)
+            wait_for_database(factory, config.auth_mode)
         except Exception as exc:
             logger.error("Worker cannot verify database mode: %s", type(exc).__name__)
             raise SystemExit("Не удалось подтвердить режим БД для воркера.") from None
