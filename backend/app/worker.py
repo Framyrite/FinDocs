@@ -226,7 +226,8 @@ class Worker:
                 )
                 uow.conn.execute(
                     text("""
-                    UPDATE findocs.blob_objects SET state='deleting', not_before=now()
+                    UPDATE findocs.blob_objects SET state='deleting',
+                        not_before=now() + interval '24 hours', updated_at=now()
                     WHERE storage_key IN (
                         SELECT storage_key FROM findocs.documents WHERE id=:doc
                         UNION ALL

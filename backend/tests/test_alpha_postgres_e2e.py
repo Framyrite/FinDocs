@@ -1,9 +1,12 @@
 """Cross-layer Alpha regression with real RLS, blobs, and worker fencing."""
 
+import errno
 import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
+from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import pytest
@@ -24,6 +27,7 @@ from app.domain.blobs import BlobKey
 from app.domain.exceptions import NotFound
 from app.llm.errors import LLMUnavailable
 from app.llm.mock import MockLLM
+from app.repositories import blobs
 from app.repositories.blobs import LocalBlobStorage
 from app.repositories.chats import PgChatRepository
 from app.repositories.db import create_db_engine
@@ -154,6 +158,51 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
             sessions = checked(http.get("/api/v1/auth/sessions"), "get", "/v1/auth/sessions").json()
             assert len(sessions["items"]) == 1 and sessions["items"][0]["current"]
             assert another.get(workspace).status_code == 404
+            documents = workspace + "/documents"
+            doc_pattern = "/v1/workspaces/{workspace_id}/documents"
+            for payload, expected in ((b"", "empty_file"), (b"text\x00", "validation_error")):
+                invalid = http.post(
+                    documents, headers=headers, files={"file": ("sample.txt", payload)}
+                )
+                checked(invalid, "post", doc_pattern, 422)
+                assert invalid.json()["error"]["code"] == expected
+
+            with monkeypatch.context() as disk:
+                threshold = settings.min_free_disk_gb * 1024**3
+                disk_usage = Mock(return_value=SimpleNamespace(free=threshold - 1))
+                disk.setattr(blobs, "shutil", SimpleNamespace(disk_usage=disk_usage))
+                low_disk = http.post(
+                    documents, headers=headers, files={"file": ("sample.txt", b"txt")}
+                )
+                checked(low_disk, "post", doc_pattern, 507)
+                assert low_disk.json()["error"]["code"] == "insufficient_storage"
+                disk_usage.assert_called_once_with(settings.blob_dir.resolve())
+                assert not (settings.blob_dir / "_tmp").exists()
+
+                disk_usage.return_value.free = threshold
+                for operation in ("write", "fsync"):
+                    failing_os = Mock(
+                        wraps=os,
+                        O_WRONLY=os.O_WRONLY,
+                        O_CREAT=os.O_CREAT,
+                        O_EXCL=os.O_EXCL,
+                        O_NOFOLLOW=getattr(os, "O_NOFOLLOW", 0),
+                    )
+                    getattr(failing_os, operation).side_effect = OSError(errno.ENOSPC, "disk full")
+                    disk.setattr(blobs, "os", failing_os)
+                    full_disk = http.post(
+                        documents, headers=headers, files={"file": ("sample.txt", b"txt")}
+                    )
+                    checked(full_disk, "post", doc_pattern, 507)
+                    assert full_disk.json()["error"]["code"] == "insufficient_storage"
+                    assert not list((settings.blob_dir / "_tmp").glob("*.part"))
+                assert http.get(documents).json()["items"] == []
+
+            monkeypatch.setattr(
+                blobs,
+                "shutil",
+                SimpleNamespace(disk_usage=lambda _path: SimpleNamespace(free=10 * 1024**3)),
+            )
             data = "Ставка налога составляет 7%."
             response = http.post(
                 workspace + "/documents",
@@ -168,7 +217,6 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                 worker.run_one()
                 if http.get(doc_url).json()["status"] == "ready":
                     break
-            doc_pattern = "/v1/workspaces/{workspace_id}/documents"
             checked(http.get(workspace + "/documents"), "get", doc_pattern)
             checked(http.get(doc_url), "get", doc_pattern + "/{document_id}")
             downloaded = checked(
@@ -308,6 +356,82 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                 assert corrupt.status_code == 503
                 assert corrupt.json()["error"]["code"] == "service_unavailable"
 
+            def expire_pending(url):
+                pending = http.get(url).json()["items"][-1]
+                assert pending["generation_status"] == "pending"
+                with engine.begin() as conn:
+                    conn.execute(
+                        text("""
+                            UPDATE findocs.chat_messages
+                            SET updated_at=now() - interval '1 hour' WHERE id=:id
+                            """),
+                        {"id": UUID(pending["id"])},
+                    )
+                worker.sweep(90)
+                return pending["id"]
+
+            interrupted_question = question | {"client_message_id": str(uuid4())}
+            started.clear()
+            release.clear()
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                generating = pool.submit(
+                    http.post, active_messages, headers=headers, json=interrupted_question
+                )
+                try:
+                    assert started.wait(5)
+                    interrupted_id = expire_pending(active_messages)
+                finally:
+                    release.set()
+                interrupted = generating.result(timeout=5)
+            checked(interrupted, "post", message_pattern, 503)
+            error = interrupted.json()["error"]
+            assert error["code"] == "service_unavailable"
+            assert error["details"]["assistant_message_id"] == interrupted_id
+            swept = http.get(active_messages).json()["items"][-1]
+            assert swept["generation_status"] == "failed"
+            assert swept["error"]["code"] == "generation_interrupted"
+            assert not swept["content"] and not swept["sources"]
+
+            retry_question = question | {"client_message_id": str(uuid4())}
+            started.clear()
+            release.clear()
+            with client() as retry_browser, ThreadPoolExecutor(max_workers=1) as pool:
+                retry_browser.cookies.update(http.cookies)
+                generating = pool.submit(
+                    http.post, active_messages, headers=headers, json=retry_question
+                )
+                try:
+                    assert started.wait(5)
+                    retried_id = expire_pending(active_messages)
+                    winner = retry_browser.post(
+                        active_messages, headers=headers, json=retry_question
+                    )
+                    assert (
+                        winner.status_code == 201
+                        and winner.json()["assistant_message"]["id"] == retried_id
+                    )
+                finally:
+                    release.set()
+                late = generating.result(timeout=5)
+            assert late.status_code == 200 and late.json() == winner.json()
+
+            deleted_chat = http.post(f"{workspace}/chats", headers=headers, json={})
+            assert deleted_chat.status_code == 201
+            deleted_chat_url = f"{workspace}/chats/{deleted_chat.json()['id']}"
+            started.clear()
+            release.clear()
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                generating = pool.submit(
+                    http.post, deleted_chat_url + "/messages", headers=headers, json=new_question
+                )
+                try:
+                    assert started.wait(5)
+                    assert http.delete(deleted_chat_url, headers=headers).status_code == 204
+                finally:
+                    release.set()
+                late = generating.result(timeout=5)
+            assert late.status_code == 404 and late.json()["error"]["code"] == "chat_not_found"
+
             started.clear()
             release.clear()
             with ThreadPoolExecutor(max_workers=1) as pool:
@@ -328,14 +452,29 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                     assert http.get(source_url).status_code == 410
                     assert worker.run_one()
                     worker.sweep(90)
-                    key = BlobKey(
-                        UUID(account["personal_workspace_id"]),
-                        UUID(document),
-                        "extracted_text",
-                        UUID(source["run_id"]),
+                    ws_id, doc_id = UUID(account["personal_workspace_id"]), UUID(document)
+                    blob_keys = (
+                        BlobKey(ws_id, doc_id, "original"),
+                        BlobKey(ws_id, doc_id, "extracted_text", UUID(source["run_id"])),
                     )
-                    with pytest.raises(NotFound):
-                        worker.storage.open(key)
+                    for key in blob_keys:
+                        with worker.storage.open(key) as stored:
+                            assert stored.read()
+                    with engine.begin() as conn:
+                        remaining = conn.execute(
+                            text("""
+                                UPDATE findocs.blob_objects
+                                SET not_before=now() - interval '1 second'
+                                WHERE storage_key = ANY(:keys) AND state='deleting'
+                                  AND not_before - updated_at = interval '24 hours'
+                                """),
+                            {"keys": [key.path() for key in blob_keys]},
+                        )
+                        assert remaining.rowcount == 2
+                    worker.sweep(90)
+                    for key in blob_keys:
+                        with pytest.raises(NotFound):
+                            worker.storage.open(key)
                 finally:
                     release.set()
                 deleted_context = generating.result(timeout=5)

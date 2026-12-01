@@ -106,8 +106,10 @@ def build_pg_document_routes(
 
     def persist_upload(user, workspace, name, file, request_id):
         prefix = file.read(8192)
-        if not prefix or b"\0" in prefix:
-            raise ApiError(422, "validation_error", "Файл пуст или содержит двоичные данные.")
+        if not prefix:
+            raise ApiError(422, "empty_file", "Файл пуст.")
+        if b"\0" in prefix:
+            raise ApiError(422, "validation_error", "TXT-файл содержит двоичные данные.")
         document_id = uuid4()
         key = BlobKey(workspace, document_id, "original")
         with factory.begin(user) as uow:

@@ -223,17 +223,22 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
                 "assistant_message": message_view(exchange.assistant_message),
             }
 
+        def lock_chat(uow):
+            # Keep replay reads consistent with retries and chat deletion.
+            row = uow.conn.execute(
+                text("""
+                    SELECT id FROM findocs.chats
+                    WHERE id=:id AND workspace_id=:ws AND owner_id=:owner FOR UPDATE
+                    """),
+                {"id": chat_id, "ws": workspace_id, "owner": user},
+            ).one_or_none()
+            if row is None:
+                raise NotFound("chat_not_found", "Чат не найден.")
+
         def begin():
             with factory.begin(user) as uow:
                 ctx = require_workspace(uow, user, workspace_id)
-                # Serialize the replay decision with begin_generation's write.
-                uow.conn.execute(
-                    text("""
-                        SELECT id FROM findocs.chats
-                        WHERE id=:id AND workspace_id=:ws AND owner_id=:owner FOR UPDATE
-                        """),
-                    {"id": chat_id, "ws": workspace_id, "owner": user},
-                )
+                lock_chat(uow)
                 chat = uow.chats.get_chat(uow, ctx, chat_id)
                 previous = uow.chats.find_by_client_id(uow, ctx, chat_id, key)
                 if previous:
@@ -403,25 +408,52 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
                 {},
             )
 
+        details = {"assistant_message_id": str(ticket.assistant_message_id)}
+
+        def model_error(code):
+            return ApiError(
+                504 if code == "llm_timeout" else 503, code, "Модель недоступна.", details=details
+            )
+
         def finish(output=None, error=None):
             with factory.begin(user) as uow:
                 ctx = require_workspace(uow, user, workspace_id)
-                if error:
-                    uow.chats.fail_generation(uow, ctx, ticket, error)
-                    uow.commit()
-                    return None
-                outcome = uow.chats.complete_generation(uow, ctx, ticket, output)
+                if error is not None:
+                    outcome = uow.chats.fail_generation(uow, ctx, ticket, error)
+                else:
+                    outcome = uow.chats.complete_generation(uow, ctx, ticket, output)
                 uow.commit()
-            if outcome != CompleteOutcome.STORED:
+            if outcome == CompleteOutcome.CONTEXT_CHANGED:
                 raise ApiError(
-                    409,
-                    "context_changed",
-                    "Документы контекста изменились.",
-                    details={"assistant_message_id": str(ticket.assistant_message_id)},
+                    409, "context_changed", "Документы контекста изменились.", details=details
                 )
+            if error is not None and outcome == CompleteOutcome.STORED:
+                return None
             with factory.begin(user) as uow:
                 ctx = require_workspace(uow, user, workspace_id)
-                return serialize(uow, ctx, uow.chats.find_by_client_id(uow, ctx, chat_id, key))
+                lock_chat(uow)
+                exchange = uow.chats.find_by_client_id(uow, ctx, chat_id, key)
+                if exchange is None:
+                    raise NotFound("message_not_found", "Сообщение не найдено.")
+                message = exchange.assistant_message
+                if message.generation_status == "completed":
+                    status = 200 if outcome == CompleteOutcome.STALE else 201
+                    return serialize(uow, ctx, exchange), status
+                if message.generation_status == "pending":
+                    raise ApiError(
+                        409,
+                        "message_in_progress",
+                        "Ответ готовится.",
+                        details={"retry_after_seconds": 1},
+                    )
+                if message.error_code in ("llm_unavailable", "llm_timeout"):
+                    raise model_error(message.error_code)
+                raise ApiError(
+                    503,
+                    "service_unavailable",
+                    "Генерация прервана. Повтори запрос с тем же client_message_id.",
+                    details=details,
+                )
 
         try:
             try:
@@ -439,16 +471,16 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
                 semaphore.release()
         except LLMUnavailable as exc:
             code = "llm_timeout" if isinstance(exc, LLMTimeout) else "llm_unavailable"
-            await run_in_threadpool(finish, None, code)
-            raise ApiError(
-                504 if code == "llm_timeout" else 503,
-                code,
-                "Модель недоступна.",
-                details={"assistant_message_id": str(ticket.assistant_message_id)},
-            ) from exc
+            result = await run_in_threadpool(finish, None, code)
+            if result is None:
+                raise model_error(code) from exc
         except Exception:
-            await run_in_threadpool(finish, None, "generation_interrupted")
-            raise
-        return await run_in_threadpool(finish, output)
+            result = await run_in_threadpool(finish, None, "generation_interrupted")
+            if result is None:
+                raise
+        else:
+            result = await run_in_threadpool(finish, output)
+        exchange, response.status_code = result
+        return exchange
 
     return router

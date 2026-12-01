@@ -23,6 +23,7 @@ from app.domain.exceptions import (
     BlobTooLarge,
     ConflictError,
     DeleteForbidden,
+    InsufficientStorage,
     NotFound,
     QuotaExceeded,
     StorageLayerError,
@@ -44,7 +45,7 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
         raise ValueError("Требуются FINDOCS_DATABASE_URL и FINDOCS_CURSOR_SECRET.")
     app_engine = create_db_engine(config.database_url.get_secret_value())
     factory = UnitOfWorkFactory(app_engine)
-    storage = LocalBlobStorage(config.blob_dir)
+    storage = LocalBlobStorage(config.blob_dir, min_free_bytes=config.min_free_disk_gb * 1024**3)
     auth = PgAuth(factory, config)
     secret = config.cursor_secret.get_secret_value().encode()
     if not secret:
@@ -110,6 +111,8 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
                 details["retry_after_seconds"] = 1
         elif isinstance(exc, BlobTooLarge):
             status, code = 413, "payload_too_large"
+        elif isinstance(exc, InsufficientStorage):
+            status, code, message = 507, exc.code, str(exc)
         elif isinstance(exc, StorageUnavailable):
             status, code = 503, "service_unavailable"
         elif isinstance(exc, DeleteForbidden):

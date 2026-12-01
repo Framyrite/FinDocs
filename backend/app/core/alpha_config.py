@@ -15,6 +15,7 @@ class AlphaSettings(Settings):
     database_url: SecretStr | None = None
     worker_database_url: SecretStr | None = None
     blob_dir: Path = BACKEND_DIR / "blobs"
+    min_free_disk_gb: int = Field(default=5, ge=0)
     allowed_origins: tuple[str, ...] = ("http://localhost:5173", "http://127.0.0.1:5173")
     trusted_proxies: tuple[str, ...] = ()
     password_blocklist: Path | None = None

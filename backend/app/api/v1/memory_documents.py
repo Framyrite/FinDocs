@@ -282,8 +282,10 @@ def build_document_routes(
         data = await file.read(10 * 1024 * 1024 + 1)
         if len(data) > 10 * 1024 * 1024:
             raise ApiError(413, "payload_too_large", "Размер файла превышает 10 МиБ.")
-        if not data or b"\0" in data[:8192]:
-            raise ApiError(422, "validation_error", "Файл пуст или содержит двоичные данные.")
+        if not data:
+            raise ApiError(422, "empty_file", "Файл пуст.")
+        if b"\0" in data[:8192]:
+            raise ApiError(422, "validation_error", "TXT-файл содержит двоичные данные.")
         return service.add(account, name, data).view(account)
 
     @router.get(path + "/{document_id}", operation_id="getDocument")
