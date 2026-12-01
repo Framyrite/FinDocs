@@ -2,11 +2,19 @@
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
 
 from app.llm.generation import HistoryTurn
+from app.retrieval.lexical import normalize_stems
+
+HISTORY_REFERENCE = re.compile(
+    r"\b(?:него|нее|нему|ней|них|ними|это|этот|эта|эти|этого|этой|этом|"
+    r"этим|этих|такой|такая|такое|такие|вышеупомянут\w*|предыдущ\w*|"
+    r"it|its|they|them|their|that|those|previous)\b"
+)
 
 
 class ScopeInputError(ValueError):
@@ -62,6 +70,12 @@ def normalize_question(question: str, scope: Scope | None, use_history: bool) ->
     if scope is None:
         raise ScopeInputError("scope_required", "Выбери область поиска.")
     return NormalizedQuestion(question, scope.normalized(), use_history)
+
+
+def should_expand_search(question: str) -> bool:
+    if len(set(normalize_stems(question))) < 6:
+        return True
+    return HISTORY_REFERENCE.search(question.casefold().replace("ё", "е")) is not None
 
 
 def history_dependencies(

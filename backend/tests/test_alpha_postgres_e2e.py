@@ -778,6 +778,95 @@ def test_readiness_does_not_report_success_when_db_cleanup_fails(tmp_path, monke
         assert response.json()["checks"]["db"] == "fail"
 
 
+def test_readiness_rejects_regular_file_at_storage_root(tmp_path):
+    settings = auth_test_settings(tmp_path)
+    with TestClient(create_postgres_app(settings)) as client:
+        assert client.get("/api/ready").json()["checks"]["storage"] == "ok"
+        original = settings.blob_dir.with_name("original-blobs")
+        settings.blob_dir.rename(original)
+        settings.blob_dir.touch(mode=0o700)
+
+        response = client.get("/api/ready")
+        assert response.status_code == 503
+        assert response.json()["checks"] == {
+            "db": "ok",
+            "migrations": "ok",
+            "storage": "fail",
+            "llm": "ok",
+        }
+
+        settings.blob_dir.unlink()
+        original.rename(settings.blob_dir)
+        assert client.get("/api/ready").status_code == 200
+
+
+def test_long_follow_up_uses_previous_question_for_search(tmp_path):
+    settings = auth_test_settings(tmp_path)
+    engine = create_db_engine(WORKER_DSN)
+    worker = Worker(UnitOfWorkFactory(engine, engine), LocalBlobStorage(settings.blob_dir))
+    origin = {"origin": "http://localhost:5173"}
+    try:
+        with TestClient(
+            create_postgres_app(settings),
+            base_url="https://testserver",
+            client=isolated_test_peer(),
+        ) as client:
+            registration = client.post(
+                "/api/v1/auth/register",
+                headers=origin,
+                json={
+                    "email": f"history-{uuid4()}@example.test",
+                    "display_name": "Тест",
+                    "password": "синтетический пароль 82",
+                },
+            )
+            assert registration.status_code == 201, registration.text
+            account = registration.json()
+            headers = origin | {"x-csrf-token": account["csrf_token"]}
+            workspace = f"/api/v1/workspaces/{account['personal_workspace_id']}"
+            content = "Ставка налога: 7%. Точная величина начисления."
+            document = client.post(
+                workspace + "/documents",
+                headers=headers,
+                files={"file": ("sample.txt", content.encode())},
+            )
+            assert document.status_code == 202, document.text
+            document_id = document.json()["id"]
+            original = f"{workspace}/documents/{document_id}"
+            for _ in range(50):
+                worker.run_one()
+                if client.get(original).json()["status"] == "ready":
+                    break
+            assert client.get(original).json()["status"] == "ready"
+
+            chat = client.post(workspace + "/chats", headers=headers, json={})
+            assert chat.status_code == 201, chat.text
+            messages = f"{workspace}/chats/{chat.json()['id']}/messages"
+
+            def ask(question, *, use_history):
+                response = client.post(
+                    messages,
+                    headers=headers,
+                    json={
+                        "client_message_id": str(uuid4()),
+                        "question": question,
+                        "scope": {"type": "documents", "document_ids": [document_id]},
+                        "use_history": use_history,
+                    },
+                )
+                assert response.status_code == 201, response.text
+                return response.json()["assistant_message"]
+
+            assert ask("Ставка налога?", use_history=False)["status"] == "answered"
+            follow_up = "Какая у неё точная величина начисления согласно учебному примеру раздела?"
+            assert ask(follow_up, use_history=False)["status"] == "insufficient_info"
+            answer = ask(follow_up, use_history=True)
+            assert answer["status"] == "answered"
+            assert "7%" in answer["sources"][0]["quote"]
+    finally:
+        engine.dispose()
+
+
 def test_invalid_text_and_empty_cursors_are_rejected(tmp_path):
     origin = {"origin": "http://localhost:5173"}
     password = "синтетический пароль 82"

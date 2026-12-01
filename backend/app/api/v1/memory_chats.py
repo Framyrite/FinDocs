@@ -15,12 +15,18 @@ from app.api.v1.auth import Input, TextValue
 from app.api.v1.cursors import CursorBinding
 from app.api.v1.memory_documents import MemoryDocuments, page
 from app.auth.alpha import now, timestamp
-from app.chat.alpha_requests import Scope, ScopeInputError, history_dependencies, normalize_question
+from app.chat.alpha_requests import (
+    Scope,
+    ScopeInputError,
+    history_dependencies,
+    normalize_question,
+    should_expand_search,
+)
 from app.chat.alpha_sources import build_alpha_sources
 from app.domain.retrieval import RetrievedChunk
 from app.llm.errors import LLMTimeout, LLMUnavailable
 from app.llm.generation import ContextFragment, GenerationRequest, HistoryTurn, bounded_fragments
-from app.retrieval.lexical import normalize_stems, rank_texts
+from app.retrieval.lexical import rank_texts
 
 type ChatStatus = Literal["active", "archived"]
 
@@ -310,7 +316,7 @@ class MemoryChats:
                     budget -= size
                     if len(history) == 2:
                         break
-        expanded = bool(history and len(set(normalize_stems(query))) < 6)
+        expanded = bool(history and should_expand_search(query))
         if expanded:
             query += " " + history[0][0].question
 

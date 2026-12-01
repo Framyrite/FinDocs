@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import dataclass, replace
+from datetime import date
 from typing import Literal, Protocol
 
 from app.domain.retrieval import RetrievedChunk
@@ -10,14 +11,30 @@ from app.retrieval.lexical import normalize_stems
 MAX_SOURCES = 10
 # Horizontal spaces keep facts from consuming the next line or list item.
 _SPACE = r"[ \t\u00a0\u202f]"
-_MONTH = (
-    r"(?:январ[ьяею]|феврал[ьяею]|март[аеу]?|апрел[ьяею]|ма[йяею]|"
-    r"июн[ьяею]|июл[ьяею]|август[аеу]?|сентябр[ьяею]|октябр[ьяею]|"
-    r"ноябр[ьяею]|декабр[ьяею]|янв|фев|мар|апр|июн|июл|авг|сен|сент|окт|ноя|дек|"
-    r"january|february|march|april|may|june|july|august|september|october|november|"
-    r"december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)"
+_MONTH_PATTERNS = (
+    r"январ[ьяею]|янв|january|jan",
+    r"феврал[ьяею]|фев|february|feb",
+    r"март[аеу]?|мар|march|mar",
+    r"апрел[ьяею]|апр|april|apr",
+    r"ма[йяею]|may",
+    r"июн[ьяею]|июн|june|jun",
+    r"июл[ьяею]|июл|july|jul",
+    r"август[аеу]?|авг|august|aug",
+    r"сентябр[ьяею]|сен|сент|september|sep|sept",
+    r"октябр[ьяею]|окт|october|oct",
+    r"ноябр[ьяею]|ноя|november|nov",
+    r"декабр[ьяею]|дек|december|dec",
 )
+_MONTH = "(?:" + "|".join(_MONTH_PATTERNS) + ")"
+_YEAR_SUFFIX = rf"(?:{_SPACE}*(?:г(?:од(?:а)?)?\.?|year))?"
 MONTH = re.compile(_MONTH + r"\b\.?", re.IGNORECASE)
+_TEXT_DATE = re.compile(
+    rf"(?P<day>\d{{1,2}})\.?{_SPACE}+(?P<month>{_MONTH})\.?{_SPACE}+"
+    rf"(?P<year>\d{{4}}){_YEAR_SUFFIX}",
+    re.IGNORECASE,
+)
+_DOTTED_DATE = re.compile(r"(?P<day>\d{1,2})\.(?P<month>\d{1,2})\.(?P<year>\d{4})")
+_ISO_DATE = re.compile(r"(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2})")
 _MAGNITUDE = (
     r"(?:тысяч(?:а|и|у|ей)?|тыс\.?|миллион(?:а|ов)?|млн\.?|миллиард(?:а|ов)?|"
     r"млрд\.?|thousand|million|billion|k|m|bn)"
@@ -30,7 +47,7 @@ _CURRENCY = (
 NUMERIC_FACT = re.compile(
     rf"(?<!\w)(?:[€₽$]{_SPACE}*)?[+−-]?\d+"
     rf"(?:[.,/:–-]\d+|{_SPACE}\d{{3}}(?!\d))*"
-    rf"(?:\.?{_SPACE}+{_MONTH}\b\.?(?:{_SPACE}+\d{{4}}(?:{_SPACE}*(?:г(?:од(?:а)?)?\.?|year))?)?"
+    rf"(?:\.?{_SPACE}+{_MONTH}\b\.?(?:{_SPACE}+\d{{4}}{_YEAR_SUFFIX})?"
     rf"|{_SPACE}*[%€₽$]|{_SPACE}+{_MAGNITUDE}(?!\w)(?:{_SPACE}+(?:{_CURRENCY}(?!\w)|[€₽$]))?"
     rf"|{_SPACE}+(?:{_CURRENCY}|{_PERCENT})(?!\w))?",
     re.IGNORECASE,
@@ -135,6 +152,33 @@ class LLMAdapter(Protocol):
 INSUFFICIENT = GenerationResult("none", "", ())
 
 
+def _normalize_numeric_fact(value: str) -> str:
+    match = (
+        _DOTTED_DATE.fullmatch(value) or _ISO_DATE.fullmatch(value) or _TEXT_DATE.fullmatch(value)
+    )
+    if match is not None:
+        month_text = match.group("month")
+        month = (
+            int(month_text)
+            if month_text.isdecimal()
+            else next(
+                number
+                for number, pattern in enumerate(_MONTH_PATTERNS, start=1)
+                if re.fullmatch(pattern, month_text, re.IGNORECASE)
+            )
+        )
+        try:
+            day = date(int(match.group("year")), month, int(match.group("day")))
+            return "date:" + day.isoformat()
+        except ValueError:
+            pass
+    return re.sub(
+        r"(?:процент(?:а|ов|у|е|ом|ами|ах|ы)?|percent)$",
+        "%",
+        re.sub(r"\s+", "", value.casefold()).replace("−", "-"),
+    )
+
+
 def validate_generation_result(
     request: GenerationRequest, result: GenerationResult
 ) -> GenerationResult:
@@ -179,11 +223,7 @@ def validate_generation_result(
                 markers.update(marker.start() for marker in run)
             index += 1
         return {
-            re.sub(
-                r"(?:процент(?:а|ов|у|е|ом|ами|ах|ы)?|percent)$",
-                "%",
-                re.sub(r"\s+", "", match.group().casefold()).replace("−", "-"),
-            )
+            _normalize_numeric_fact(match.group())
             for match in NUMERIC_FACT.finditer(text)
             if not any(
                 marker.start() in markers and marker.start() <= match.start() < marker.end()

@@ -146,6 +146,12 @@ class LocalBlobStorage:
         self._root = root.resolve(strict=True)
         self._min_free_bytes = min_free_bytes
 
+    def is_available(self) -> bool:
+        try:
+            return self._root.is_dir() and os.access(self._root, os.R_OK | os.W_OK | os.X_OK)
+        except OSError:
+            return False
+
     def _ensure_no_symlink_components(self, path: Path) -> None:
         rel = path.relative_to(self._root)
         cur = self._root

@@ -17,7 +17,13 @@ from app.api.v1.pg_chat_inputs import Question
 from app.api.v1.postgres import require_workspace
 from app.api.v1.responses import Chat, ChatPage, MessageExchange, MessagePage, SourceDetail, errors
 from app.auth.alpha import now, timestamp
-from app.chat.alpha_requests import Scope, ScopeInputError, history_dependencies, normalize_question
+from app.chat.alpha_requests import (
+    Scope,
+    ScopeInputError,
+    history_dependencies,
+    normalize_question,
+    should_expand_search,
+)
 from app.chat.alpha_sources import build_alpha_sources
 from app.domain.blobs import BlobKey
 from app.domain.chats import (
@@ -31,7 +37,7 @@ from app.domain.common import UNSET
 from app.domain.exceptions import NotFound, StorageUnavailable
 from app.llm.errors import LLMTimeout, LLMUnavailable
 from app.llm.generation import ContextFragment, GenerationRequest, HistoryTurn, bounded_fragments
-from app.retrieval.lexical import normalize_stems, rank_texts
+from app.retrieval.lexical import rank_texts
 
 
 def chat_view(row):
@@ -358,7 +364,7 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
                     candidates = uow.chats.history_candidates(uow, ctx, chat_id, ticket.seq)
                     history = select_recent_history(candidates, allowed.keys())
             query = normalized.question
-            expanded = bool(history and len(set(normalize_stems(query))) < 6)
+            expanded = bool(history and should_expand_search(query))
             if expanded:
                 query += " " + history[0][0].question
             chunks = sorted(chunks, key=lambda row: (row.document_id, row.position))

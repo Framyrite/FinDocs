@@ -1,7 +1,6 @@
 """PostgreSQL-backed Alpha application and administrator command."""
 
 import logging
-import os
 import sys
 from contextlib import asynccontextmanager
 
@@ -77,8 +76,7 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
             db, migrations = "fail", "fail"
         except Exception:
             migrations = "fail"
-        available = os.access(config.blob_dir, os.R_OK | os.W_OK | os.X_OK)
-        return PersistenceHealth(db, migrations, "ok" if available else "fail")
+        return PersistenceHealth(db, migrations, "ok" if storage.is_available() else "fail")
 
     async def check_persistence():
         return await run_in_threadpool(probe)

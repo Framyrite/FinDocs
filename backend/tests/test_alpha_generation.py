@@ -77,6 +77,34 @@ def test_ollama_refuses_unknown_ids_and_unproven_facts(generation_request, statu
     assert adapter.generate(generation_request) == INSUFFICIENT
 
 
+@pytest.mark.parametrize(
+    ("source", "answer", "supported"),
+    [
+        ("1 января 2027 года", "1 января 2027", "full"),
+        ("1 января 2027 года", "01.01.2027", "full"),
+        ("01.02.2027", "2027-02-01", "full"),
+        ("01.02.2027", "02.01.2027", "none"),
+        ("1 января 2027 года", "01.01.2028", "none"),
+        ("30.02.2027", "2027-02-30", "none"),
+    ],
+)
+def test_ollama_compares_calendar_dates_across_formats(
+    generation_request, source, answer, supported
+):
+    (fragment,) = generation_request.fragments
+    content = f"Дата лекции: {source}."
+    chunk = replace(
+        fragment.chunk,
+        content=content,
+        end_char=fragment.chunk.start_char + len(content),
+    )
+    request = replace(generation_request, fragments=(replace(fragment, chunk=chunk),))
+    adapter = ollama_reply(
+        {"supported": "full", "answer": f"Лекция состоится {answer}.", "used_fragments": ["F1"]}
+    )
+    assert adapter.generate(request).supported == supported
+
+
 def test_ollama_and_mock_generate_verifiable_run_citations(generation_request):
     chunk = generation_request.fragments[0].chunk
     original = "x " + chunk.content
