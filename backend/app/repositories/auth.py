@@ -337,7 +337,7 @@ class PgSessionRepository:
                           AND revoked_at IS NULL
                           AND expires_at > :now
                           AND idle_expires_at > :now
-                        ORDER BY last_seen_at ASC, created_at ASC
+                        ORDER BY created_at ASC, id ASC
                         FOR UPDATE
                         """
                     ),

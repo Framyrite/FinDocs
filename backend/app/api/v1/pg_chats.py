@@ -301,8 +301,7 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
                         cut = cut.rsplit(maxsplit=1)[0] if " " in cut else cut
                     uow.conn.execute(
                         text("""
-                            UPDATE findocs.chats SET title=:title, title_source='auto',
-                                version=version+1
+                            UPDATE findocs.chats SET title=:title, title_source='auto'
                             WHERE id=:id AND title_source='default'
                             """),
                         {"id": chat_id, "title": cut.rstrip()},

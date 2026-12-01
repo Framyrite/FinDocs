@@ -358,7 +358,12 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
 
         def start():
             with factory.begin(user.id) as uow:
-                fresh = service.lock_user(uow, user.id)
+                # Both accounts must be locked in the same order when switching users.
+                ids = {user.id}
+                if old is not None:
+                    ids.add(old.user_id)
+                locked = {uid: service.lock_user(uow, uid) for uid in sorted(ids)}
+                fresh = locked[user.id]
                 service.require_unlocked(uow.throttle.get_state(pair_key), now())
                 if (
                     not fresh
@@ -526,12 +531,31 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
     @router.post("/auth/password/set", operation_id="setPasswordWithToken")
     async def reset(request: Request, body: SetPassword):
         await run_in_threadpool(service.throttle, f"token:{network(request)}", 20, 3600)
-        hashed = await service.passwords.hash_password(body.new_password, "")
+        token_hash = digest(body.token)
+
+        def check_token():
+            with factory.begin() as uow:
+                return uow.conn.execute(
+                    text("""
+                        SELECT u.email, u.display_name FROM findocs.one_time_tokens t
+                        JOIN findocs.users u ON u.id=t.user_id AND u.status='active'
+                        WHERE t.token_hash=:hash AND t.purpose='password_reset'
+                          AND t.consumed_at IS NULL AND t.revoked_at IS NULL
+                          AND t.expires_at>now()
+                        """),
+                    {"hash": token_hash},
+                ).one_or_none()
+
+        owner = await run_in_threadpool(check_token)
+        if owner is None:
+            raise ApiError(400, "invalid_or_expired_token", "Ссылка недействительна.")
+        hashed = await service.passwords.hash_password(
+            body.new_password, owner.email, owner.display_name
+        )
         code = service.passwords.recovery_code()
 
         def update():
             with factory.begin() as uow:
-                token_hash = digest(body.token)
                 owner_id = uow.conn.execute(
                     text("""
                         SELECT user_id FROM findocs.one_time_tokens

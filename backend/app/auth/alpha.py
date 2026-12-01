@@ -190,7 +190,7 @@ class AuthService:
             if session.user_id == account.id and not session.revoked and session.expiry() > now()
         ]
         if len(sessions) >= 50:
-            min(sessions, key=lambda item: item[1].created)[1].revoked = True
+            min(sessions, key=lambda item: (item[1].created, item[1].id))[1].revoked = True
         token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         session = Session(account.id, digest(csrf), agent[:256] if agent else None)
         self.repo.sessions[digest(token)] = session

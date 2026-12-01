@@ -236,7 +236,8 @@ class MemoryChats:
             )
 
         documents = self.resolve_scope(chat, request.scope)
-        if row is None:
+        is_new = row is None
+        if is_new:
             seq = 2 * len(chat.exchanges) + 1
             user_id, assistant_id = uuid4(), uuid4()
             created = timestamp(now())
@@ -283,7 +284,9 @@ class MemoryChats:
             if len(request.question) > 60 and not request.question[60].isspace():
                 start = start.rsplit(maxsplit=1)[0] if " " in start else start
             chat.title, chat.title_source = start.rstrip(), "auto"
-        chat.last = chat.updated = now()
+        chat.updated = now()
+        if is_new:
+            chat.last = chat.updated
         chat.version += 1
         allowed = {doc.id for doc in documents}
         history = []
@@ -374,6 +377,8 @@ class MemoryChats:
                 error={"code": error.code, "message": error.message},
                 updated_at=timestamp(now()),
             )
+            chat.updated = now()
+            chat.version += 1
             if isinstance(exc, asyncio.CancelledError):
                 raise
             raise error from exc if error is not exc else None
@@ -383,6 +388,8 @@ class MemoryChats:
                 error={"code": "generation_interrupted", "message": "Генерация прервана."},
                 updated_at=timestamp(now()),
             )
+            chat.updated = now()
+            chat.version += 1
             raise
 
         row.context = context
@@ -395,6 +402,8 @@ class MemoryChats:
             sources=[item.model_dump(mode="json") for item in sources],
             updated_at=timestamp(now()),
         )
+        chat.last = chat.updated = now()
+        chat.version += 1
         return 201, row
 
 

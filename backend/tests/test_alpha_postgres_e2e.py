@@ -265,6 +265,8 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
             checked(http.get(workspace + "/chats"), "get", chat_pattern)
             checked(http.get(chat), "get", chat_pattern + "/{chat_id}")
             messages = f"{chat}/messages"
+            assert http.get(f"{workspace}/chats/{uuid4()}/messages").status_code == 404
+            assert http.get(messages).json()["items"] == []
             question = {
                 "client_message_id": str(uuid4()),
                 "question": "Какова ставка налога?",
@@ -288,6 +290,13 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                     assert not repeat_future.done()
                     release_t1.set()
                     assert started.wait(5)
+                    pending_chat = http.get(chat).json()
+                    assert pending_chat["generating"] and pending_chat["version"] == 2
+                    stale = http.patch(
+                        chat, headers=headers, json={"version": 1, "title": "Старое"}
+                    )
+                    assert stale.status_code == 409
+                    assert stale.json()["error"]["code"] == "version_conflict"
                     repeat = repeat_future.result(timeout=5)
                     assert repeat.status_code == 409
                     assert repeat.json()["error"]["code"] == "message_in_progress"
@@ -327,6 +336,8 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                     release.set()
                 response = pending.result(timeout=5)
             assert response.status_code == 201, response.text
+            assert response.json()["chat"]["version"] == 3
+            assert not response.json()["chat"]["generating"]
             answer = response.json()["assistant_message"]
             message_pattern = chat_pattern + "/{chat_id}/messages"
             checked(response, "post", message_pattern, 201)
@@ -358,6 +369,7 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
             assert archived_error.status_code == 409
             assert archived_error.json()["error"]["code"] == "chat_archived"
             active_messages = f"{workspace}/chats/{auto['id']}/messages"
+            before_failure = http.get(f"{workspace}/chats/{auto['id']}").json()["version"]
             unavailable.set()
             llm_failure = question | {"client_message_id": str(uuid4())}
             try:
@@ -370,8 +382,11 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
             assert error["code"] == row["error"]["code"] == "llm_unavailable"
             assert error["details"]["assistant_message_id"] == row["id"]
             assert row["generation_status"] == "failed"
+            failed_chat = http.get(f"{workspace}/chats/{auto['id']}").json()
+            assert failed_chat["version"] == before_failure + 2
             retry = http.post(active_messages, headers=headers, json=llm_failure)
             assert retry.status_code == 201 and retry.json()["assistant_message"]["id"] == row["id"]
+            assert retry.json()["chat"]["version"] == before_failure + 4
 
             original_open = LocalBlobStorage.open
 
@@ -401,7 +416,12 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                             """),
                         {"id": UUID(pending["id"])},
                     )
+                chat_url = url.removesuffix("/messages")
+                version = http.get(chat_url).json()["version"]
                 worker.sweep(90)
+                assert http.get(chat_url).json()["version"] == version + 1
+                worker.sweep(90)
+                assert http.get(chat_url).json()["version"] == version + 1
                 return pending["id"]
 
             interrupted_question = question | {"client_message_id": str(uuid4())}

@@ -78,6 +78,8 @@ def test_full_memory_vertical_and_isolation():
         assert response.status_code == 201, response.text
         body = response.json()
         assert body["chat"]["title"] == "Мой чат"
+        assert body["chat"]["version"] == 3
+        assert not body["chat"]["generating"]
         assistant = body["assistant_message"]
         assert assistant["status"] == "answered"
         (source,) = assistant["sources"]
@@ -85,6 +87,7 @@ def test_full_memory_vertical_and_isolation():
         source_url = f"{messages}/{assistant['id']}/sources/{source['id']}"
         assert first.get(source_url).status_code == 200
         assert first.post(messages, json=question, headers=headers).status_code == 200
+        assert first.get(chat).json()["version"] == 3
         mismatch = first.post(messages, json=question | {"use_history": True}, headers=headers)
         assert mismatch.json()["error"]["code"] == "idempotency_mismatch"
         assert first.delete(doc_url, headers=headers).status_code == 204

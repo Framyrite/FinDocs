@@ -282,6 +282,7 @@ class PgJobRepository:
                                         WHEN active_run_id IS NOT NULL THEN 'lease_expired'
                                         ELSE NULL
                                     END,
+                                    version = version + 1,
                                     updated_at = :now
                                 WHERE id = :doc_id AND deleted_at IS NULL
                                 """

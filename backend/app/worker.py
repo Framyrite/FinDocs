@@ -258,18 +258,66 @@ class Worker:
         with self.factory.begin_service() as uow:
             uow.jobs.reap_expired()
             PgRetentionRepository(uow.conn).cleanup_batch()
-            uow.conn.execute(
-                text("""
-                UPDATE findocs.chat_messages SET generation_status='failed',
-                    generation_attempt=NULL,
-                    error_code='generation_interrupted', updated_at=now()
-                WHERE generation_status='pending'
-                    AND updated_at < now() - make_interval(secs => :seconds)
+            # Serialize with begin/retry/completion in the same chat-first order.
+            chat_ids = (
+                uow.conn.execute(
+                    text("""
+                SELECT c.id FROM findocs.chats c
+                WHERE EXISTS (
+                    SELECT 1 FROM findocs.chat_messages m
+                    WHERE m.chat_id=c.id AND m.generation_status='pending'
+                      AND m.updated_at < now() - make_interval(secs => :seconds)
+                )
+                ORDER BY c.id LIMIT 100 FOR UPDATE SKIP LOCKED
                 """),
-                {"seconds": timeout_seconds + 60},
+                    {"seconds": timeout_seconds + 60},
+                )
+                .scalars()
+                .all()
             )
+            if chat_ids:
+                changed = (
+                    uow.conn.execute(
+                        text("""
+                    UPDATE findocs.chat_messages SET generation_status='failed',
+                        generation_attempt=NULL,
+                        error_code='generation_interrupted', updated_at=now()
+                    WHERE chat_id = ANY(:chat_ids) AND generation_status='pending'
+                        AND updated_at < now() - make_interval(secs => :seconds)
+                    RETURNING chat_id
+                    """),
+                        {"seconds": timeout_seconds + 60, "chat_ids": chat_ids},
+                    )
+                    .scalars()
+                    .all()
+                )
+                if changed:
+                    uow.conn.execute(
+                        text("""
+                        UPDATE findocs.chats SET updated_at=now(), version=version+1
+                        WHERE id = ANY(:chat_ids)
+                        """),
+                        {"chat_ids": list(set(changed))},
+                    )
             uow.commit()
         BlobGarbageCollector().cleanup_batch(self.factory, self.storage)
+
+
+def run_iteration(worker, timeout_seconds, next_sweep):
+    if time.monotonic() >= next_sweep:
+        # A failed maintenance pass must not starve the processing queue.
+        next_sweep = time.monotonic() + 60
+        try:
+            worker.sweep(timeout_seconds)
+        except Exception as exc:
+            logger.error("Worker sweep failed: %s", type(exc).__name__)
+    try:
+        if not worker.run_one():
+            time.sleep(0.5)
+    except Exception as exc:
+        logger.error("Worker iteration failed: %s", type(exc).__name__)
+        time.sleep(2)
+    return next_sweep
 
 
 def main():
@@ -282,11 +330,7 @@ def main():
     next_sweep = 0.0
     while True:
         try:
-            if time.monotonic() >= next_sweep:
-                worker.sweep(config.llm_timeout_seconds)
-                next_sweep = time.monotonic() + 60
-            if not worker.run_one():
-                time.sleep(0.5)
+            next_sweep = run_iteration(worker, config.llm_timeout_seconds, next_sweep)
         except Exception as exc:
             logger.error("Worker iteration failed: %s", type(exc).__name__)
             time.sleep(2)

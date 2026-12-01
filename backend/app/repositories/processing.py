@@ -272,6 +272,7 @@ class PgProcessingRepository:
                         warnings = CAST(:warnings AS jsonb),
                         page_count = :page_count,
                         active_run_id = :run_id,
+                        version = version + 1,
                         updated_at = :now
                     WHERE id = :doc_id
                     """
@@ -388,6 +389,7 @@ class PgProcessingRepository:
                                 WHEN active_run_id IS NOT NULL THEN :err
                                 ELSE NULL
                             END,
+                            version = version + 1,
                             updated_at = :now
                         WHERE id = :doc_id AND deleted_at IS NULL
                         """

@@ -482,7 +482,7 @@ class PgChatRepository:
             self._conn.execute(
                 text(
                     "UPDATE findocs.chats SET next_seq = :next_seq, updated_at = :now, "
-                    "last_message_at = :now WHERE id = :cid"
+                    "last_message_at = :now, version = version + 1 WHERE id = :cid"
                 ),
                 {"next_seq": seq + 2, "now": now, "cid": chat_id},
             )
@@ -556,6 +556,7 @@ class PgChatRepository:
             ),
             {"attempt": attempt, "now": now, "aid": pair.aid},
         )
+        self._touch_generation_chat(chat_id, now)
         return GenerationTicket(
             user_message_id=pair.uid,
             assistant_message_id=pair.aid,
@@ -645,6 +646,9 @@ class PgChatRepository:
                 ).scalars()
             )
             if len(alive_ids) != len(ctx_doc_ids):
+                chat_id = self._lock_generation_chat(ticket)
+                if chat_id is None:
+                    return CompleteOutcome.STALE
                 res = self._conn.execute(
                     text(
                         """
@@ -662,6 +666,8 @@ class PgChatRepository:
                     ),
                     {"aid": ticket.assistant_message_id, "attempt": ticket.attempt, "now": now},
                 )
+                if res.rowcount:
+                    self._touch_generation_chat(chat_id, now)
                 return (
                     CompleteOutcome.STALE if res.rowcount == 0 else CompleteOutcome.CONTEXT_CHANGED
                 )
@@ -769,7 +775,8 @@ class PgChatRepository:
 
             self._conn.execute(
                 text(
-                    "UPDATE findocs.chats SET last_message_at = :now, updated_at = :now "
+                    "UPDATE findocs.chats SET last_message_at = :now, updated_at = :now, "
+                    "version = version + 1 "
                     "WHERE id = :cid"
                 ),
                 {"now": now, "cid": row.chat_id},
@@ -779,10 +786,31 @@ class PgChatRepository:
 
         return CompleteOutcome.STORED
 
+    def _lock_generation_chat(self, ticket: GenerationTicket) -> UUID | None:
+        return self._conn.execute(
+            text("""
+                SELECT id FROM findocs.chats
+                WHERE id = (SELECT chat_id FROM findocs.chat_messages WHERE id = :aid)
+                FOR UPDATE
+            """),
+            {"aid": ticket.assistant_message_id},
+        ).scalar_one_or_none()
+
+    def _touch_generation_chat(self, chat_id: UUID, now: datetime) -> None:
+        self._conn.execute(
+            text(
+                "UPDATE findocs.chats SET updated_at = :now, version = version + 1 WHERE id = :cid"
+            ),
+            {"cid": chat_id, "now": now},
+        )
+
     def fail_generation(
         self, uow: Any, ctx: AccessContext, ticket: GenerationTicket, error_code: str
     ) -> CompleteOutcome:
         now = datetime.now(UTC)
+        chat_id = self._lock_generation_chat(ticket)
+        if chat_id is None:
+            return CompleteOutcome.STALE
         res = self._conn.execute(
             text(
                 """
@@ -805,11 +833,14 @@ class PgChatRepository:
                 "attempt": ticket.attempt,
             },
         )
+        if res.rowcount:
+            self._touch_generation_chat(chat_id, now)
         return CompleteOutcome.STALE if res.rowcount == 0 else CompleteOutcome.STORED
 
     def list_messages(
         self, uow: Any, ctx: AccessContext, chat_id: UUID, limit: int, before: CursorKey | None
     ) -> Page[MessageView]:
+        self.get_chat(uow, ctx, chat_id)
         where = ["m.chat_id = :cid", "m.workspace_id = :ws", "c.owner_id = :owner"]
         params: dict[str, Any] = {
             "cid": chat_id,
