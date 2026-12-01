@@ -536,7 +536,22 @@ def build_chat_routes(service: MemoryChats) -> APIRouter:
                 raise ApiError(410, "source_unavailable", "Источник недоступен.")
             for item in row.assistant.payload["sources"]:
                 if item["id"] == str(source_id):
-                    return item | {"context": {"before": "", "after": ""}}
+                    document = service.documents.documents.get(UUID(item["document_id"]))
+                    context = None
+                    if document and document.result and str(document.run) == str(item["run_id"]):
+                        blocks = document.result.blocks
+                        for index, block in enumerate(blocks):
+                            if str(uuid5(document.run, f"block:{block.position}")) == str(
+                                item["block_id"]
+                            ):
+                                context = {
+                                    "before": blocks[index - 1].content[-1500:] if index else "",
+                                    "after": blocks[index + 1].content[:1500]
+                                    if index + 1 < len(blocks)
+                                    else "",
+                                }
+                                break
+                    return item | {"context": context}
         raise ApiError(404, "source_not_found", "Источник не найден.")
 
     return router

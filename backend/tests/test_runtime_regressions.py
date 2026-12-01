@@ -1,0 +1,136 @@
+import os
+import subprocess
+import sys
+from uuid import uuid4
+
+import pytest
+from fastapi import APIRouter
+from fastapi.testclient import TestClient
+
+from app.alpha import create_alpha_app
+from app.alpha_pg import create_postgres_app
+from app.api.alpha_http import ApiError
+from app.auth.alpha import AuthService, MemoryAuthRepository
+from app.core.alpha_config import AlphaSettings
+from app.legacy import legacy_guard
+
+
+def test_legacy_environment_can_import_postgres_factory():
+    env = os.environ | {"FINDOCS_AUTH_MODE": "legacy_single_user", "FINDOCS_ENV": "dev"}
+    subprocess.run(
+        [sys.executable, "-c", "from app.alpha_pg import create_postgres_app"],
+        env=env,
+        check=True,
+        capture_output=True,
+    )
+
+
+def test_accounts_health_survives_database_outage(tmp_path):
+    config = AlphaSettings(
+        database_url="postgresql+psycopg://x:x@127.0.0.1:1/x",
+        cursor_secret="secret",
+        blob_dir=tmp_path,
+        llm_provider="mock",
+    )
+    with TestClient(create_postgres_app(config)) as client:
+        assert client.get("/api/health").status_code == 200
+        assert client.get("/api/ready").status_code == 503
+        response = client.get("/api/v1/workspaces")
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "service_unavailable"
+
+
+def test_accounts_mode_mismatch_is_fail_closed(tmp_path, monkeypatch):
+    def mismatch(*_args):
+        raise ValueError("different database mode")
+
+    monkeypatch.setattr("app.alpha_pg.database_owner", mismatch)
+    config = AlphaSettings(
+        database_url="postgresql+psycopg://x:x@127.0.0.1:1/x",
+        cursor_secret="secret",
+        blob_dir=tmp_path,
+        llm_provider="mock",
+    )
+    with TestClient(create_postgres_app(config)) as client:
+        assert client.get("/api/v1/workspaces").status_code == 503
+
+
+def test_legacy_host_and_peer_must_both_be_local():
+    router = APIRouter()
+
+    @router.get("/check")
+    def check():
+        return {"ok": True}
+
+    app = create_alpha_app(
+        AlphaSettings(auth_mode="legacy_single_user"),
+        local_legacy_guard=legacy_guard(uuid4(), ()),
+        routes=(router,),
+    )
+    with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 1234)) as client:
+        assert client.get("/api/v1/check").status_code == 200
+        assert client.get("/api/v1/check", headers={"host": "example.org"}).status_code == 403
+    with TestClient(app, base_url="http://localhost", client=("192.0.2.1", 1234)) as client:
+        assert client.get("/api/v1/check").status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("password", "reason"),
+    [
+        ("short", "too_short"),
+        ("x" * 129, "too_long"),
+        ("userexample-random-long", "contains_personal_data"),
+        ("123456789012345", "compromised"),
+    ],
+)
+def test_password_reason_matches_contract(password, reason):
+    auth = AuthService(MemoryAuthRepository(), 1, registration_open=True, max_users=10)
+    with pytest.raises(ApiError) as error:
+        auth.validate_password(password, "userexample@example.com")
+    assert error.value.details == {"reason": reason}
+
+
+def test_history_prioritizes_latest_turn_when_budget_is_limited():
+    from types import SimpleNamespace
+
+    from app.api.v1.pg_chats import select_recent_history
+
+    old = SimpleNamespace(question="old " + "x" * 800, answer="old answer", context_document_ids=())
+    new = SimpleNamespace(question="new " + "y" * 800, answer="new answer", context_document_ids=())
+    selected = select_recent_history((old, new), set())
+    assert len(selected) == 1
+    assert selected[0][0].question == new.question
+
+
+def test_source_context_uses_adjacent_original_run_blocks():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from app.repositories.chats import PgChatRepository
+
+    connection = Mock()
+    repository = PgChatRepository(connection)
+    source = SimpleNamespace(block_id=uuid4(), run_id=uuid4(), document_id=uuid4())
+    connection.execute.return_value.one_or_none.return_value = SimpleNamespace(
+        before="a" * 1600, after="b" * 1600
+    )
+    assert repository.source_context(source) == {"before": "a" * 1500, "after": "b" * 1500}
+    connection.execute.return_value.one_or_none.return_value = None
+    assert repository.source_context(source) is None
+
+
+def test_legacy_health_survives_database_outage(tmp_path):
+    config = AlphaSettings(
+        auth_mode="legacy_single_user",
+        database_url="postgresql+psycopg://x:x@127.0.0.1:1/x",
+        cursor_secret="secret",
+        blob_dir=tmp_path,
+        llm_provider="mock",
+    )
+    with TestClient(
+        create_postgres_app(config), base_url="http://localhost", client=("127.0.0.1", 1234)
+    ) as client:
+        assert client.get("/api/health").status_code == 200
+        assert client.get("/api/ready").status_code == 503
+        assert client.get("/api/v1/workspaces").status_code == 503
+        assert client.get("/api/v1/workspaces", headers={"host": "example.org"}).status_code == 403

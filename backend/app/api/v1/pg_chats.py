@@ -70,6 +70,17 @@ def message_view(row):
     }
 
 
+def select_recent_history(candidates, allowed):
+    history, budget = [], 1500
+    # The repository returns chronological order; prioritize the newest turn.
+    for turn in reversed(candidates):
+        size = len(turn.question) + len(turn.answer)
+        if size <= budget and set(turn.context_document_ids) <= allowed:
+            history.append((HistoryTurn(turn.question, turn.answer), turn.context_document_ids))
+            budget -= size
+    return history
+
+
 def title(value):
     if value is None or not value.strip():
         raise ApiError(422, "validation_error", "Укажи заголовок чата.")
@@ -184,7 +195,8 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
         with factory.begin(user) as uow:
             ctx = require_workspace(uow, user, workspace_id)
             row = uow.chats.get_source(uow, ctx, chat_id, message_id, source_id)
-        return source_view(row) | {"context": {"before": "", "after": ""}}
+            context = uow.chats.source_context(row)
+        return source_view(row) | {"context": context}
 
     @router.post(
         path + "/messages",
@@ -305,18 +317,13 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
 
         def generate():
             allowed = {row.document_id: row for row in resolved.documents}
-            history, budget = [], 1500
+            history = []
             with factory.begin(user) as uow:
                 ctx = require_workspace(uow, user, workspace_id)
                 chunks = uow.processing.chunks_for_scope(ctx, resolved)
                 if body.use_history:
-                    for turn in uow.chats.history_candidates(uow, ctx, chat_id, ticket.seq):
-                        size = len(turn.question) + len(turn.answer)
-                        if size <= budget and set(turn.context_document_ids) <= allowed.keys():
-                            history.append(
-                                (HistoryTurn(turn.question, turn.answer), turn.context_document_ids)
-                            )
-                            budget -= size
+                    candidates = uow.chats.history_candidates(uow, ctx, chat_id, ticket.seq)
+                    history = select_recent_history(candidates, allowed.keys())
             query = normalized.question
             expanded = bool(history and len(set(normalize_stems(query))) < 6)
             if expanded:

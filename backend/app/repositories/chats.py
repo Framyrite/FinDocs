@@ -838,6 +838,25 @@ class PgChatRepository:
         )
         return Page(items=items, next_key=next_key, total=None)
 
+    def source_context(self, source: SourceView) -> dict[str, str] | None:
+        row = self._conn.execute(
+            text("""
+                SELECT b.position,
+                    (SELECT content FROM findocs.document_blocks
+                     WHERE run_id = b.run_id AND position < b.position
+                     ORDER BY position DESC LIMIT 1) AS before,
+                    (SELECT content FROM findocs.document_blocks
+                     WHERE run_id = b.run_id AND position > b.position
+                     ORDER BY position LIMIT 1) AS after
+                FROM findocs.document_blocks b
+                WHERE b.id = :block AND b.run_id = :run AND b.document_id = :doc
+            """),
+            {"block": source.block_id, "run": source.run_id, "doc": source.document_id},
+        ).one_or_none()
+        if row is None:
+            return None
+        return {"before": (row.before or "")[-1500:], "after": (row.after or "")[:1500]}
+
     def get_source(
         self, uow: Any, ctx: AccessContext, chat_id: UUID, message_id: UUID, source_id: UUID
     ) -> SourceView:

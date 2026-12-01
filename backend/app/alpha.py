@@ -27,6 +27,7 @@ def create_alpha_app(
     routes: tuple[APIRouter, ...] = (),
     lifespan=None,
     local_legacy_guard=None,
+    prerequisite_guard=None,
 ) -> FastAPI:
     config = AlphaSettings() if settings is None else settings
     if config.auth_mode == "legacy_single_user" and local_legacy_guard is None:
@@ -68,11 +69,17 @@ def create_alpha_app(
         build_health_router(check_persistence, check_llm if check_llm is not None else probe_llm)
     )
     guard = local_legacy_guard or build_route_guard(config.allowed_origins, resolve_session)
-    v1 = APIRouter(prefix="/api/v1", dependencies=[Depends(guard)])
+    dependencies = ([Depends(prerequisite_guard)] if prerequisite_guard else []) + [Depends(guard)]
+    v1 = APIRouter(prefix="/api/v1", dependencies=dependencies)
     for router in routes:
         v1.include_router(router)
     application.include_router(v1)
     return application
 
 
-app = create_alpha_app()
+def __getattr__(name: str):
+    # Keep the health-only ASGI entry point lazy: importing the shared factory
+    # must not instantiate it using another entry point’s environment.
+    if name == "app":
+        return create_alpha_app()
+    raise AttributeError(name)

@@ -144,10 +144,12 @@ class AuthService:
             self.environment,
         )
         reason = None
-        if not 15 <= len(password) <= 128:
-            reason = "length"
+        if len(password) < 15:
+            reason = "too_short"
+        elif len(password) > 128:
+            reason = "too_long"
         elif any(value and value.casefold() in normalized for value in expected):
-            reason = "expected"
+            reason = "contains_personal_data"
         elif normalized in self.blocklist or len(set(password)) == 1:
             reason = "compromised"
         if reason:
