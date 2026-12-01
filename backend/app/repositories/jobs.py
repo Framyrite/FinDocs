@@ -23,6 +23,14 @@ def _default_max_attempts(kind: JobKind) -> int:
     return 5 if kind in ("purge_document", "purge_workspace") else 3
 
 
+def _set_statement_timeout(conn: Connection, milliseconds: int | None) -> None:
+    if milliseconds is not None:
+        conn.execute(
+            text("SELECT set_config('statement_timeout', :timeout, true)"),
+            {"timeout": f"{milliseconds}ms"},
+        )
+
+
 class PgJobRepository:
     """Очередь задач PostgreSQL с fencing-арендой (claim/heartbeat/reap — own tx)."""
 
@@ -79,7 +87,13 @@ class PgJobRepository:
             translate_db_error(exc)
         return job_id
 
-    def claim(self, worker_id: str, kinds: frozenset[JobKind]) -> JobLease | None:
+    def claim(
+        self,
+        worker_id: str,
+        kinds: frozenset[JobKind],
+        *,
+        statement_timeout_ms: int | None = None,
+    ) -> JobLease | None:
         if not kinds:
             return None
         now = datetime.now(UTC)
@@ -87,6 +101,7 @@ class PgJobRepository:
         lease_until = now + self._lease_ttl
 
         def _run(conn: Connection) -> JobLease | None:
+            _set_statement_timeout(conn, statement_timeout_ms)
             row = conn.execute(
                 text(
                     """
@@ -178,11 +193,7 @@ class PgJobRepository:
 
     def heartbeat(self, lease: JobLease, *, statement_timeout_ms: int | None = None) -> bool:
         def _run(conn: Connection) -> bool:
-            if statement_timeout_ms is not None:
-                conn.execute(
-                    text("SELECT set_config('statement_timeout', :timeout, true)"),
-                    {"timeout": f"{statement_timeout_ms}ms"},
-                )
+            _set_statement_timeout(conn, statement_timeout_ms)
             res = conn.execute(
                 text(
                     """
@@ -230,11 +241,7 @@ class PgJobRepository:
         cursor_time, cursor_id = after or (None, None)
 
         def _run(conn: Connection) -> tuple[int, tuple[datetime, UUID] | None]:
-            if statement_timeout_ms is not None:
-                conn.execute(
-                    text("SELECT set_config('statement_timeout', :timeout, true)"),
-                    {"timeout": f"{statement_timeout_ms}ms"},
-                )
+            _set_statement_timeout(conn, statement_timeout_ms)
             candidates = conn.execute(
                 text(
                     """

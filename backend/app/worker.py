@@ -128,7 +128,11 @@ class Worker:
 
     def run_one(self) -> bool:
         with self.factory.begin_service() as uow:
-            lease = uow.jobs.claim(self.id, frozenset({"process_document", "purge_document"}))
+            lease = uow.jobs.claim(
+                self.id,
+                frozenset({"process_document", "purge_document"}),
+                statement_timeout_ms=2000,
+            )
         if lease is None:
             return False
         if lease.kind == "purge_document":

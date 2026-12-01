@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 from app.api.v1.postgres import document_view
 from app.domain.chats import CompleteOutcome, GenerationOutput, WorkspaceScope
@@ -43,7 +44,7 @@ def uow_factory():
 def _seed_user(factory: UnitOfWorkFactory):
     uid = uuid4()
     ws_id = uuid4()
-    email = f"vlad_{uid.hex[:10]}@example.com"
+    email = f"tx_{uid.hex[:10]}@example.com"
     with factory.begin_service() as uow:
         uow.conn.execute(
             text(
@@ -247,6 +248,26 @@ def test_reaper_rotates_past_entire_locked_page(uow_factory) -> None:
         assert (count, cursor, status) == (1, None, "failed")
     with worker_engine.begin() as conn:
         assert PgJobRepository(conn).reap_expired(limit=200) >= len(busy)
+
+
+def test_claim_times_out_while_queue_table_is_locked(uow_factory):
+    factory, worker_engine = uow_factory
+
+    def claim():
+        with factory.begin_service() as uow:
+            return uow.jobs.claim(
+                "test-worker", frozenset({"process_document"}), statement_timeout_ms=100
+            )
+
+    with worker_engine.begin() as locker, ThreadPoolExecutor(max_workers=1) as pool:
+        locker.execute(text("LOCK TABLE findocs.jobs IN ACCESS EXCLUSIVE MODE"))
+        result = pool.submit(claim)
+        try:
+            with pytest.raises(DBAPIError) as error:
+                result.result(timeout=3)
+            assert error.value.orig.sqlstate == "57014"
+        finally:
+            locker.rollback()
 
 
 def test_worker_defers_locked_document_without_using_attempt(tmp_path, uow_factory):

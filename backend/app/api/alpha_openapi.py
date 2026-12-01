@@ -41,7 +41,10 @@ def configure_alpha_openapi(app: FastAPI, *, accounts: bool) -> None:
 
         def contract_refs(obj):
             if isinstance(obj, dict):
-                return {key: contract_refs(value) for key, value in obj.items()}
+                schema = {key: contract_refs(value) for key, value in obj.items()}
+                if isinstance(schema.get("const"), str):
+                    schema.setdefault("type", "string")
+                return schema
             if isinstance(obj, list):
                 return [contract_refs(item) for item in obj]
             if isinstance(obj, str):

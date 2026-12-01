@@ -148,7 +148,7 @@ jobs:
           FINDOCS_TEST_WORKER_DATABASE_URL: postgresql+psycopg://findocs_worker:findocs_worker_dev@127.0.0.1:5432/findocs
         run: |
           psql -v ON_ERROR_STOP=1 -d findocs -c "ALTER ROLE findocs_app WITH PASSWORD 'findocs_app_dev'; ALTER ROLE findocs_worker WITH PASSWORD 'findocs_worker_dev';"
-          python -m pytest tests/test_auth_repositories.py tests/test_auth_reset_session_regressions.py tests/test_a2_storage.py tests/test_a3_jobs_gc.py tests/test_a5_chats_scope.py tests/test_vlad_review_fixes.py tests/test_alpha_postgres_e2e.py tests/test_retention_postgres.py -v --strict-markers
+          python -m pytest tests/test_auth_repositories.py tests/test_auth_reset_session_regressions.py tests/test_a2_storage.py tests/test_a3_jobs_gc.py tests/test_a5_chats_scope.py tests/test_postgres_transactions.py tests/test_alpha_postgres_e2e.py tests/test_retention_postgres.py -v --strict-markers
 
       - name: Check all Alpha operations on the PostgreSQL app
         working-directory: backend
@@ -162,7 +162,7 @@ jobs:
             --contract ../docs/mvp2.0/openapi.yaml --app-spec /tmp/alpha-pg.json \
             --require-through alpha --out /tmp/alpha-contract.yaml --app-out /tmp/alpha-app.json
           curl -fsSL https://github.com/Tufin/oasdiff/releases/download/v1.11.7/oasdiff_1.11.7_linux_amd64.tar.gz | tar -xz -C /tmp oasdiff
-          /tmp/oasdiff breaking /tmp/alpha-contract.yaml /tmp/alpha-app.json --fail-on ERR
+          /tmp/oasdiff breaking --flatten-params /tmp/alpha-contract.yaml /tmp/alpha-app.json --fail-on ERR
 
       - name: Check live Alpha health and readiness responses
         working-directory: backend
