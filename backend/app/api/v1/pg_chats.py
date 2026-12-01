@@ -11,7 +11,8 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api.alpha_http import ApiError
 from app.api.v1.cursors import CursorBinding, decode_cursor, encode_cursor
-from app.api.v1.memory_chats import ChatCreate, ChatPatch, Question
+from app.api.v1.memory_chats import ChatCreate, ChatPatch
+from app.api.v1.pg_chat_inputs import Question
 from app.api.v1.postgres import require_workspace
 from app.auth.alpha import now, timestamp
 from app.chat.alpha_requests import Scope, ScopeInputError, history_dependencies, normalize_question
@@ -209,13 +210,14 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
     ):
         user = request.state.session.user_id
         selection = body.scope
-        if selection and (
-            selection.type == "folders"
-            or selection.model_fields_set & {"folder_ids", "include_subfolders"}
-            or (selection.type == "workspace" and "document_ids" in selection.model_fields_set)
-        ):
+        if selection is None:
+            scope = None
+        elif selection.type == "folders":
             raise ApiError(422, "validation_error", "Недопустимая область поиска.")
-        scope = Scope(selection.type, tuple(selection.document_ids or ())) if selection else None
+        elif selection.type == "documents":
+            scope = Scope("documents", tuple(selection.document_ids or ()))
+        else:
+            scope = Scope("workspace")
         try:
             normalized = normalize_question(body.question, scope, body.use_history)
         except ScopeInputError as exc:

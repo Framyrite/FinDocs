@@ -153,9 +153,11 @@ def configure_alpha_http(app: FastAPI) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        errors = exc.errors()
+        if len(errors) == 1 and errors[0]["type"] == "scope_empty":
+            return _error_response(request, ApiError(422, "scope_empty", errors[0]["msg"]))
         fields = [
-            {"path": ".".join(map(str, field["loc"])), "reason": field["type"]}
-            for field in exc.errors()
+            {"path": ".".join(map(str, field["loc"])), "reason": field["type"]} for field in errors
         ]
         return _error_response(
             request,

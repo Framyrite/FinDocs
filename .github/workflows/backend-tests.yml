@@ -158,7 +158,11 @@ jobs:
           FINDOCS_BLOB_DIR: /tmp/findocs-alpha-openapi-blobs
         run: |
           python -c "import json; from app.alpha_pg import create_postgres_app; print(json.dumps(create_postgres_app().openapi()))" > /tmp/alpha-pg.json
-          python ../scripts/check_openapi_contract.py --contract ../docs/mvp2.0/openapi.yaml --app-spec /tmp/alpha-pg.json --require-through alpha
+          python ../scripts/check_openapi_contract.py \
+            --contract ../docs/mvp2.0/openapi.yaml --app-spec /tmp/alpha-pg.json \
+            --require-through alpha --out /tmp/alpha-contract.yaml --app-out /tmp/alpha-app.json
+          curl -fsSL https://github.com/Tufin/oasdiff/releases/download/v1.11.7/oasdiff_1.11.7_linux_amd64.tar.gz | tar -xz -C /tmp oasdiff
+          /tmp/oasdiff breaking /tmp/alpha-contract.yaml /tmp/alpha-app.json --fail-on ERR
 
       - name: Check live Alpha health and readiness responses
         working-directory: backend

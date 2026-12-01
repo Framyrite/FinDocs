@@ -3,25 +3,47 @@
 import asyncio
 import hmac
 import ipaddress
+import re
 from typing import Annotated
 from uuid import UUID
 
+from email_validator import EmailNotValidError, validate_email
 from fastapi import APIRouter, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic.json_schema import WithJsonSchema
 
 from app.api.alpha_http import ApiError
 from app.api.v1.security import SESSION_COOKIE
 from app.auth.alpha import Account, AuthService, digest, now, timestamp
 
 CSRF_COOKIE = "findocs_csrf"
+LEGACY_ACCOUNT_EMAIL = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 
 
 class Input(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+def validate_account_email(email: str) -> str:
+    try:
+        # Alpha uses synthetic .test addresses and never checks DNS at sign-in.
+        validate_email(email, check_deliverability=False, test_environment=True)
+    except EmailNotValidError as exc:
+        if LEGACY_ACCOUNT_EMAIL.fullmatch(email) is None:
+            raise ValueError("Некорректный email.") from exc
+    return email
+
+
+AccountEmail = Annotated[
+    str,
+    Field(max_length=254),
+    AfterValidator(validate_account_email),
+    WithJsonSchema({"type": "string", "format": "email", "maxLength": 254}),
+]
+
+
 class Login(Input):
-    email: Annotated[str, Field(max_length=254, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")]
+    email: AccountEmail
     password: Annotated[str, Field(min_length=1, max_length=128)]
 
 

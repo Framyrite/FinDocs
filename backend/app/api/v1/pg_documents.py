@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
+from pydantic.json_schema import SkipJsonSchema
 from starlette.concurrency import run_in_threadpool
 
 from app.api.alpha_http import ApiError
@@ -75,8 +76,8 @@ def build_pg_document_routes(
         limit: int = Query(50, ge=1, le=100),
         cursor: str | None = None,
         q: str | None = Query(None, min_length=1, max_length=100),
-        status: Status | None = None,
-        format: Literal["txt", "pdf", "docx"] | None = None,
+        status: Status | SkipJsonSchema[None] = None,
+        format: Literal["txt", "pdf", "docx"] | SkipJsonSchema[None] = None,
         folder_id: UUID | Literal["root"] | None = None,
         created_from: datetime | None = None,
         created_to: datetime | None = None,

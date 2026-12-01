@@ -8,6 +8,7 @@ from uuid import UUID, uuid4, uuid5
 
 from fastapi import APIRouter, Query, Request, Response
 from pydantic import Field, StrictBool
+from pydantic.json_schema import SkipJsonSchema
 
 from app.api.alpha_http import ApiError
 from app.api.v1.auth import Input
@@ -25,12 +26,12 @@ type ChatStatus = Literal["active", "archived"]
 
 
 class ChatCreate(Input):
-    title: str | None = Field(None, min_length=1, max_length=120)
+    title: str | SkipJsonSchema[None] = Field(None, min_length=1, max_length=120)
 
 
 class ChatPatch(ChatCreate):
     version: int = Field(ge=1, strict=True)
-    status: ChatStatus | None = None
+    status: ChatStatus | SkipJsonSchema[None] = None
 
 
 class ScopeBody(Input):

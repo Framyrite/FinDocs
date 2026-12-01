@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event, Thread
@@ -35,6 +36,15 @@ from app.repositories.uow import UnitOfWorkFactory
 
 logger = logging.getLogger(__name__)
 APP_ROOT = Path(__file__).resolve().parents[1]
+
+
+def lock_timed_out(error):
+    # Repositories may wrap the driver's exception in a storage error.
+    while error is not None:
+        if getattr(getattr(error, "orig", None), "sqlstate", None) == "55P03":
+            return True
+        error = error.__cause__
+    return False
 
 
 def require_lease(lost):
@@ -108,6 +118,13 @@ class Worker:
         self.factory = factory
         self.storage = storage
         self.id = f"{socket.gethostname()}:{uuid4()}"
+        self.reaper_cursor = None
+
+    @contextmanager
+    def job_transaction(self):
+        with self.factory.begin_service() as uow:
+            uow.conn.execute(text("SET LOCAL lock_timeout = '2s'"))
+            yield uow
 
     def run_one(self) -> bool:
         with self.factory.begin_service() as uow:
@@ -117,12 +134,16 @@ class Worker:
         if lease.kind == "purge_document":
             try:
                 self.purge(lease)
-            except Exception:
+            except Exception as exc:
                 logger.warning("Purge failed for job %s", lease.job_id)
-                self.mark_failed(lease, "purge_failed", retryable=True)
+                if lock_timed_out(exc):
+                    self.defer_after_lock(lease)
+                else:
+                    self.mark_failed(lease, "purge_failed", retryable=True)
             return True
 
         stopped, lost = Event(), Event()
+        lock_timeout = False
 
         def renew():
             while not stopped.wait(5):
@@ -142,6 +163,7 @@ class Worker:
         except LeaseLost:
             logger.info("Worker lease lost for job %s", lease.job_id)
         except Exception as exc:
+            lock_timeout = lock_timed_out(exc)
             code = next(
                 (
                     name
@@ -155,7 +177,7 @@ class Worker:
                 ),
                 "processing_failed",
             )
-            if not lost.is_set():
+            if not lost.is_set() and not lock_timeout:
                 self.mark_failed(
                     lease,
                     code,
@@ -167,11 +189,19 @@ class Worker:
             heartbeat.join(timeout=3)
             if heartbeat.is_alive():
                 logger.warning("Worker heartbeat did not stop for job %s", lease.job_id)
+        if lock_timeout:
+            self.defer_after_lock(lease)
         return True
+
+    def defer_after_lock(self, lease):
+        with self.job_transaction() as uow:
+            uow.jobs.defer_after_lock(lease)
+            uow.commit()
+        logger.info("Worker deferred locked job %s", lease.job_id)
 
     def mark_failed(self, lease, code, *, retryable):
         try:
-            with self.factory.begin_service() as uow:
+            with self.job_transaction() as uow:
                 uow.processing.mark_failed(uow, lease, code, retryable)
                 uow.commit()
         except LeaseLost:
@@ -182,7 +212,7 @@ class Worker:
         run_id = uuid4()
         original = BlobKey(lease.workspace_id, lease.document_id, "original")
         extracted = BlobKey(lease.workspace_id, lease.document_id, "extracted_text", run_id)
-        with self.factory.begin_service() as uow:
+        with self.job_transaction() as uow:
             uow.conn.execute(
                 text("""
                 UPDATE findocs.documents SET status='processing',
@@ -221,7 +251,7 @@ class Worker:
             "chars": len(result.extracted_text),
             "pages": 0,
         }
-        with self.factory.begin_service() as uow:
+        with self.job_transaction() as uow:
             uow.processing.publish_run(
                 uow, lease, ProcessingRunResult(run_id, result, blob, {}, stats)
             )
@@ -229,7 +259,7 @@ class Worker:
 
     def purge(self, lease):
         params = {"doc": lease.document_id, "job": lease.job_id, "lease": lease.lease_token}
-        with self.factory.begin_service() as uow:
+        with self.job_transaction() as uow:
             row = uow.conn.execute(
                 text("""
                 SELECT deleted_at FROM findocs.documents WHERE id=:doc FOR UPDATE
@@ -289,8 +319,11 @@ class Worker:
 
     def sweep(self, timeout_seconds):
         with self.factory.begin_service() as uow:
-            # The reaper opens its own transaction, so its timeout must be set there.
-            uow.jobs.reap_expired(statement_timeout_ms=2000)
+            # The cursor advances only after the reaper commits its own transaction.
+            _, self.reaper_cursor = uow.jobs.reap_expired_page(
+                after=self.reaper_cursor,
+                statement_timeout_ms=2000,
+            )
             uow.conn.execute(text("SET LOCAL statement_timeout = '2s'"))
             PgRetentionRepository(uow.conn).cleanup_batch()
             # Serialize with begin/retry/completion in the same chat-first order.

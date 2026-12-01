@@ -141,6 +141,28 @@ class PgJobRepository:
                 return _run(conn)
         return _run(self._conn)
 
+    def defer_after_lock(self, lease: JobLease) -> None:
+        # The timed-out transaction rolled back. Keep the attempt available for a retry.
+        self._conn.execute(
+            text("""
+                WITH locked AS MATERIALIZED (
+                    SELECT id FROM findocs.jobs
+                    WHERE id = :id AND lease_token = :token AND status = 'running'
+                    FOR UPDATE SKIP LOCKED
+                )
+                UPDATE findocs.jobs j
+                SET status = CASE WHEN cancel_requested THEN 'cancelled' ELSE 'queued' END,
+                    attempts = CASE WHEN cancel_requested THEN attempts ELSE attempts - 1 END,
+                    finished_at = CASE WHEN cancel_requested THEN clock_timestamp() END,
+                    run_after = clock_timestamp() + interval '30 seconds',
+                    lease_token = NULL, lease_until = NULL, locked_by = NULL,
+                    updated_at = clock_timestamp()
+                FROM locked
+                WHERE j.id = locked.id AND j.lease_until > clock_timestamp()
+            """),
+            {"id": lease.job_id, "token": lease.lease_token},
+        )
+
     def is_active(self, lease: JobLease) -> bool:
         return self._conn.execute(
             text("""
@@ -191,11 +213,23 @@ class PgJobRepository:
         return _run(self._conn)
 
     def reap_expired(self, limit: int = 100, *, statement_timeout_ms: int | None = None) -> int:
-        if limit <= 0:
-            return 0
-        now = datetime.now(UTC)
+        count, _ = self.reap_expired_page(limit, statement_timeout_ms=statement_timeout_ms)
+        return count
 
-        def _run(conn: Connection) -> int:
+    def reap_expired_page(
+        self,
+        limit: int = 100,
+        *,
+        after: tuple[datetime, UUID] | None = None,
+        statement_timeout_ms: int | None = None,
+    ) -> tuple[int, tuple[datetime, UUID] | None]:
+        if limit <= 0:
+            return 0, None
+        now = datetime.now(UTC)
+        scan_limit = limit + 100
+        cursor_time, cursor_id = after or (None, None)
+
+        def _run(conn: Connection) -> tuple[int, tuple[datetime, UUID] | None]:
             if statement_timeout_ms is not None:
                 conn.execute(
                     text("SELECT set_config('statement_timeout', :timeout, true)"),
@@ -204,21 +238,29 @@ class PgJobRepository:
             candidates = conn.execute(
                 text(
                     """
-                    SELECT id, document_id
+                    SELECT id, document_id, lease_until
                     FROM findocs.jobs
                     WHERE status = 'running' AND lease_until <= :now
+                      AND (CAST(:cursor_time AS timestamptz) IS NULL
+                           OR (lease_until, id) > (:cursor_time, :cursor_id))
                     ORDER BY lease_until, id
                     LIMIT :scan_limit
                     """
                 ),
-                # Look past locked candidates without doing unbounded work per sweep.
-                {"now": now, "scan_limit": limit + 100},
+                {
+                    "now": now,
+                    "scan_limit": scan_limit,
+                    "cursor_time": cursor_time,
+                    "cursor_id": cursor_id,
+                },
             ).all()
 
             count = 0
+            cursor = None
             for cand in candidates:
                 if count >= limit:
-                    break
+                    return count, cursor
+                cursor = cand.lease_until, cand.id
                 if cand.document_id is not None:
                     locked = conn.execute(
                         text(
@@ -331,7 +373,8 @@ class PgJobRepository:
                             ),
                             {"doc_id": r.document_id, "now": now},
                         )
-            return count
+            # Rotate back once the end is reached so skipped rows can be retried.
+            return count, cursor if len(candidates) == scan_limit else None
 
         if self._worker_engine is not None:
             with self._worker_engine.begin() as conn:

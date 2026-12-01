@@ -13,6 +13,7 @@ from starlette.concurrency import run_in_threadpool
 from app.alpha import create_alpha_app
 from app.api.alpha_health import PersistenceHealth
 from app.api.alpha_http import ApiError, _error_response
+from app.api.alpha_openapi import configure_alpha_openapi
 from app.api.v1.pg_auth import PgAuth, build_pg_auth_routes
 from app.api.v1.pg_chats import build_pg_chat_routes
 from app.api.v1.pg_documents import build_pg_document_routes
@@ -166,6 +167,7 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
             request, ApiError(503, "service_unavailable", "Хранилище недоступно.")
         )
 
+    configure_alpha_openapi(app, accounts=config.auth_mode == "accounts")
     return app
 
 

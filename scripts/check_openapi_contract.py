@@ -105,6 +105,20 @@ def _infer_const_types(node: object) -> None:
             _infer_const_types(item)
 
 
+def _flatten_path_parameters(spec: dict) -> None:
+    # oasdiff 1.11 compares operation parameters and misses inherited declarations.
+    for item in spec["paths"].values():
+        common = item.pop("parameters", [])
+        for method in set(item) & set(METHODS):
+            op = item[method]
+            by_key = {}
+            for param in common + op.get("parameters", []):
+                resolved = resolve(spec, param)
+                by_key[resolved["in"], resolved["name"]] = param
+            if by_key:
+                op["parameters"] = list(by_key.values())
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -179,6 +193,7 @@ def main() -> int:
     if args.out:
         implemented = copy.deepcopy(contract)
         _infer_const_types(implemented)
+        _flatten_path_parameters(implemented)
         for path in list(implemented["paths"]):
             item = implemented["paths"][path]
             for method in METHODS:
@@ -202,6 +217,8 @@ def main() -> int:
                 path = raw_path
             norm_paths[path] = item
         normalized_app["paths"] = norm_paths
+        _flatten_path_parameters(normalized_app)
+        _infer_const_types(normalized_app)
         if args.app_prefix:
             normalized_app["servers"] = [{"url": args.app_prefix}]
         args.app_out.write_text(
