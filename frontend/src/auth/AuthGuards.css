@@ -1,0 +1,36 @@
+/* Общие состояния до открытия приватного интерфейса. */
+.auth-state {
+  display: grid;
+  min-height: 100dvh;
+  place-items: center;
+  padding: 32px;
+  background: var(--fd-background);
+  color: var(--fd-text);
+}
+
+.auth-state-card {
+  display: grid;
+  gap: 20px;
+  width: min(100%, 480px);
+  padding: 32px;
+  border: 1px solid var(--fd-border);
+  border-radius: 16px;
+  background: var(--fd-surface);
+}
+
+.auth-state-card h1 {
+  font-size: 24px;
+}
+
+.auth-state-card button {
+  justify-self: start;
+  padding: 10px 20px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--fd-accent-soft);
+  color: var(--fd-accent);
+}
+
+.auth-state-card button:hover {
+  background: var(--fd-accent-active);
+}
