@@ -38,7 +38,7 @@ def put_document(client, workspace, headers, text):
 
 
 def test_full_memory_vertical_and_isolation():
-    app = create_memory_app()
+    app = create_memory_app(AlphaSettings(_env_file=None, llm_provider="mock"))
     with (
         TestClient(app, base_url="https://testserver") as first,
         TestClient(app, base_url="https://testserver") as second,

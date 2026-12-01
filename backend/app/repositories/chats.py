@@ -63,7 +63,13 @@ class PgChatRepository:
         self._conn = conn
 
     def create_chat(
-        self, uow: Any, ctx: AccessContext, *, chat_id: UUID, title: str = "Новый чат"
+        self,
+        uow: Any,
+        ctx: AccessContext,
+        *,
+        chat_id: UUID,
+        title: str = "Новый чат",
+        title_source: Literal["default", "user"] = "default",
     ) -> ChatRecord:
         now = datetime.now(UTC)
         try:
@@ -74,7 +80,7 @@ class PgChatRepository:
                         id, workspace_id, owner_id, title, title_source, status,
                         next_seq, created_at, updated_at, version
                     ) VALUES (
-                        :id, :ws, :owner, :title, 'default', 'active',
+                        :id, :ws, :owner, :title, :title_source, 'active',
                         1, :now, :now, 1
                     )
                     RETURNING *, false AS generating
@@ -85,6 +91,7 @@ class PgChatRepository:
                     "ws": ctx.workspace_id,
                     "owner": ctx.user_id,
                     "title": title,
+                    "title_source": title_source,
                     "now": now,
                 },
             ).one()

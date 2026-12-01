@@ -114,12 +114,17 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
     @router.post(base, operation_id="createChat", status_code=201)
     def create(request: Request, workspace_id: UUID, body: ChatCreate):
         user = request.state.session.user_id
-        name = title(body.title) if "title" in body.model_fields_set else "Новый чат"
+        custom = "title" in body.model_fields_set
+        name = title(body.title) if custom else "Новый чат"
         with factory.begin(user) as uow:
             ctx = require_workspace(uow, user, workspace_id)
-            row = uow.chats.create_chat(uow, ctx, chat_id=uuid4(), title=name)
-            if "title" in body.model_fields_set:
-                row = uow.chats.update_chat(uow, ctx, row.id, row.version, title=name)
+            row = uow.chats.create_chat(
+                uow,
+                ctx,
+                chat_id=uuid4(),
+                title=name,
+                title_source="user" if custom else "default",
+            )
             uow.commit()
         return chat_view(row)
 

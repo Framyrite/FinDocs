@@ -201,7 +201,13 @@ class CompleteOutcome(Enum):
 
 class ChatRepository(Protocol):
     def create_chat(
-        self, uow: Any, ctx: AccessContext, *, chat_id: UUID, title: str = "Новый чат"
+        self,
+        uow: Any,
+        ctx: AccessContext,
+        *,
+        chat_id: UUID,
+        title: str = "Новый чат",
+        title_source: Literal["default", "user"] = "default",
     ) -> ChatRecord: ...
     def get_chat(self, uow: Any, ctx: AccessContext, chat_id: UUID) -> ChatRecord: ...
     def list_chats(

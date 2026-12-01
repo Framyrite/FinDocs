@@ -46,7 +46,10 @@ def client():
     async def fails():
         raise RuntimeError("sensitive SQL query")
 
-    with TestClient(create_alpha_app(resolve_session=resolve_session, routes=(router,))) as client:
+    settings = AlphaSettings(_env_file=None, llm_provider="mock")
+    with TestClient(
+        create_alpha_app(settings, resolve_session=resolve_session, routes=(router,))
+    ) as client:
         yield client
 
 

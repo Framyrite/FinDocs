@@ -184,6 +184,7 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
             assert response.status_code == 201, response.text
             chat = f"{workspace}/chats/{response.json()['id']}"
             assert response.json()["title_source"] == "user"
+            assert response.json()["version"] == 1
             chat_pattern = "/v1/workspaces/{workspace_id}/chats"
             checked(response, "post", chat_pattern, 201)
             checked(http.get(workspace + "/chats"), "get", chat_pattern)
