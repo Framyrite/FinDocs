@@ -18,7 +18,12 @@ async function main() {
 
   // Генерируем весь контракт, включая будущие beta/gamma-схемы.
   // Наличие типов не включает соответствующие функции в интерфейсе.
-  const ast = await openapiTS(schemaUrl, { silent: true });
+  const ast = await openapiTS(schemaUrl, {
+    silent: true,
+    // В details разрешены поля, зависящие от кода ошибки.
+    // Их значения проверяем перед использованием.
+    emptyObjectsUnknown: true,
+  });
   const prettierConfig = await resolveConfig(outputPath);
   const expected = await format(
     `${COMMENT_HEADER}// Источник: docs/mvp2.0/openapi.yaml. Обновление: npm run api:generate.\n${astToString(ast)}`,

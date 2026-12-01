@@ -775,7 +775,7 @@ export interface components {
         /** @description Сообщение для пользователя на русском */
         message: string;
         /** @description Структура зависит от code (словарь ошибок) */
-        details?: Record<string, never>;
+        details?: Record<string, unknown>;
         request_id: string;
       };
     };
