@@ -238,6 +238,23 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
             checked(invalid_range, "get", doc_pattern + "/{document_id}/original", 416)
             assert invalid_range.json()["error"]["code"] == "range_not_satisfiable"
             assert invalid_range.headers["Content-Range"] == f"bytes */{len(data.encode())}"
+            with engine.connect() as conn:
+                events = conn.execute(
+                    text(
+                        "SELECT action, meta FROM findocs.audit_events WHERE target_id=:id "
+                        "AND action LIKE 'document.%' ORDER BY id"
+                    ),
+                    {"id": document},
+                ).all()
+            assert [event.action for event in events] == [
+                "document.uploaded",
+                "document.downloaded",
+                "document.downloaded",
+            ]
+            assert all(
+                event.meta == {"format": "txt", "size_bytes": len(data.encode())}
+                for event in events
+            )
             response = http.post(workspace + "/chats", headers=headers, json={"title": "Ставка"})
             assert response.status_code == 201, response.text
             chat = f"{workspace}/chats/{response.json()['id']}"
@@ -467,6 +484,15 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                         204,
                     )
                     assert http.get(source_url).status_code == 410
+                    with engine.connect() as conn:
+                        deleted_audit = conn.execute(
+                            text(
+                                "SELECT meta FROM findocs.audit_events WHERE target_id=:id "
+                                "AND action='document.deleted'"
+                            ),
+                            {"id": document},
+                        ).scalar_one()
+                    assert deleted_audit == {"format": "txt", "size_bytes": len(data.encode())}
 
                     def fail_purge(_lease):
                         raise RuntimeError("test purge failure")

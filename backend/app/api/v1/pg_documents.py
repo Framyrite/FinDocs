@@ -141,6 +141,7 @@ def build_pg_document_routes(
                     target_type="document",
                     target_id=record.id,
                     request_id=request_id,
+                    meta={"format": record.format, "size_bytes": record.size_bytes},
                 )
                 uow.commit()
         except QuotaExceeded:
@@ -191,7 +192,17 @@ def build_pg_document_routes(
         user = request.state.session.user_id
         with factory.begin(user) as uow:
             ctx = require_workspace(uow, user, workspace_id)
+            row = uow.documents.get(ctx, document_id)
             uow.documents.soft_delete(ctx, document_id)
+            uow.audit.add(
+                actor_user_id=user,
+                workspace_id=workspace_id,
+                action="document.deleted",
+                target_type="document",
+                target_id=document_id,
+                request_id=request.state.request_id,
+                meta={"format": row.format, "size_bytes": row.size_bytes},
+            )
             uow.commit()
 
     @router.get(
@@ -201,22 +212,38 @@ def build_pg_document_routes(
     )
     def download(request: Request, workspace_id: UUID, document_id: UUID):
         user = request.state.session.user_id
-        with factory.begin(user) as uow:
-            ctx = require_workspace(uow, user, workspace_id)
-            row = uow.documents.get(ctx, document_id)
         key = BlobKey(workspace_id, document_id, "original")
-        size = row.size_bytes
-        headers = {"Accept-Ranges": "bytes"}
-        requested = request.headers.get("range")
-        if requested is None:
-            status = 200
-            blob = storage.open(key)
-        else:
-            start, end = original_range(requested, size)
-            status = 206
-            headers["Content-Range"] = f"bytes {start}-{end - 1}/{size}"
-            size = end - start
-            blob = storage.open_range(key, start, end)
+        blob = None
+        try:
+            with factory.begin(user) as uow:
+                ctx = require_workspace(uow, user, workspace_id)
+                row = uow.documents.get(ctx, document_id)
+                size = row.size_bytes
+                headers = {"Accept-Ranges": "bytes"}
+                requested = request.headers.get("range")
+                if requested is None:
+                    status = 200
+                    blob = storage.open(key)
+                else:
+                    start, end = original_range(requested, size)
+                    status = 206
+                    headers["Content-Range"] = f"bytes {start}-{end - 1}/{size}"
+                    size = end - start
+                    blob = storage.open_range(key, start, end)
+                uow.audit.add(
+                    actor_user_id=user,
+                    workspace_id=workspace_id,
+                    action="document.downloaded",
+                    target_type="document",
+                    target_id=document_id,
+                    request_id=request.state.request_id,
+                    meta={"format": row.format, "size_bytes": row.size_bytes},
+                )
+                uow.commit()
+        except Exception:
+            if blob is not None:
+                blob.close()
+            raise
 
         def contents():
             with blob:

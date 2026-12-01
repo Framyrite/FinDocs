@@ -27,7 +27,7 @@ from app.domain.chats import (
 from app.domain.common import UNSET
 from app.domain.exceptions import NotFound, StorageUnavailable
 from app.llm.errors import LLMTimeout, LLMUnavailable
-from app.llm.generation import ContextFragment, GenerationRequest, HistoryTurn
+from app.llm.generation import ContextFragment, GenerationRequest, HistoryTurn, bounded_fragments
 from app.retrieval.lexical import TOP_K, normalize_stems
 
 
@@ -349,7 +349,9 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
                 for i, row in enumerate(ranked[:TOP_K], start=1)
             )
             prompt = GenerationRequest(
-                normalized.question, fragments, tuple(turn for turn, _ in reversed(history))
+                normalized.question,
+                bounded_fragments(fragments, query),
+                tuple(turn for turn, _ in reversed(history)),
             )
             prepare = getattr(llm, "prepare_generation", None)
             if prepare is not None:

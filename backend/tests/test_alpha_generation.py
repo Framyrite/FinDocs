@@ -126,3 +126,32 @@ def test_alpha_budget_chooses_short_evidence_and_preserves_its_offsets(generatio
     partial = adapter.prepare_generation(replace(generation_request, fragments=(oversized,)))
     (fragment,) = partial.fragments
     assert fragment.chunk.content == long[: fragment.chunk.end_char - fragment.chunk.start_char]
+
+
+def test_long_evidence_is_bounded_and_keeps_relevant_tail_coordinates(generation_request):
+    from app.llm.generation import bounded_fragments
+
+    fragment = generation_request.fragments[0]
+    content = "длинныйтекст " * 400 + " ставка 7 процентов"
+    chunk = replace(
+        fragment.chunk, content=content, end_char=fragment.chunk.start_char + len(content)
+    )
+    second_chunk = replace(
+        fragment.chunk, chunk_id=uuid4(), content="ставка 8", start_char=0, end_char=len("ставка 8")
+    )
+    second = replace(fragment, fragment_id="F2", chunk=second_chunk)
+    parts = bounded_fragments((replace(fragment, chunk=chunk), second), "ставка")
+    assert len(parts) == 2
+    assert parts[1].chunk == second_chunk
+    assert "ставка" in parts[0].chunk.content
+    assert len({part.fragment_id for part in parts}) == len(parts)
+    original = "x " + content
+    assert len(parts[0].chunk.content) <= 4000
+    assert parts[0].chunk.content == original[parts[0].chunk.start_char : parts[0].chunk.end_char]
+    request = replace(generation_request, fragments=parts)
+    result = GenerationResult("full", "ставка 7 процентов", (parts[0].fragment_id,))
+    (source,) = build_alpha_sources(
+        request, result, {chunk.run_id: original}, {chunk.document_id: "source.txt"}
+    )
+    assert source.quote == original[source.start_char : source.end_char]
+    assert len(source.quote) <= 4000

@@ -1,10 +1,11 @@
 """Alpha generation input, output, and validation (contract section 14.10)."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal, Protocol
 
 from app.domain.retrieval import RetrievedChunk
+from app.retrieval.lexical import normalize_stems
 
 MAX_SOURCES = 10
 NUMERIC_FACT = re.compile(
@@ -19,6 +20,42 @@ class ContextFragment:
     fragment_id: str
     chunk: RetrievedChunk
     label: str
+
+
+def bounded_fragments(
+    fragments: tuple[ContextFragment, ...], query: str
+) -> tuple[ContextFragment, ...]:
+    """Choose one relevant, exact span per retrieved chunk before model generation."""
+    terms = set(normalize_stems(query))
+    result = []
+    for fragment in fragments:
+        chunk = fragment.chunk
+        if len(chunk.content) <= 4000:
+            windows = [(0, len(chunk.content))]
+        else:
+            windows = [
+                (start, min(start + 4000, len(chunk.content)))
+                for start in range(0, len(chunk.content), 3500)
+            ]
+            windows.sort(
+                key=lambda span: -len(
+                    terms & set(normalize_stems(chunk.content[span[0] : span[1]]))
+                )
+            )
+        start, end = windows[0]
+        result.append(
+            ContextFragment(
+                f"F{len(result) + 1}",
+                replace(
+                    chunk,
+                    content=chunk.content[start:end],
+                    start_char=chunk.start_char + start,
+                    end_char=chunk.start_char + end,
+                ),
+                fragment.label,
+            )
+        )
+    return tuple(result)
 
 
 @dataclass(frozen=True, slots=True)

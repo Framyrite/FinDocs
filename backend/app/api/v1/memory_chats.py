@@ -18,7 +18,7 @@ from app.chat.alpha_requests import Scope, ScopeInputError, history_dependencies
 from app.chat.alpha_sources import build_alpha_sources
 from app.domain.retrieval import RetrievedChunk
 from app.llm.errors import LLMTimeout, LLMUnavailable
-from app.llm.generation import ContextFragment, GenerationRequest, HistoryTurn
+from app.llm.generation import ContextFragment, GenerationRequest, HistoryTurn, bounded_fragments
 from app.retrieval.lexical import TOP_K, normalize_stems
 
 type ChatStatus = Literal["active", "archived"]
@@ -322,7 +322,9 @@ class MemoryChats:
             context = history_dependencies(history, (), used_for_search=expanded)
             if fragments:
                 prompt = GenerationRequest(
-                    request.question, fragments, tuple(turn for turn, _ in reversed(history))
+                    request.question,
+                    bounded_fragments(fragments, query),
+                    tuple(turn for turn, _ in reversed(history)),
                 )
                 prepare = getattr(self.llm, "prepare_generation", None)
                 if prepare is not None:
