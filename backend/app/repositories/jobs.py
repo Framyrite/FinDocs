@@ -141,28 +141,46 @@ class PgJobRepository:
                 return _run(conn)
         return _run(self._conn)
 
-    def heartbeat(self, lease: JobLease) -> bool:
-        now = datetime.now(UTC)
-        new_until = now + self._lease_ttl
+    def is_active(self, lease: JobLease) -> bool:
+        return self._conn.execute(
+            text("""
+                SELECT EXISTS (
+                    SELECT 1 FROM findocs.jobs
+                    WHERE id = :jid AND lease_token = :token
+                      AND status = 'running' AND lease_until > clock_timestamp()
+                      AND NOT cancel_requested
+                )
+            """),
+            {"jid": lease.job_id, "token": lease.lease_token},
+        ).scalar_one()
 
+    def heartbeat(self, lease: JobLease, *, statement_timeout_ms: int | None = None) -> bool:
         def _run(conn: Connection) -> bool:
+            if statement_timeout_ms is not None:
+                conn.execute(
+                    text("SELECT set_config('statement_timeout', :timeout, true)"),
+                    {"timeout": f"{statement_timeout_ms}ms"},
+                )
             res = conn.execute(
                 text(
                     """
-                    UPDATE findocs.jobs
-                    SET lease_until = :new_until, updated_at = :now
-                    WHERE id = :jid
-                      AND lease_token = :token
-                      AND status = 'running'
-                      AND lease_until > :now
-                      AND cancel_requested = false
+                    WITH locked AS MATERIALIZED (
+                        SELECT id FROM findocs.jobs
+                        WHERE id = :jid AND lease_token = :token
+                          AND status = 'running' AND NOT cancel_requested
+                        FOR UPDATE
+                    )
+                    UPDATE findocs.jobs j
+                    SET lease_until = clock_timestamp() + :lease_ttl,
+                        updated_at = clock_timestamp()
+                    FROM locked
+                    WHERE j.id = locked.id AND j.lease_until > clock_timestamp()
                     """
                 ),
                 {
                     "jid": lease.job_id,
                     "token": lease.lease_token,
-                    "new_until": new_until,
-                    "now": now,
+                    "lease_ttl": self._lease_ttl,
                 },
             )
             return res.rowcount > 0
@@ -173,6 +191,8 @@ class PgJobRepository:
         return _run(self._conn)
 
     def reap_expired(self, limit: int = 100, *, statement_timeout_ms: int | None = None) -> int:
+        if limit <= 0:
+            return 0
         now = datetime.now(UTC)
 
         def _run(conn: Connection) -> int:
@@ -187,15 +207,18 @@ class PgJobRepository:
                     SELECT id, document_id
                     FROM findocs.jobs
                     WHERE status = 'running' AND lease_until <= :now
-                    ORDER BY lease_until ASC
-                    LIMIT :limit
+                    ORDER BY lease_until, id
+                    LIMIT :scan_limit
                     """
                 ),
-                {"now": now, "limit": limit},
+                # Look past locked candidates without doing unbounded work per sweep.
+                {"now": now, "scan_limit": limit + 100},
             ).all()
 
             count = 0
             for cand in candidates:
+                if count >= limit:
+                    break
                 if cand.document_id is not None:
                     locked = conn.execute(
                         text(

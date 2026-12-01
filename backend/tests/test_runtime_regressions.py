@@ -55,6 +55,68 @@ def test_accounts_mode_mismatch_is_fail_closed(tmp_path, monkeypatch):
         assert client.get("/api/v1/workspaces").status_code == 503
 
 
+def test_worker_stops_before_touching_storage_on_mode_mismatch(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from app import worker
+
+    config = AlphaSettings(
+        worker_database_url="postgresql+psycopg://x:x@127.0.0.1:1/x",
+        blob_dir=tmp_path / "blobs",
+    )
+    engine = Mock()
+    monkeypatch.setattr(worker, "AlphaSettings", lambda: config)
+    monkeypatch.setattr(worker, "create_db_engine", lambda _url: engine)
+    validate = Mock(side_effect=ValueError("different database mode"))
+    storage = Mock()
+    monkeypatch.setattr(worker, "database_owner", validate)
+    monkeypatch.setattr(worker, "LocalBlobStorage", storage)
+
+    with pytest.raises(SystemExit, match="режим БД"):
+        worker.main()
+
+    assert validate.call_args.args[1] == config.auth_mode
+    storage.assert_not_called()
+    engine.dispose.assert_called_once()
+
+
+def test_worker_terminates_parser_on_lease_loss(tmp_path, monkeypatch):
+    from threading import Event
+
+    from app import worker
+    from app.domain.exceptions import LeaseLost
+
+    parser = tmp_path / "app" / "processing" / "isolated_txt.py"
+    parser.parent.mkdir(parents=True)
+    parser.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+    monkeypatch.setattr(worker, "APP_ROOT", tmp_path)
+    real_popen = subprocess.Popen
+    lost = Event()
+    children = []
+
+    def launch(*args, **kwargs):
+        child = real_popen(*args, **kwargs)
+        children.append(child)
+        communicate = child.communicate
+
+        def observe_timeout(*args, **kwargs):
+            try:
+                return communicate(*args, **kwargs)
+            except subprocess.TimeoutExpired:
+                lost.set()
+                raise
+
+        monkeypatch.setattr(child, "communicate", observe_timeout)
+        return child
+
+    monkeypatch.setattr(worker.subprocess, "Popen", launch)
+
+    with pytest.raises(LeaseLost):
+        worker.parse_txt(b"test", uuid4(), lost)
+
+    assert children[0].returncode is not None
+
+
 def test_legacy_host_and_peer_must_both_be_local():
     router = APIRouter()
 

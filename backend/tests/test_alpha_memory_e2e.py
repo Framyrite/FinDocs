@@ -151,9 +151,17 @@ def test_reset_command_does_not_accept_stdin_in_stand():
         calls.append((email, code))
         return "opaque"
 
-    common = {"issue_recovery": issue, "stdout": output, "stderr": error}
+    refusals = []
+    common = {
+        "issue_recovery": issue,
+        "stdout": output,
+        "stderr": error,
+        "audit_refusal": lambda: refusals.append(True),
+    }
     assert reset_password_command(args, env="stand", stdin=StringIO("secret\n"), **common) == 2
+    assert reset_password_command(args, env="test", stdin=StringIO("  \n"), **common) == 1
     assert not calls and not output.getvalue()
+    assert len(refusals) == 2
     assert reset_password_command(args, env="test", stdin=StringIO("secret\n"), **common) == 0
     assert calls == [("user@example.test", "secret")]
     assert output.getvalue() == "/set-password#token=opaque\n"

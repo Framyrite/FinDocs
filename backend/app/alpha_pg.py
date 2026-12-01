@@ -1,5 +1,6 @@
 """PostgreSQL-backed Alpha application and administrator command."""
 
+import logging
 import os
 import sys
 from contextlib import asynccontextmanager
@@ -37,6 +38,7 @@ from app.repositories.blobs import LocalBlobStorage
 from app.repositories.db import create_db_engine
 from app.repositories.uow import UnitOfWorkFactory
 
+logger = logging.getLogger(__name__)
 REVISION = "0004_runtime_mode"
 
 
@@ -104,6 +106,29 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
         ),
     )
 
+    @app.exception_handler(ApiError)
+    async def application_error(request: Request, exc: ApiError):
+        route = request.scope.get("route")
+        action = getattr(route, "operation_id", None)
+        if exc.status in (403, 404) and action:
+            session = getattr(request.state, "session", None)
+            try:
+                await run_in_threadpool(
+                    auth.audit,
+                    "access.denied",
+                    user_id=session.user_id if session else None,
+                    request_id=request.state.request_id,
+                    outcome="denied",
+                    meta={"action": action, "status": exc.status},
+                )
+            except Exception as audit_error:
+                logger.warning(
+                    "Access denial audit failed: %s request_id=%s",
+                    type(audit_error).__name__,
+                    request.state.request_id,
+                )
+        return _error_response(request, exc)
+
     @app.exception_handler(StorageLayerError)
     async def storage_error(request: Request, exc: StorageLayerError):
         code, details = exc.code, {}
@@ -133,7 +158,7 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
             status, code = 403, "forbidden"
         else:
             status, code, message = 500, "internal_error", "Внутренняя ошибка сервера."
-        return _error_response(request, ApiError(status, code, message, details=details))
+        return await application_error(request, ApiError(status, code, message, details=details))
 
     @app.exception_handler(OperationalError)
     async def unavailable(request: Request, _exc: OperationalError):
@@ -156,6 +181,7 @@ def main():
         return reset_password_command(
             sys.argv[2:],
             issue_recovery=auth.issue_recovery,
+            audit_refusal=lambda: auth.audit("auth.reset_refused", outcome="denied"),
             env=config.env,
             stdin=sys.stdin,
             stdout=sys.stdout,

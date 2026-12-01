@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event, Thread
 from uuid import uuid4
@@ -21,6 +21,7 @@ from app.domain.blobs import BlobKey
 from app.domain.documents import ProcessingRunResult
 from app.domain.exceptions import LeaseLost
 from app.domain.processing import ProcessingResult
+from app.legacy import database_owner
 from app.processing import (
     ContentTooLargeError,
     EmptyDocumentError,
@@ -36,7 +37,12 @@ logger = logging.getLogger(__name__)
 APP_ROOT = Path(__file__).resolve().parents[1]
 
 
-def parse_txt(data, document_id):
+def require_lease(lost):
+    if lost.is_set():
+        raise LeaseLost("lease_lost")
+
+
+def parse_txt(data, document_id, lost):
     # The child receives the document bytes and the tokenizer path only.
     env = {
         "PYTHONPATH": os.pathsep.join(
@@ -49,7 +55,7 @@ def parse_txt(data, document_id):
         tempfile.TemporaryDirectory(prefix="findocs-parse-") as directory,
         tempfile.TemporaryFile(dir=directory) as output,
     ):
-        result = subprocess.run(
+        with subprocess.Popen(
             [
                 sys.executable,
                 str(APP_ROOT / "app" / "processing" / "isolated_txt.py"),
@@ -57,15 +63,32 @@ def parse_txt(data, document_id):
             ],
             cwd=directory,
             env=env,
-            input=data,
+            stdin=subprocess.PIPE,
             stdout=output,
             stderr=subprocess.DEVNULL,
-            timeout=45,
-            check=False,
-        )
-        if result.returncode < 0:
+        ) as process:
+            deadline = time.monotonic() + 45
+            try:
+                pending_input = data
+                while True:
+                    require_lease(lost)
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("TXT parser exceeded its time limit.")
+                    try:
+                        process.communicate(pending_input, timeout=min(remaining, 0.25))
+                    except subprocess.TimeoutExpired:
+                        pending_input = None
+                    else:
+                        break
+            finally:
+                if process.poll() is None:
+                    process.kill()
+            returncode = process.returncode
+        require_lease(lost)
+        if returncode < 0:
             raise TimeoutError("TXT parser exceeded its limits.")
-        if result.returncode or output.tell() > 64 * 1024 * 1024:
+        if returncode or output.tell() > 64 * 1024 * 1024:
             raise RuntimeError("TXT parser failed.")
         output.seek(0)
         data = json.load(output)
@@ -102,10 +125,10 @@ class Worker:
         stopped, lost = Event(), Event()
 
         def renew():
-            while not stopped.wait(60):
+            while not stopped.wait(5):
                 try:
                     with self.factory.begin_service() as uow:
-                        if uow.jobs.heartbeat(lease):
+                        if uow.jobs.heartbeat(lease, statement_timeout_ms=2000):
                             continue
                 except Exception:
                     logger.error("Worker heartbeat failed for job %s", lease.job_id)
@@ -141,7 +164,9 @@ class Worker:
                 )
         finally:
             stopped.set()
-            heartbeat.join()
+            heartbeat.join(timeout=3)
+            if heartbeat.is_alive():
+                logger.warning("Worker heartbeat did not stop for job %s", lease.job_id)
         return True
 
     def mark_failed(self, lease, code, *, retryable):
@@ -153,6 +178,7 @@ class Worker:
             logger.info("Worker lease lost for job %s", lease.job_id)
 
     def process(self, lease, lost):
+        require_lease(lost)
         run_id = uuid4()
         original = BlobKey(lease.workspace_id, lease.document_id, "original")
         extracted = BlobKey(lease.workspace_id, lease.document_id, "extracted_text", run_id)
@@ -163,24 +189,31 @@ class Worker:
                     updated_at=now(), version=version+1
                 WHERE id=:doc AND status='uploaded' AND deleted_at IS NULL
                 AND EXISTS (SELECT 1 FROM findocs.jobs WHERE id=:job AND lease_token=:token
-                            AND status='running' AND lease_until>now())
+                            AND status='running' AND lease_until>clock_timestamp()
+                            AND NOT cancel_requested)
                 """),
                 {"doc": lease.document_id, "job": lease.job_id, "token": lease.lease_token},
             )
+            require_lease(lost)
+            if not uow.jobs.is_active(lease):
+                raise LeaseLost("lease_lost")
             uow.blobs.reserve(uow, extracted, lease.workspace_id, timedelta(hours=1))
             uow.commit()
+        require_lease(lost)
         started = time.monotonic()
         with self.storage.open(original) as file:
             data = file.read(10 * 1024 * 1024 + 1)
+        require_lease(lost)
         if len(data) > 10 * 1024 * 1024:
             raise ContentTooLargeError
-        result = parse_txt(data, lease.document_id)
+        result = parse_txt(data, lease.document_id, lost)
         encoded = result.extracted_text.encode()
+        require_lease(lost)
         with self.storage.open_writer(extracted, 10 * 1024 * 1024) as writer:
             writer.write(encoded)
+            require_lease(lost)
             blob = writer.finish()
-        if lost.is_set():
-            return
+        require_lease(lost)
         stats = {
             "duration_ms": round(1000 * (time.monotonic() - started)),
             "blocks": len(result.blocks),
@@ -205,12 +238,12 @@ class Worker:
             ).one_or_none()
             locked = uow.conn.execute(
                 text("""
-                SELECT id FROM findocs.jobs WHERE id=:job AND lease_token=:lease
-                    AND status='running' AND lease_until>now() FOR UPDATE
+                SELECT lease_until FROM findocs.jobs WHERE id=:job AND lease_token=:lease
+                    AND status='running' FOR UPDATE
                 """),
                 params,
             ).one_or_none()
-            if locked is None:
+            if locked is None or locked.lease_until <= datetime.now(UTC):
                 return
             if row is not None and row.deleted_at is None:
                 raise RuntimeError("Purge requested for an active document")
@@ -328,14 +361,19 @@ def main():
     if config.worker_database_url is None:
         raise SystemExit("Требуется FINDOCS_WORKER_DATABASE_URL.")
     engine = create_db_engine(config.worker_database_url.get_secret_value())
-    worker = Worker(UnitOfWorkFactory(engine, engine), LocalBlobStorage(config.blob_dir))
-    next_sweep = 0.0
-    while True:
+    try:
+        factory = UnitOfWorkFactory(engine, engine)
         try:
-            next_sweep = run_iteration(worker, config.llm_timeout_seconds, next_sweep)
+            database_owner(factory, config.auth_mode)
         except Exception as exc:
-            logger.error("Worker iteration failed: %s", type(exc).__name__)
-            time.sleep(2)
+            logger.error("Worker cannot verify database mode: %s", type(exc).__name__)
+            raise SystemExit("Не удалось подтвердить режим БД для воркера.") from None
+        worker = Worker(factory, LocalBlobStorage(config.blob_dir))
+        next_sweep = 0.0
+        while True:
+            next_sweep = run_iteration(worker, config.llm_timeout_seconds, next_sweep)
+    finally:
+        engine.dispose()
 
 
 if __name__ == "__main__":

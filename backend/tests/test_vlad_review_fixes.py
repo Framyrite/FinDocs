@@ -178,7 +178,8 @@ def test_reaper_skips_locked_document_and_reaps_other_jobs(uow_factory) -> None:
         )
         with worker_engine.begin() as reaper:
             reaper.execute(text("SET LOCAL statement_timeout = '1s'"))
-            PgJobRepository(reaper).reap_expired()
+            for _ in range(2):
+                assert PgJobRepository(reaper).reap_expired(limit=1) == 1
         with worker_engine.connect() as observer:
             states = dict(
                 observer.execute(

@@ -49,6 +49,7 @@ def build_route_guard(
         if session is None:
             raise ApiError(401, "unauthenticated", "Требуется вход в систему.")
 
+        request.state.session = session
         if request.method not in ("GET", "HEAD"):
             require_origin(request, guest=False)
             tokens = request.headers.getlist("x-csrf-token")
@@ -60,7 +61,5 @@ def build_route_guard(
                 )
             ):
                 raise ApiError(403, "csrf_failed", "Проверка CSRF не пройдена.")
-
-        request.state.session = session
 
     return guard

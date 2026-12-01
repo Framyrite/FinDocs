@@ -19,6 +19,7 @@ from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 
 from app.alpha_pg import create_postgres_app
+from app.api.v1.auth import CSRF_COOKIE
 from app.api.v1.pg_auth import PgAuth
 from app.api.v1.security import SESSION_COOKIE
 from app.auth.alpha import digest
@@ -158,7 +159,32 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
             )
             sessions = checked(http.get("/api/v1/auth/sessions"), "get", "/v1/auth/sessions").json()
             assert len(sessions["items"]) == 1 and sessions["items"][0]["current"]
-            assert another.get(workspace).status_code == 404
+            foreign = another.get(workspace)
+            assert foreign.status_code == 404
+            csrf_only = {"cookie": f"{SESSION_COOKIE}={http.cookies.get(SESSION_COOKIE)}"}
+            missing_csrf = checked(
+                http.get("/api/v1/auth/me", headers=csrf_only), "get", "/v1/auth/me", 403
+            )
+            assert missing_csrf.json()["error"]["code"] == "csrf_failed"
+            assert http.cookies.get(CSRF_COOKIE) == account["csrf_token"]
+            with engine.connect() as conn:
+                audit = dict(
+                    conn.execute(
+                        text("""
+                            SELECT request_id, meta FROM findocs.audit_events
+                            WHERE action='access.denied' AND outcome='denied'
+                              AND request_id IN (:foreign, :csrf)
+                        """),
+                        {
+                            "foreign": foreign.headers["X-Request-ID"],
+                            "csrf": missing_csrf.headers["X-Request-ID"],
+                        },
+                    ).all()
+                )
+            assert audit == {
+                foreign.headers["X-Request-ID"]: {"action": "getWorkspace", "status": 404},
+                missing_csrf.headers["X-Request-ID"]: {"action": "getMe", "status": 403},
+            }
             documents = workspace + "/documents"
             doc_pattern = "/v1/workspaces/{workspace_id}/documents"
             for payload, expected in ((b"", "empty_file"), (b"text\x00", "validation_error")):

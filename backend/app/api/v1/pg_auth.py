@@ -396,7 +396,9 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
     def me(request: Request):
         session = service.session(request)
         csrf = request.cookies.get(CSRF_COOKIE, "")
-        if session is None or not hmac.compare_digest(session.csrf_token_hash, digest(csrf)):
+        if session is None:
+            raise ApiError(401, "unauthenticated", "Требуется вход.")
+        if not hmac.compare_digest(session.csrf_token_hash, digest(csrf)):
             raise ApiError(403, "csrf_failed", "Cookie CSRF недоступна.")
         with factory.begin(session.user_id) as uow:
             return payload(
