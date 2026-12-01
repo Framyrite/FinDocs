@@ -14,6 +14,7 @@ from pydantic.json_schema import SkipJsonSchema
 from starlette.concurrency import run_in_threadpool
 
 from app.api.alpha_http import ApiError
+from app.api.v1.auth import TextValue
 from app.api.v1.cursors import CursorBinding, decode_cursor, encode_cursor
 from app.api.v1.documents_http import MAX_TXT_BYTES, original_range, txt_too_large
 from app.api.v1.memory_documents import Status
@@ -96,7 +97,7 @@ def build_pg_document_routes(
         workspace_id: UUID,
         limit: int = Query(50, ge=1, le=100),
         cursor: str | None = None,
-        q: str | None = Query(None, min_length=1, max_length=100),
+        q: Annotated[TextValue | None, Query(min_length=1, max_length=100)] = None,
         status: Status | SkipJsonSchema[None] = None,
         format: Literal["txt", "pdf", "docx"] | SkipJsonSchema[None] = None,
         folder_id: UUID | Literal["root"] | None = None,
@@ -113,7 +114,7 @@ def build_pg_document_routes(
             raise ApiError(422, "validation_error", "Укажи часовой пояс.")
         filters = hashlib.sha256(repr((q, status, format, folder_id, dates)).encode()).hexdigest()
         binding = CursorBinding("listDocuments", workspace_id, filters, sort, order)
-        after = decode_cursor(cursor, binding, secret, now=now()) if cursor else None
+        after = decode_cursor(cursor, binding, secret, now=now()) if cursor is not None else None
         query = DocumentQuery(
             q, status, format, folder_id, created_from, created_to, sort, order, limit, after
         )

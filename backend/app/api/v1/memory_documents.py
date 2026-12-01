@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, File, Form, Query, Request, Response, UploadFile
 
 from app.api.alpha_http import ApiError
+from app.api.v1.auth import TextValue
 from app.api.v1.cursors import CursorBinding, CursorKey, decode_cursor, encode_cursor
 from app.api.v1.documents_http import MAX_TXT_BYTES, original_range, txt_too_large
 from app.auth.alpha import Account, AuthService, now, timestamp
@@ -218,7 +219,7 @@ def build_document_routes(
         workspace_id: UUID,
         limit: int = Query(50, ge=1, le=100),
         cursor: str | None = None,
-        q: str | None = Query(None, min_length=1, max_length=100),
+        q: Annotated[TextValue | None, Query(min_length=1, max_length=100)] = None,
         status: Status | None = None,
         format: Literal["txt", "pdf", "docx"] | None = None,
         folder_id: UUID | Literal["root"] | None = None,

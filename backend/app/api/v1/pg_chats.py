@@ -2,7 +2,7 @@
 
 import asyncio
 from dataclasses import asdict, replace
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Query, Request, Response
@@ -10,6 +10,7 @@ from sqlalchemy import text
 from starlette.concurrency import run_in_threadpool
 
 from app.api.alpha_http import ApiError
+from app.api.v1.auth import TextValue
 from app.api.v1.cursors import CursorBinding, decode_cursor, encode_cursor
 from app.api.v1.memory_chats import ChatCreate, ChatPatch
 from app.api.v1.pg_chat_inputs import Question
@@ -96,7 +97,7 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
     semaphore = asyncio.Semaphore(concurrency)
 
     def cursor_key(cursor, binding):
-        return decode_cursor(cursor, binding, secret, now=now()) if cursor else None
+        return decode_cursor(cursor, binding, secret, now=now()) if cursor is not None else None
 
     def page(result, binding, serialize):
         return {
@@ -118,7 +119,7 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
         limit: int = Query(50, ge=1, le=100),
         cursor: str | None = None,
         status: Literal["active", "archived"] = "active",
-        q: str | None = Query(None, min_length=1, max_length=100),
+        q: Annotated[TextValue | None, Query(min_length=1, max_length=100)] = None,
     ):
         user = request.state.session.user_id
         binding = CursorBinding("listChats", workspace_id, repr((q, status)), "last", "desc")

@@ -3,7 +3,7 @@
 import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID, uuid4, uuid5
 
 from fastapi import APIRouter, Query, Request, Response
@@ -11,7 +11,7 @@ from pydantic import Field, StrictBool
 from pydantic.json_schema import SkipJsonSchema
 
 from app.api.alpha_http import ApiError
-from app.api.v1.auth import Input
+from app.api.v1.auth import Input, TextValue
 from app.api.v1.cursors import CursorBinding
 from app.api.v1.memory_documents import MemoryDocuments, page
 from app.auth.alpha import now, timestamp
@@ -26,7 +26,7 @@ type ChatStatus = Literal["active", "archived"]
 
 
 class ChatCreate(Input):
-    title: str | SkipJsonSchema[None] = Field(None, min_length=1, max_length=120)
+    title: TextValue | SkipJsonSchema[None] = Field(None, min_length=1, max_length=120)
 
 
 class ChatPatch(ChatCreate):
@@ -43,7 +43,7 @@ class ScopeBody(Input):
 
 class Question(Input):
     client_message_id: UUID
-    question: str
+    question: TextValue
     scope: ScopeBody | None = None
     use_history: StrictBool
 
@@ -425,7 +425,7 @@ def build_chat_routes(service: MemoryChats) -> APIRouter:
         limit: int = Query(50, ge=1, le=100),
         cursor: str | None = None,
         status: ChatStatus = "active",
-        q: str | None = Query(None, min_length=1, max_length=100),
+        q: Annotated[TextValue | None, Query(min_length=1, max_length=100)] = None,
     ):
         owner = request.state.session.user_id
         service.documents.access(owner, workspace_id)

@@ -9,6 +9,7 @@ from sqlalchemy import text
 
 from app.api.alpha_http import ApiError
 from app.api.v1.security import ActiveSession
+from app.repositories.db import database_probe_budget
 
 
 def validate_database_owner(uow, mode):
@@ -32,7 +33,7 @@ def validate_database_owner(uow, mode):
 
 @contextmanager
 def database_probe_transaction(factory):
-    with factory.begin() as uow:
+    with database_probe_budget(), factory.begin() as uow:
         uow.conn.execute(text("SET LOCAL statement_timeout = '2s'"))
         yield uow
 

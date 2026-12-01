@@ -741,6 +741,99 @@ def test_database_probe_cancels_slow_sql_and_leaves_pool_usable():
         engine.dispose()
 
 
+def test_probe_io_deadline_discards_busy_connection(monkeypatch):
+    from app.repositories import db
+
+    engine = create_db_engine(APP_DSN)
+    try:
+        # Warm the pool first to exercise checkout, query and invalidation on a live session.
+        with engine.connect() as conn:
+            previous_pid = conn.execute(text("SELECT pg_backend_pid()")).scalar_one()
+        monkeypatch.setattr(db, "DATABASE_PROBE_TIMEOUT_SECONDS", 0.3)
+        with (
+            pytest.raises(OperationalError, match="operation timed out"),
+            db.database_probe_budget(),
+            engine.connect() as conn,
+        ):
+            conn.execute(text("SELECT pg_sleep(2)"))
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT pg_backend_pid()")).scalar_one() != previous_pid
+    finally:
+        engine.dispose()
+
+
+def test_readiness_does_not_report_success_when_db_cleanup_fails(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    @contextmanager
+    def failed_cleanup(factory):
+        with database_probe_transaction(factory) as uow:
+            yield uow
+        raise OperationalError(None, None, OSError("test database disconnected at checkout return"))
+
+    monkeypatch.setattr("app.alpha_pg.database_probe_transaction", failed_cleanup)
+    with TestClient(create_postgres_app(auth_test_settings(tmp_path))) as client:
+        response = client.get("/api/ready")
+        assert response.status_code == 503
+        assert response.json()["checks"]["db"] == "fail"
+
+
+def test_invalid_text_and_empty_cursors_are_rejected(tmp_path):
+    origin = {"origin": "http://localhost:5173"}
+    password = "синтетический пароль 82"
+    with TestClient(
+        create_postgres_app(auth_test_settings(tmp_path)),
+        base_url="https://testserver",
+        client=isolated_test_peer(),
+    ) as client:
+        account = client.post(
+            "/api/v1/auth/register",
+            headers=origin,
+            json={
+                "email": f"text-{uuid4()}@example.test",
+                "display_name": "Тест",
+                "password": password,
+            },
+        )
+        assert account.status_code == 201
+        headers = origin | {"x-csrf-token": account.json()["csrf_token"]}
+        workspace = f"/api/v1/workspaces/{account.json()['personal_workspace_id']}"
+        chats = f"{workspace}/chats"
+        documents = f"{workspace}/documents"
+        invalid = "a\0b"
+        failures = (
+            client.post(chats, headers=headers, json={"title": invalid}),
+            client.post(
+                "/api/v1/auth/login",
+                headers=origin,
+                json={"email": f"{invalid}@example.test", "password": password},
+            ),
+            *(client.get(path, params={"q": invalid}) for path in (chats, documents)),
+        )
+        for response in failures:
+            assert response.status_code == 422, response.text
+            assert response.json()["error"]["code"] == "validation_error"
+
+        chat = client.post(chats, headers=headers, json={})
+        assert chat.status_code == 201
+        messages = f"{chats}/{chat.json()['id']}/messages"
+        response = client.post(
+            messages,
+            headers=headers,
+            json={
+                "client_message_id": str(uuid4()),
+                "question": invalid,
+                "scope": {"type": "workspace"},
+                "use_history": False,
+            },
+        )
+        assert response.status_code == 422, response.text
+        for path in (chats, documents, messages):
+            response = client.get(path, params={"cursor": ""})
+            assert response.status_code == 400, response.text
+            assert response.json()["error"]["code"] == "invalid_cursor"
+
+
 def test_document_reads_preserve_supported_warning_shapes(tmp_path):
     settings = auth_test_settings(tmp_path)
     origin = {"origin": "http://localhost:5173"}

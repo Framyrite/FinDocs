@@ -7,7 +7,7 @@ from pydantic import Field, StrictBool, model_validator
 from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import PydanticCustomError
 
-from app.api.v1.auth import Input
+from app.api.v1.auth import Input, TextValue
 
 
 class WorkspaceScope(Input):
@@ -37,7 +37,7 @@ ScopeInput = Annotated[WorkspaceScope | DocumentsScope | FoldersScope, Field(dis
 
 class Question(Input):
     client_message_id: UUID
-    question: str
+    question: TextValue
     # A missing or null scope is rejected by the handler with scope_required.
     scope: ScopeInput | SkipJsonSchema[None] = None
     use_history: StrictBool

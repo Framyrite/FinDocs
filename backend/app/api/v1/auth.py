@@ -24,7 +24,17 @@ class Input(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+def validate_utf8_text(value: str) -> str:
+    if "\0" in value or any("\ud800" <= char <= "\udfff" for char in value):
+        raise ValueError("Текст содержит недопустимые символы.")
+    return value
+
+
+TextValue = Annotated[str, AfterValidator(validate_utf8_text)]
+
+
 def validate_account_email(email: str) -> str:
+    validate_utf8_text(email)
     try:
         # Alpha uses synthetic .test addresses and never checks DNS at sign-in.
         validate_email(email, check_deliverability=False, test_environment=True)

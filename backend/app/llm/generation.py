@@ -142,6 +142,8 @@ def validate_generation_result(
     fragment_by_id = {fragment.fragment_id: fragment for fragment in request.fragments}
     used = tuple(dict.fromkeys(result.used_fragments))
     answer = result.answer.strip()
+    if "\0" in answer or any("\ud800" <= char <= "\udfff" for char in answer):
+        return INSUFFICIENT
     if (
         len(fragment_by_id) != len(request.fragments)
         or result.supported == "none"

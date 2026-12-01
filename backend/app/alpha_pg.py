@@ -73,8 +73,10 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
                 if revision.scalars().all() == [REVISION]:
                     validate_database_owner(uow, config.auth_mode)
                     migrations = "ok"
+        except OperationalError:
+            db, migrations = "fail", "fail"
         except Exception:
-            pass
+            migrations = "fail"
         available = os.access(config.blob_dir, os.R_OK | os.W_OK | os.X_OK)
         return PersistenceHealth(db, migrations, "ok" if available else "fail")
 
