@@ -4,7 +4,7 @@ import errno
 import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Event
+from threading import Barrier, Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import UUID, uuid4
@@ -31,6 +31,7 @@ from app.repositories import blobs
 from app.repositories.blobs import LocalBlobStorage
 from app.repositories.chats import PgChatRepository
 from app.repositories.db import create_db_engine
+from app.repositories.gc import BlobGarbageCollector
 from app.repositories.uow import UnitOfWorkFactory
 from app.worker import Worker
 
@@ -105,7 +106,7 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
     class HeldLLM:
         def generate(self, request):
             started.set()
-            assert release.wait(5)
+            assert release.wait(15)
             if unavailable.is_set():
                 raise LLMUnavailable("test LLM temporarily unavailable")
             return MockLLM().generate(request)
@@ -167,6 +168,14 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                 checked(invalid, "post", doc_pattern, 422)
                 assert invalid.json()["error"]["code"] == expected
 
+            oversized = http.post(
+                documents,
+                headers=headers,
+                files={"file": ("sample.txt", b"a" * (10 * 1024**2 + 1))},
+            )
+            checked(oversized, "post", doc_pattern, 413)
+            assert oversized.json()["error"]["code"] == "file_too_large"
+            assert oversized.json()["error"]["details"] == {"max_size_mb": 10}
             with monkeypatch.context() as disk:
                 threshold = settings.min_free_disk_gb * 1024**3
                 disk_usage = Mock(return_value=SimpleNamespace(free=threshold - 1))
@@ -225,9 +234,10 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
             assert downloaded.content.decode() == data
             partial = http.get(doc_url + "/original", headers={"Range": "bytes=0-4"})
             assert partial.status_code == 206 and partial.content == data.encode()[:5]
-            assert (
-                http.get(doc_url + "/original", headers={"Range": "bytes=999-"}).status_code == 416
-            )
+            invalid_range = http.get(doc_url + "/original", headers={"Range": "bytes=999-"})
+            checked(invalid_range, "get", doc_pattern + "/{document_id}/original", 416)
+            assert invalid_range.json()["error"]["code"] == "range_not_satisfiable"
+            assert invalid_range.headers["Content-Range"] == f"bytes */{len(data.encode())}"
             response = http.post(workspace + "/chats", headers=headers, json={"title": "Ставка"})
             assert response.status_code == 201, response.text
             chat = f"{workspace}/chats/{response.json()['id']}"
@@ -244,6 +254,8 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                 "scope": {"type": "documents", "document_ids": [document]},
                 "use_history": False,
             }
+            auto = http.post(workspace + "/chats", headers=headers, json={}).json()
+            auto_messages = f"{workspace}/chats/{auto['id']}/messages"
             with ThreadPoolExecutor(max_workers=2) as pool:
                 pending = pool.submit(http.post, messages, headers=headers, json=question)
                 try:
@@ -283,6 +295,10 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                     )
                     assert changed.status_code == 422
                     assert changed.json()["error"]["code"] == "idempotency_mismatch"
+                    throttled = http.post(auto_messages, headers=headers, json=question)
+                    assert throttled.status_code == 429
+                    assert throttled.json()["error"]["code"] == "too_many_requests"
+                    assert int(throttled.headers["Retry-After"]) > 0
                 finally:
                     release_t1.set()
                     release.set()
@@ -293,12 +309,7 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
             checked(response, "post", message_pattern, 201)
             checked(http.get(messages), "get", message_pattern)
             assert answer["status"] == "answered"
-            auto = http.post(workspace + "/chats", headers=headers, json={}).json()
-            auto_response = http.post(
-                f"{workspace}/chats/{auto['id']}/messages",
-                headers=headers,
-                json=question,
-            )
+            auto_response = http.post(auto_messages, headers=headers, json=question)
             assert auto_response.status_code == 201
             assert auto_response.json()["chat"]["title_source"] == "auto"
             assert auto_response.json()["chat"]["title"] == question["question"]
@@ -450,6 +461,24 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                         204,
                     )
                     assert http.get(source_url).status_code == 410
+
+                    def fail_purge(_lease):
+                        raise RuntimeError("test purge failure")
+
+                    with monkeypatch.context() as failed_purge:
+                        failed_purge.setattr(worker, "purge", fail_purge)
+                        assert worker.run_one()
+                    with engine.begin() as conn:
+                        retried = conn.execute(
+                            text("""
+                                UPDATE findocs.jobs SET run_after=now()
+                                WHERE document_id=:doc AND kind='purge_document'
+                                  AND status='queued' AND run_after > now()
+                                RETURNING attempts, last_error_code
+                                """),
+                            {"doc": UUID(document)},
+                        ).one()
+                    assert (retried.attempts, retried.last_error_code) == (1, "purge_failed")
                     assert worker.run_one()
                     worker.sweep(90)
                     ws_id, doc_id = UUID(account["personal_workspace_id"]), UUID(document)
@@ -613,6 +642,74 @@ def auth_test_settings(tmp_path):
         blob_dir=tmp_path / "blobs",
         max_users=500,
     )
+
+
+def test_parallel_upload_quota_reclaims_unpublished_blob(tmp_path, monkeypatch):
+    settings = auth_test_settings(tmp_path).model_copy(
+        update={"max_documents": 1, "min_free_disk_gb": 0}
+    )
+    publishing = Barrier(2)
+    ensure_dirs = LocalBlobStorage._ensure_parent_dirs
+
+    def synchronize_publish(storage, target):
+        publishing.wait(timeout=5)
+        ensure_dirs(storage, target)
+
+    monkeypatch.setattr(LocalBlobStorage, "_ensure_parent_dirs", synchronize_publish)
+    engine = create_db_engine(WORKER_DSN)
+    origin = {"origin": "http://localhost:5173"}
+    try:
+        with TestClient(
+            create_postgres_app(settings),
+            base_url="https://testserver",
+            client=isolated_test_peer(),
+        ) as http:
+            registered = http.post(
+                "/api/v1/auth/register",
+                headers=origin,
+                json={
+                    "email": f"quota-{uuid4()}@example.test",
+                    "display_name": "Автор",
+                    "password": "случайная строка для пароля 83",
+                },
+            )
+            assert registered.status_code == 201, registered.text
+            account = registered.json()
+            workspace = UUID(account["personal_workspace_id"])
+            documents = f"/api/v1/workspaces/{workspace}/documents"
+            headers = origin | {"x-csrf-token": account["csrf_token"]}
+
+            def upload(index):
+                return http.post(
+                    documents, headers=headers, files={"file": (f"{index}.txt", b"sample")}
+                )
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                accepted, rejected = sorted(pool.map(upload, range(2)), key=lambda r: r.status_code)
+            assert (accepted.status_code, rejected.status_code) == (202, 409), rejected.text
+            assert rejected.json()["error"]["code"] == "document_limit_reached"
+            assert rejected.json()["error"]["details"] == {"limit": 1, "used": 1}
+            assert len(http.get(documents).json()["items"]) == 1
+
+            with engine.begin() as conn:
+                discarded = conn.execute(
+                    text("""
+                        SELECT storage_key, not_before <= now() AS expired
+                        FROM findocs.blob_objects WHERE workspace_id=:ws AND state='pending'
+                        """),
+                    {"ws": workspace},
+                ).one()
+            abandoned_path = settings.blob_dir / discarded.storage_key
+            assert abandoned_path.is_file() and discarded.expired
+            gc = BlobGarbageCollector()
+            storage = LocalBlobStorage(settings.blob_dir)
+            assert gc.cleanup_batch(UnitOfWorkFactory(engine, engine), storage) >= 1
+            assert not abandoned_path.exists()
+            accepted_url = f"{documents}/{accepted.json()['id']}"
+            assert http.get(accepted_url + "/original").content == b"sample"
+            assert http.delete(accepted_url, headers=headers).status_code == 204
+    finally:
+        engine.dispose()
 
 
 def test_registration_and_login_throttle_boundaries(tmp_path):

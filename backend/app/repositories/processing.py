@@ -370,7 +370,7 @@ class PgProcessingRepository:
                 {"jid": lease.job_id, "err": error_code, "now": now},
             )
 
-            if lease.document_id is not None:
+            if lease.kind == "process_document" and lease.document_id is not None:
                 self._conn.execute(
                     text(
                         """

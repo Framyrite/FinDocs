@@ -15,6 +15,7 @@ from fastapi import APIRouter, File, Form, Query, Request, Response, UploadFile
 
 from app.api.alpha_http import ApiError
 from app.api.v1.cursors import CursorBinding, CursorKey, decode_cursor, encode_cursor
+from app.api.v1.documents_http import MAX_TXT_BYTES, original_range, txt_too_large
 from app.auth.alpha import Account, AuthService, now, timestamp
 from app.processing import (
     ContentTooLargeError,
@@ -279,9 +280,9 @@ def build_document_routes(
             raise ApiError(422, "validation_error", "Некорректное имя файла.")
         if not name.casefold().endswith(".txt"):
             raise ApiError(415, "unsupported_format", "Загрузи TXT-файл.")
-        data = await file.read(10 * 1024 * 1024 + 1)
-        if len(data) > 10 * 1024 * 1024:
-            raise ApiError(413, "payload_too_large", "Размер файла превышает 10 МиБ.")
+        data = await file.read(MAX_TXT_BYTES + 1)
+        if len(data) > MAX_TXT_BYTES:
+            raise txt_too_large()
         if not data:
             raise ApiError(422, "empty_file", "Файл пуст.")
         if b"\0" in data[:8192]:
@@ -302,10 +303,18 @@ def build_document_routes(
     @router.get(path + "/{document_id}/original", operation_id="downloadOriginal")
     async def download(request: Request, workspace_id: UUID, document_id: UUID):
         document = service.get(request.state.session.user_id, workspace_id, document_id)
+        data, status = document.original, 200
+        headers = {"Accept-Ranges": "bytes"}
+        if (requested := request.headers.get("range")) is not None:
+            start, end = original_range(requested, len(data))
+            headers["Content-Range"] = f"bytes {start}-{end - 1}/{len(data)}"
+            data, status = data[start:end], 206
         return Response(
-            document.original,
+            data,
+            status_code=status,
             media_type="application/octet-stream",
-            headers={
+            headers=headers
+            | {
                 "Content-Disposition": "attachment; filename=\"document.txt\"; filename*=UTF-8''"
                 + quote(document.name, safe=""),
                 "X-Content-Type-Options": "nosniff",

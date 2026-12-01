@@ -170,10 +170,9 @@ class LocalBlobStorage:
         cur = self._root
         for part in rel.parts:
             cur = cur / part
+            cur.mkdir(mode=_DIR_MODE, exist_ok=True)
             if cur.is_symlink():
                 raise StorageUnavailable("blob_symlink_forbidden", f"Обнаружен symlink: {cur}")
-            if not cur.exists():
-                cur.mkdir(mode=_DIR_MODE, exist_ok=False)
 
     @staticmethod
     def _fsync_dir(directory: Path) -> None:
@@ -284,6 +283,19 @@ class PgBlobRecordRepository:
             translate_db_error(exc)
         if res.rowcount == 0:
             raise NotFound("blob_record_not_pending", "Зарезервированный blob не найден.")
+
+    def expire_pending(self, key: BlobKey) -> None:
+        try:
+            self._conn.execute(
+                text("""
+                    UPDATE findocs.blob_objects
+                    SET not_before = now(), updated_at = now()
+                    WHERE storage_key = :storage_key AND state = 'pending'
+                    """),
+                {"storage_key": key.path()},
+            )
+        except DBAPIError as exc:
+            translate_db_error(exc)
 
     def schedule_delete(self, uow: Any, key: BlobKey, grace: timedelta) -> None:
         now = datetime.now(UTC)

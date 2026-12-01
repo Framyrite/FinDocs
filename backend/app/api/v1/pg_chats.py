@@ -460,8 +460,8 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
                 await asyncio.wait_for(semaphore.acquire(), timeout=5)
             except TimeoutError as exc:
                 raise ApiError(
-                    503,
-                    "service_unavailable",
+                    429,
+                    "too_many_requests",
                     "Очередь генерации занята.",
                     headers={"Retry-After": "5"},
                 ) from exc

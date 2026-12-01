@@ -58,6 +58,11 @@ def test_full_memory_vertical_and_isolation():
         _, unrelated = put_document(first, workspace, headers, "История средневековых городов.")
         assert second.get(doc_url + "/original").status_code == 404
         assert first.get(doc_url + "/original").content.decode() == text
+        partial = first.get(doc_url + "/original", headers={"Range": "bytes=-3"})
+        assert partial.status_code == 206 and partial.content == text.encode()[-3:]
+        invalid = first.get(doc_url + "/original", headers={"Range": "bytes=-0"})
+        assert invalid.status_code == 416
+        assert invalid.json()["error"]["code"] == "range_not_satisfiable"
 
         response = first.post(workspace + "/chats", json={"title": "Мой чат"}, headers=headers)
         assert response.status_code == 201, response.text

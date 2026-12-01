@@ -91,7 +91,11 @@ class Worker:
         if lease is None:
             return False
         if lease.kind == "purge_document":
-            self.purge(lease)
+            try:
+                self.purge(lease)
+            except Exception:
+                logger.warning("Purge failed for job %s", lease.job_id)
+                self.mark_failed(lease, "purge_failed", retryable=True)
             return True
 
         stopped, lost = Event(), Event()
@@ -128,22 +132,24 @@ class Worker:
                 "processing_failed",
             )
             if not lost.is_set():
-                try:
-                    with self.factory.begin_service() as uow:
-                        uow.processing.mark_failed(
-                            uow,
-                            lease,
-                            code,
-                            code == "processing_failed"
-                            or (code == "processing_timeout" and lease.attempt < 2),
-                        )
-                        uow.commit()
-                except LeaseLost:
-                    pass
+                self.mark_failed(
+                    lease,
+                    code,
+                    retryable=code == "processing_failed"
+                    or (code == "processing_timeout" and lease.attempt < 2),
+                )
         finally:
             stopped.set()
             heartbeat.join()
         return True
+
+    def mark_failed(self, lease, code, *, retryable):
+        try:
+            with self.factory.begin_service() as uow:
+                uow.processing.mark_failed(uow, lease, code, retryable)
+                uow.commit()
+        except LeaseLost:
+            logger.info("Worker lease lost for job %s", lease.job_id)
 
     def process(self, lease, lost):
         run_id = uuid4()
@@ -241,7 +247,7 @@ class Worker:
             uow.conn.execute(
                 text("""
                 UPDATE findocs.jobs SET status='succeeded', lease_token=NULL, lease_until=NULL,
-                    locked_by=NULL, updated_at=now() WHERE id=:job
+                    locked_by=NULL, finished_at=now(), updated_at=now() WHERE id=:job
                 """),
                 params,
             )

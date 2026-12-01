@@ -1,7 +1,7 @@
 """Alpha workspace and document endpoints backed by A2 repositories."""
 
 import hashlib
-import re
+import logging
 import unicodedata
 from datetime import datetime, timedelta
 from typing import Annotated, Literal
@@ -14,14 +14,16 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api.alpha_http import ApiError
 from app.api.v1.cursors import CursorBinding, decode_cursor, encode_cursor
+from app.api.v1.documents_http import MAX_TXT_BYTES, original_range, txt_too_large
 from app.api.v1.memory_documents import Status
 from app.api.v1.postgres import document_view, require_workspace, workspace_rows
 from app.auth.alpha import now, timestamp
 from app.domain.blobs import BlobKey, BlobStorage
 from app.domain.documents import DocumentLimits, DocumentQuery, NewDocument
+from app.domain.exceptions import BlobTooLarge, QuotaExceeded
 from app.repositories.uow import UnitOfWorkFactory
 
-MAX_UPLOAD = 10 * 1024 * 1024
+logger = logging.getLogger(__name__)
 
 
 def build_pg_document_routes(
@@ -116,27 +118,40 @@ def build_pg_document_routes(
             require_workspace(uow, user, workspace)
             uow.blobs.reserve(uow, key, workspace, timedelta(hours=1))
             uow.commit()
-        with storage.open_writer(key, MAX_UPLOAD) as writer:
-            writer.write(prefix)
-            while chunk := file.read(64 * 1024):
-                writer.write(chunk)
-            info = writer.finish()
-        with factory.begin(user) as uow:
-            ctx = require_workspace(uow, user, workspace)
-            record = uow.documents.create(
-                ctx,
-                NewDocument(document_id, workspace, None, user, name, "txt", info),
-                limits,
-            )
-            uow.audit.add(
-                actor_user_id=user,
-                workspace_id=workspace,
-                action="document.uploaded",
-                target_type="document",
-                target_id=record.id,
-                request_id=request_id,
-            )
-            uow.commit()
+        try:
+            with storage.open_writer(key, MAX_TXT_BYTES) as writer:
+                writer.write(prefix)
+                while chunk := file.read(64 * 1024):
+                    writer.write(chunk)
+                info = writer.finish()
+        except BlobTooLarge as exc:
+            raise txt_too_large() from exc
+        try:
+            with factory.begin(user) as uow:
+                ctx = require_workspace(uow, user, workspace)
+                record = uow.documents.create(
+                    ctx,
+                    NewDocument(document_id, workspace, None, user, name, "txt", info),
+                    limits,
+                )
+                uow.audit.add(
+                    actor_user_id=user,
+                    workspace_id=workspace,
+                    action="document.uploaded",
+                    target_type="document",
+                    target_id=record.id,
+                    request_id=request_id,
+                )
+                uow.commit()
+        except QuotaExceeded:
+            # Finalization rolled back. The unpublished file can be collected on the next sweep.
+            try:
+                with factory.begin(user) as uow:
+                    uow.blobs.expire_pending(key)
+                    uow.commit()
+            except Exception:
+                logger.warning("Could not expedite GC for rejected upload %s", document_id)
+            raise
         return document_view(record)
 
     @router.post(path, operation_id="uploadDocument", status_code=202)
@@ -153,8 +168,8 @@ def build_pg_document_routes(
             raise ApiError(422, "validation_error", "Некорректное имя файла.")
         if not name.casefold().endswith(".txt"):
             raise ApiError(415, "unsupported_format", "Загрузи TXT-файл.")
-        if file.size and file.size > MAX_UPLOAD:
-            raise ApiError(413, "payload_too_large", "Размер файла превышает 10 МиБ.")
+        if file.size is not None and file.size > MAX_TXT_BYTES:
+            raise txt_too_large()
         return await run_in_threadpool(
             persist_upload,
             request.state.session.user_id,
@@ -197,20 +212,7 @@ def build_pg_document_routes(
             status = 200
             blob = storage.open(key)
         else:
-            match = re.fullmatch(r"bytes=([0-9]{0,20})-([0-9]{0,20})", requested)
-            if match and any(match.groups()):
-                first, last = match.groups()
-                start = int(first) if first else max(0, size - int(last))
-                end = min(size, int(last) + 1) if first and last else size
-            else:
-                start = end = 0
-            if not 0 <= start < end <= size:
-                raise ApiError(
-                    416,
-                    "invalid_range",
-                    "Диапазон недоступен.",
-                    headers={"Content-Range": f"bytes */{size}"},
-                )
+            start, end = original_range(requested, size)
             status = 206
             headers["Content-Range"] = f"bytes {start}-{end - 1}/{size}"
             size = end - start
