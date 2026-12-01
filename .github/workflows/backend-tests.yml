@@ -121,12 +121,12 @@ jobs:
           psql -v ON_ERROR_STOP=1 -d postgres -c "DROP DATABASE IF EXISTS findocs" -c "CREATE DATABASE findocs"
           psql -v ON_ERROR_STOP=1 -d findocs -f ../docs/mvp2.0/sql/00_bootstrap.sql
           alembic upgrade head
-          alembic current | grep -q "0003_alpha_runtime"
+          alembic current | grep -q "0004_runtime_mode"
           psql -v ON_ERROR_STOP=1 -d findocs -tAc "SELECT to_regclass('findocs.users'), to_regclass('findocs.chats')" | grep -qx "findocs.users|findocs.chats"
           alembic downgrade base
           psql -v ON_ERROR_STOP=1 -d findocs -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'findocs' AND table_name IN ('users', 'chats')" | grep -qx "0"
           alembic upgrade head
-          alembic current | grep -q "0003_alpha_runtime"
+          alembic current | grep -q "0004_runtime_mode"
           psql -v ON_ERROR_STOP=1 -d findocs -tAc "SELECT to_regclass('findocs.users'), to_regclass('findocs.chats')" | grep -qx "findocs.users|findocs.chats"
 
       - name: Download tokenizer for PostgreSQL Alpha tests

@@ -26,9 +26,10 @@ def create_alpha_app(
     resolve_session: SessionResolver = unavailable_session,
     routes: tuple[APIRouter, ...] = (),
     lifespan=None,
+    local_legacy_guard=None,
 ) -> FastAPI:
     config = AlphaSettings() if settings is None else settings
-    if config.auth_mode == "legacy_single_user":
+    if config.auth_mode == "legacy_single_user" and local_legacy_guard is None:
         raise ValueError("Для legacy_single_user нужна отдельная БД с проверенным маркером режима.")
 
     async def probe_llm() -> bool:
@@ -66,7 +67,7 @@ def create_alpha_app(
     application.include_router(
         build_health_router(check_persistence, check_llm if check_llm is not None else probe_llm)
     )
-    guard = build_route_guard(config.allowed_origins, resolve_session)
+    guard = local_legacy_guard or build_route_guard(config.allowed_origins, resolve_session)
     v1 = APIRouter(prefix="/api/v1", dependencies=[Depends(guard)])
     for router in routes:
         v1.include_router(router)

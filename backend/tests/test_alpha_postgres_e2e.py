@@ -256,6 +256,12 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
             }
             auto = http.post(workspace + "/chats", headers=headers, json={}).json()
             auto_messages = f"{workspace}/chats/{auto['id']}/messages"
+            too_long = http.post(
+                messages, headers=headers, json=question | {"question": "я" * 2001}
+            )
+            assert too_long.status_code == 422
+            assert too_long.json()["error"]["code"] == "question_too_long"
+            assert too_long.json()["error"]["details"] == {"max_length": 2000}
             with ThreadPoolExecutor(max_workers=2) as pool:
                 pending = pool.submit(http.post, messages, headers=headers, json=question)
                 try:
@@ -712,6 +718,37 @@ def test_parallel_upload_quota_reclaims_unpublished_blob(tmp_path, monkeypatch):
         engine.dispose()
 
 
+def test_login_switches_account_and_revokes_incoming_session(tmp_path):
+    origin = {"origin": "http://localhost:5173"}
+    password = "случайная строка для пароля 83"
+    with TestClient(
+        create_postgres_app(auth_test_settings(tmp_path)),
+        base_url="https://testserver",
+        client=isolated_test_peer(),
+    ) as http:
+        accounts = []
+        for _ in range(2):
+            email = f"switch-{uuid4()}@example.test"
+            created = http.post(
+                "/api/v1/auth/register",
+                headers=origin,
+                json={"email": email, "display_name": "Автор", "password": password},
+            )
+            assert created.status_code == 201, created.text
+            accounts.append(email)
+        old_token = http.cookies.get(SESSION_COOKIE)
+        signed = http.post(
+            "/api/v1/auth/login", headers=origin, json={"email": accounts[0], "password": password}
+        )
+        assert signed.status_code == 200, signed.text
+        assert http.get("/api/v1/auth/me").status_code == 200
+        http.cookies.clear()
+        http.cookies.set(SESSION_COOKIE, old_token)
+        expired = http.get("/api/v1/auth/me")
+        assert expired.status_code == 401
+        assert expired.json()["error"]["code"] == "session_expired"
+
+
 def test_registration_and_login_throttle_boundaries(tmp_path):
     origin = {"origin": "http://localhost:5173"}
     suffix = uuid4()
@@ -743,6 +780,7 @@ def test_registration_and_login_throttle_boundaries(tmp_path):
             assert wrong.status_code == 401, wrong.text
         blocked = http.post("/api/v1/auth/login", headers=origin, json=login)
         assert blocked.status_code == 429
+        assert blocked.json()["error"]["code"] == "too_many_requests"
         assert int(blocked.headers["Retry-After"]) > 0
 
 

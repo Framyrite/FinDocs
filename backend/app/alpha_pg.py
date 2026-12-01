@@ -30,13 +30,14 @@ from app.domain.exceptions import (
     StorageUnavailable,
     VersionConflict,
 )
+from app.legacy import database_owner, legacy_guard
 from app.llm.mock import MockLLM
 from app.llm.ollama import OllamaLLMAdapter
 from app.repositories.blobs import LocalBlobStorage
 from app.repositories.db import create_db_engine
 from app.repositories.uow import UnitOfWorkFactory
 
-REVISION = "0003_alpha_runtime"
+REVISION = "0004_runtime_mode"
 
 
 def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
@@ -45,6 +46,11 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
         raise ValueError("Требуются FINDOCS_DATABASE_URL и FINDOCS_CURSOR_SECRET.")
     app_engine = create_db_engine(config.database_url.get_secret_value())
     factory = UnitOfWorkFactory(app_engine)
+    try:
+        owner = database_owner(factory, config.auth_mode)
+    except Exception:
+        app_engine.dispose()
+        raise
     storage = LocalBlobStorage(config.blob_dir, min_free_bytes=config.min_free_disk_gb * 1024**3)
     auth = PgAuth(factory, config)
     secret = config.cursor_secret.get_secret_value().encode()
@@ -83,8 +89,9 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
         check_persistence=check_persistence,
         resolve_session=auth.resolve,
         lifespan=lifespan,
+        local_legacy_guard=legacy_guard(owner, config.allowed_origins) if owner else None,
         routes=(
-            build_pg_auth_routes(auth),
+            *((build_pg_auth_routes(auth),) if owner is None else ()),
             build_pg_document_routes(factory, storage, limits, secret),
             build_pg_chat_routes(factory, storage, llm, secret, config.llm_max_concurrency),
         ),

@@ -132,7 +132,7 @@ class PgAuth:
         if state is not None and state.is_locked(current):
             raise ApiError(
                 429,
-                "rate_limited",
+                "too_many_requests",
                 "Слишком много запросов.",
                 headers={
                     "Retry-After": str(max(1, int((state.locked_until - current).total_seconds())))
@@ -366,8 +366,8 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
                     or fresh.password_hash != user.password_hash
                 ):
                     raise ApiError(401, "invalid_credentials", "Неверный email или пароль.")
-                if old and old.user_id == user.id:
-                    uow.sessions.revoke(old.id, user_id=user.id, reason="logout", now=now())
+                if old is not None:
+                    uow.sessions.revoke(old.id, user_id=old.user_id, reason="logout", now=now())
                 rows = workspace_rows(uow, user.id)
                 if not rows:
                     raise ApiError(503, "service_unavailable", "Личное пространство недоступно.")

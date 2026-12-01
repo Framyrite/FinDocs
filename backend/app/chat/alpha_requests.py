@@ -55,7 +55,9 @@ class NormalizedQuestion:
 
 def normalize_question(question: str, scope: Scope | None, use_history: bool) -> NormalizedQuestion:
     question = question.strip()
-    if not 1 <= len(question) <= 2000 or type(use_history) is not bool:
+    if len(question) > 2000:
+        raise ScopeInputError("question_too_long", "Вопрос длиннее 2000 символов.")
+    if not question or type(use_history) is not bool:
         raise ScopeInputError("validation_error", "Некорректные параметры вопроса.")
     if scope is None:
         raise ScopeInputError("scope_required", "Выбери область поиска.")

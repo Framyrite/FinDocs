@@ -206,7 +206,12 @@ class MemoryChats:
         try:
             request = normalize_question(body.question, scope, body.use_history)
         except ScopeInputError as exc:
-            raise ApiError(422, exc.code, str(exc)) from exc
+            raise ApiError(
+                422,
+                exc.code,
+                str(exc),
+                details={"max_length": 2000} if exc.code == "question_too_long" else None,
+            ) from exc
 
         key = body.client_message_id
         row = chat.exchanges.get(key)

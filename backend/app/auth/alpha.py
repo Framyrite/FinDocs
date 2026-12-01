@@ -78,7 +78,10 @@ class MemoryAuthRepository:
         if len(window) >= capacity:
             delay = max(1, int((window[0] - until).total_seconds()) + 1)
             raise ApiError(
-                429, "rate_limited", "Слишком много запросов.", headers={"Retry-After": str(delay)}
+                429,
+                "too_many_requests",
+                "Слишком много запросов.",
+                headers={"Retry-After": str(delay)},
             )
         window.append(current)
 
@@ -114,7 +117,7 @@ class AuthService:
             await asyncio.wait_for(self.slots.acquire(), timeout=5)
         except TimeoutError as exc:
             raise ApiError(
-                429, "rate_limited", "Повтори запрос позже.", headers={"Retry-After": "5"}
+                429, "too_many_requests", "Повтори запрос позже.", headers={"Retry-After": "5"}
             ) from exc
         task = asyncio.create_task(asyncio.to_thread(function, *args))
         task.add_done_callback(lambda _: self.slots.release())
