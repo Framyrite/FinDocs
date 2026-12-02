@@ -53,7 +53,7 @@ def create_alpha_app(
 
     application = FastAPI(
         title="FinDocs API",
-        version="1.0.0-draft.3",
+        version="1.0.0-draft.4",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
