@@ -16,7 +16,7 @@
 
 | Поле | Значение |
 |---|---|
-| Версия контракта | `1.0.0-draft.3` |
+| Версия контракта | `1.0.0-draft.4` |
 | Статус | решения №1–24 Максима учтены. Контракты замораживаются по инкрементам (раздел 13) |
 | Согласуют | API — Максим и Аня; внутренние типы слоя хранения — Максим и Артём; целостность — Влад |
 
@@ -163,7 +163,7 @@
 | `insufficient_storage` | 507 | на сервере свободного места меньше `FINDOCS_MIN_FREE_DISK_GB` | — | позже |
 | `llm_unavailable` | 503 | Ollama недоступна | `assistant_message_id` | да, тем же `client_message_id` |
 | `llm_timeout` | 504 | генерация превысила `FINDOCS_LLM_TIMEOUT_SECONDS` | `assistant_message_id` | да |
-| `service_unavailable` | 503 | БД или хранилище недоступны | — | да |
+| `service_unavailable` | 503 | БД или хранилище недоступны; исходная попытка генерации прервана sweeper и остаётся failed | `assistant_message_id` для прерванной попытки | да, для генерации тем же `client_message_id` |
 | `internal_error` | 500 | непредвиденная ошибка | — | да |
 
 **Ошибки обработки документа.** Это не HTTP-ответ, а сохранённое значение в `Document.error_code` / `operation.error_code`. Поле `error_message` всегда на русском (закрывает minor-дефект №2 TXT-MVP):
@@ -244,7 +244,7 @@ stateDiagram-v2
 - **T1** (короткая транзакция): `SELECT ... FROM chats WHERE id = :chat FOR UPDATE`. Проверяется отсутствие `pending` (это же гарантирует уникальный индекс → `chat_busy`). Из `next_seq` выделяются `seq` и `seq + 1`, вставляются вопрос и заготовка ответа `pending` с новым `generation_attempt`. Коммит. На время LLM блокировки не держатся.
 - **Генерация** (вне транзакции): разрешение scope, отбор истории (7.5), поиск, LLM.
 - **T2:** `SELECT 1 FROM documents WHERE id = ANY(:context_doc_ids) AND deleted_at IS NULL FOR SHARE`. Число строк должно совпасть с числом документов контекста этой генерации и использованных пар истории. Затем `UPDATE chat_messages ... WHERE id = :a AND generation_attempt = :token AND generation_status = 'pending'`, вставка контекста и источников.
-- **Sweeper** переводит `pending` старше `FINDOCS_LLM_TIMEOUT_SECONDS + 60 с` в `failed/generation_interrupted`.
+- **Sweeper** переводит `pending` старше `FINDOCS_LLM_TIMEOUT_SECONDS + 60 с` в `failed/generation_interrupted`. Если результат исходной попытки поступил после этого и сообщение всё ещё `failed`, исходный HTTP-запрос возвращает `503 service_unavailable` с `details.assistant_message_id`. Клиент может повторить запрос с тем же `client_message_id`.
 - Семафор генераций `FINDOCS_LLM_MAX_CONCURRENCY` работает внутри процесса. API в MVP 2.0 — один процесс uvicorn, поэтому семафор глобален. При переходе на несколько процессов он заменяется слотами advisory-lock PostgreSQL. Контракт API от этого не меняется.
 
 ### 7.4. Скрытие ответов при удалении документа (решение №14)

@@ -63,7 +63,13 @@ class PgChatRepository:
         self._conn = conn
 
     def create_chat(
-        self, uow: Any, ctx: AccessContext, *, chat_id: UUID, title: str = "Новый чат"
+        self,
+        uow: Any,
+        ctx: AccessContext,
+        *,
+        chat_id: UUID,
+        title: str = "Новый чат",
+        title_source: Literal["default", "user"] = "default",
     ) -> ChatRecord:
         now = datetime.now(UTC)
         try:
@@ -74,7 +80,7 @@ class PgChatRepository:
                         id, workspace_id, owner_id, title, title_source, status,
                         next_seq, created_at, updated_at, version
                     ) VALUES (
-                        :id, :ws, :owner, :title, 'default', 'active',
+                        :id, :ws, :owner, :title, :title_source, 'active',
                         1, :now, :now, 1
                     )
                     RETURNING *, false AS generating
@@ -85,6 +91,7 @@ class PgChatRepository:
                     "ws": ctx.workspace_id,
                     "owner": ctx.user_id,
                     "title": title,
+                    "title_source": title_source,
                     "now": now,
                 },
             ).one()
@@ -475,7 +482,7 @@ class PgChatRepository:
             self._conn.execute(
                 text(
                     "UPDATE findocs.chats SET next_seq = :next_seq, updated_at = :now, "
-                    "last_message_at = :now WHERE id = :cid"
+                    "last_message_at = :now, version = version + 1 WHERE id = :cid"
                 ),
                 {"next_seq": seq + 2, "now": now, "cid": chat_id},
             )
@@ -549,6 +556,7 @@ class PgChatRepository:
             ),
             {"attempt": attempt, "now": now, "aid": pair.aid},
         )
+        self._touch_generation_chat(chat_id, now)
         return GenerationTicket(
             user_message_id=pair.uid,
             assistant_message_id=pair.aid,
@@ -638,6 +646,9 @@ class PgChatRepository:
                 ).scalars()
             )
             if len(alive_ids) != len(ctx_doc_ids):
+                chat_id = self._lock_generation_chat(ticket)
+                if chat_id is None:
+                    return CompleteOutcome.STALE
                 res = self._conn.execute(
                     text(
                         """
@@ -655,6 +666,8 @@ class PgChatRepository:
                     ),
                     {"aid": ticket.assistant_message_id, "attempt": ticket.attempt, "now": now},
                 )
+                if res.rowcount:
+                    self._touch_generation_chat(chat_id, now)
                 return (
                     CompleteOutcome.STALE if res.rowcount == 0 else CompleteOutcome.CONTEXT_CHANGED
                 )
@@ -762,7 +775,8 @@ class PgChatRepository:
 
             self._conn.execute(
                 text(
-                    "UPDATE findocs.chats SET last_message_at = :now, updated_at = :now "
+                    "UPDATE findocs.chats SET last_message_at = :now, updated_at = :now, "
+                    "version = version + 1 "
                     "WHERE id = :cid"
                 ),
                 {"now": now, "cid": row.chat_id},
@@ -772,10 +786,31 @@ class PgChatRepository:
 
         return CompleteOutcome.STORED
 
+    def _lock_generation_chat(self, ticket: GenerationTicket) -> UUID | None:
+        return self._conn.execute(
+            text("""
+                SELECT id FROM findocs.chats
+                WHERE id = (SELECT chat_id FROM findocs.chat_messages WHERE id = :aid)
+                FOR UPDATE
+            """),
+            {"aid": ticket.assistant_message_id},
+        ).scalar_one_or_none()
+
+    def _touch_generation_chat(self, chat_id: UUID, now: datetime) -> None:
+        self._conn.execute(
+            text(
+                "UPDATE findocs.chats SET updated_at = :now, version = version + 1 WHERE id = :cid"
+            ),
+            {"cid": chat_id, "now": now},
+        )
+
     def fail_generation(
         self, uow: Any, ctx: AccessContext, ticket: GenerationTicket, error_code: str
     ) -> CompleteOutcome:
         now = datetime.now(UTC)
+        chat_id = self._lock_generation_chat(ticket)
+        if chat_id is None:
+            return CompleteOutcome.STALE
         res = self._conn.execute(
             text(
                 """
@@ -798,11 +833,14 @@ class PgChatRepository:
                 "attempt": ticket.attempt,
             },
         )
+        if res.rowcount:
+            self._touch_generation_chat(chat_id, now)
         return CompleteOutcome.STALE if res.rowcount == 0 else CompleteOutcome.STORED
 
     def list_messages(
         self, uow: Any, ctx: AccessContext, chat_id: UUID, limit: int, before: CursorKey | None
     ) -> Page[MessageView]:
+        self.get_chat(uow, ctx, chat_id)
         where = ["m.chat_id = :cid", "m.workspace_id = :ws", "c.owner_id = :owner"]
         params: dict[str, Any] = {
             "cid": chat_id,
@@ -830,6 +868,25 @@ class PgChatRepository:
             CursorKey(sort_value=items[0].seq, id=items[0].id) if has_more and items else None
         )
         return Page(items=items, next_key=next_key, total=None)
+
+    def source_context(self, source: SourceView) -> dict[str, str] | None:
+        row = self._conn.execute(
+            text("""
+                SELECT b.position,
+                    (SELECT content FROM findocs.document_blocks
+                     WHERE run_id = b.run_id AND position < b.position
+                     ORDER BY position DESC LIMIT 1) AS before,
+                    (SELECT content FROM findocs.document_blocks
+                     WHERE run_id = b.run_id AND position > b.position
+                     ORDER BY position LIMIT 1) AS after
+                FROM findocs.document_blocks b
+                WHERE b.id = :block AND b.run_id = :run AND b.document_id = :doc
+            """),
+            {"block": source.block_id, "run": source.run_id, "doc": source.document_id},
+        ).one_or_none()
+        if row is None:
+            return None
+        return {"before": (row.before or "")[-1500:], "after": (row.after or "")[:1500]}
 
     def get_source(
         self, uow: Any, ctx: AccessContext, chat_id: UUID, message_id: UUID, source_id: UUID

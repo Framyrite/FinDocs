@@ -10,6 +10,7 @@ sqlalchemy==2.0.58
 alembic==1.14.1
 psycopg[binary]==3.2.13
 pyyaml==6.0.3
+email-validator==2.2.0
 
 # Transitive dependencies pinned to the versions used for verification.
 annotated-doc==0.0.5
@@ -27,3 +28,10 @@ python-dotenv==1.2.4
 starlette==1.7.0
 typing-inspection==0.4.4
 typing-extensions==4.16.0
+
+# Alpha password hashing.
+argon2-cffi==25.1.0
+argon2-cffi-bindings==26.2.0
+cffi==2.1.1
+dnspython==2.7.0
+pycparser==3.12

@@ -23,6 +23,14 @@ def _default_max_attempts(kind: JobKind) -> int:
     return 5 if kind in ("purge_document", "purge_workspace") else 3
 
 
+def _set_statement_timeout(conn: Connection, milliseconds: int | None) -> None:
+    if milliseconds is not None:
+        conn.execute(
+            text("SELECT set_config('statement_timeout', :timeout, true)"),
+            {"timeout": f"{milliseconds}ms"},
+        )
+
+
 class PgJobRepository:
     """Очередь задач PostgreSQL с fencing-арендой (claim/heartbeat/reap — own tx)."""
 
@@ -79,7 +87,13 @@ class PgJobRepository:
             translate_db_error(exc)
         return job_id
 
-    def claim(self, worker_id: str, kinds: frozenset[JobKind]) -> JobLease | None:
+    def claim(
+        self,
+        worker_id: str,
+        kinds: frozenset[JobKind],
+        *,
+        statement_timeout_ms: int | None = None,
+    ) -> JobLease | None:
         if not kinds:
             return None
         now = datetime.now(UTC)
@@ -87,6 +101,7 @@ class PgJobRepository:
         lease_until = now + self._lease_ttl
 
         def _run(conn: Connection) -> JobLease | None:
+            _set_statement_timeout(conn, statement_timeout_ms)
             row = conn.execute(
                 text(
                     """
@@ -141,28 +156,64 @@ class PgJobRepository:
                 return _run(conn)
         return _run(self._conn)
 
-    def heartbeat(self, lease: JobLease) -> bool:
-        now = datetime.now(UTC)
-        new_until = now + self._lease_ttl
+    def defer_after_lock(self, lease: JobLease) -> None:
+        # The timed-out transaction rolled back. Keep the attempt available for a retry.
+        self._conn.execute(
+            text("""
+                WITH locked AS MATERIALIZED (
+                    SELECT id FROM findocs.jobs
+                    WHERE id = :id AND lease_token = :token AND status = 'running'
+                    FOR UPDATE SKIP LOCKED
+                )
+                UPDATE findocs.jobs j
+                SET status = CASE WHEN cancel_requested THEN 'cancelled' ELSE 'queued' END,
+                    attempts = CASE WHEN cancel_requested THEN attempts ELSE attempts - 1 END,
+                    finished_at = CASE WHEN cancel_requested THEN clock_timestamp() END,
+                    run_after = clock_timestamp() + interval '30 seconds',
+                    lease_token = NULL, lease_until = NULL, locked_by = NULL,
+                    updated_at = clock_timestamp()
+                FROM locked
+                WHERE j.id = locked.id AND j.lease_until > clock_timestamp()
+            """),
+            {"id": lease.job_id, "token": lease.lease_token},
+        )
 
+    def is_active(self, lease: JobLease) -> bool:
+        return self._conn.execute(
+            text("""
+                SELECT EXISTS (
+                    SELECT 1 FROM findocs.jobs
+                    WHERE id = :jid AND lease_token = :token
+                      AND status = 'running' AND lease_until > clock_timestamp()
+                      AND NOT cancel_requested
+                )
+            """),
+            {"jid": lease.job_id, "token": lease.lease_token},
+        ).scalar_one()
+
+    def heartbeat(self, lease: JobLease, *, statement_timeout_ms: int | None = None) -> bool:
         def _run(conn: Connection) -> bool:
+            _set_statement_timeout(conn, statement_timeout_ms)
             res = conn.execute(
                 text(
                     """
-                    UPDATE findocs.jobs
-                    SET lease_until = :new_until, updated_at = :now
-                    WHERE id = :jid
-                      AND lease_token = :token
-                      AND status = 'running'
-                      AND lease_until > :now
-                      AND cancel_requested = false
+                    WITH locked AS MATERIALIZED (
+                        SELECT id FROM findocs.jobs
+                        WHERE id = :jid AND lease_token = :token
+                          AND status = 'running' AND NOT cancel_requested
+                        FOR UPDATE
+                    )
+                    UPDATE findocs.jobs j
+                    SET lease_until = clock_timestamp() + :lease_ttl,
+                        updated_at = clock_timestamp()
+                    FROM locked
+                    WHERE j.id = locked.id AND j.lease_until > clock_timestamp()
                     """
                 ),
                 {
                     "jid": lease.job_id,
                     "token": lease.lease_token,
-                    "new_until": new_until,
-                    "now": now,
+                    "lease_ttl": self._lease_ttl,
                 },
             )
             return res.rowcount > 0
@@ -172,30 +223,70 @@ class PgJobRepository:
                 return _run(conn)
         return _run(self._conn)
 
-    def reap_expired(self, limit: int = 100) -> int:
-        now = datetime.now(UTC)
+    def reap_expired(self, limit: int = 100, *, statement_timeout_ms: int | None = None) -> int:
+        count, _ = self.reap_expired_page(limit, statement_timeout_ms=statement_timeout_ms)
+        return count
 
-        def _run(conn: Connection) -> int:
+    def reap_expired_page(
+        self,
+        limit: int = 100,
+        *,
+        after: tuple[datetime, UUID] | None = None,
+        statement_timeout_ms: int | None = None,
+    ) -> tuple[int, tuple[datetime, UUID] | None]:
+        if limit <= 0:
+            return 0, None
+        now = datetime.now(UTC)
+        scan_limit = limit + 100
+        cursor_time, cursor_id = after or (None, None)
+
+        def _run(conn: Connection) -> tuple[int, tuple[datetime, UUID] | None]:
+            _set_statement_timeout(conn, statement_timeout_ms)
             candidates = conn.execute(
                 text(
                     """
-                    SELECT id, document_id
+                    SELECT id, document_id, lease_until
                     FROM findocs.jobs
                     WHERE status = 'running' AND lease_until <= :now
-                    ORDER BY lease_until ASC
-                    LIMIT :limit
+                      AND (CAST(:cursor_time AS timestamptz) IS NULL
+                           OR (lease_until, id) > (:cursor_time, :cursor_id))
+                    ORDER BY lease_until, id
+                    LIMIT :scan_limit
                     """
                 ),
-                {"now": now, "limit": limit},
+                {
+                    "now": now,
+                    "scan_limit": scan_limit,
+                    "cursor_time": cursor_time,
+                    "cursor_id": cursor_id,
+                },
             ).all()
 
             count = 0
+            cursor = None
             for cand in candidates:
+                if count >= limit:
+                    return count, cursor
+                cursor = cand.lease_until, cand.id
                 if cand.document_id is not None:
-                    conn.execute(
-                        text("SELECT id FROM findocs.documents WHERE id = :doc_id FOR UPDATE"),
+                    locked = conn.execute(
+                        text(
+                            "SELECT id FROM findocs.documents WHERE id = :doc_id "
+                            "FOR UPDATE SKIP LOCKED"
+                        ),
                         {"doc_id": cand.document_id},
-                    )
+                    ).one_or_none()
+                    if (
+                        locked is None
+                        and conn.execute(
+                            text("SELECT 1 FROM findocs.documents WHERE id = :doc_id"),
+                            {"doc_id": cand.document_id},
+                        ).first()
+                        is not None
+                    ):
+                        # A busy document must not block other jobs. A missing document
+                        # still allows the orphaned job to be reaped.
+                        continue
                 r = conn.execute(
                     text(
                         """
@@ -271,7 +362,7 @@ class PgJobRepository:
                                         ELSE status
                                     END,
                                     error_code = CASE
-                                        WHEN active_run_id IS NULL THEN 'lease_expired'
+                                        WHEN active_run_id IS NULL THEN 'processing_failed'
                                         ELSE error_code
                                     END,
                                     reprocess_state = CASE
@@ -279,16 +370,18 @@ class PgJobRepository:
                                         ELSE NULL
                                     END,
                                     reprocess_error_code = CASE
-                                        WHEN active_run_id IS NOT NULL THEN 'lease_expired'
+                                        WHEN active_run_id IS NOT NULL THEN 'processing_failed'
                                         ELSE NULL
                                     END,
+                                    version = version + 1,
                                     updated_at = :now
                                 WHERE id = :doc_id AND deleted_at IS NULL
                                 """
                             ),
                             {"doc_id": r.document_id, "now": now},
                         )
-            return count
+            # Rotate back once the end is reached so skipped rows can be retried.
+            return count, cursor if len(candidates) == scan_limit else None
 
         if self._worker_engine is not None:
             with self._worker_engine.begin() as conn:

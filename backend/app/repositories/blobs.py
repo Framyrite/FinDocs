@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import io
+import logging
 import os
+import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -14,11 +17,23 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError
 
 from app.domain.blobs import BlobInfo, BlobKey
-from app.domain.exceptions import BlobTooLarge, NotFound, StorageUnavailable
+from app.domain.exceptions import BlobTooLarge, InsufficientStorage, NotFound, StorageUnavailable
 from app.repositories.errors import translate_db_error
 
 _DIR_MODE = 0o700
 _FILE_MODE = 0o600
+logger = logging.getLogger(__name__)
+
+
+def _disk_full(reason: str) -> InsufficientStorage:
+    logger.warning("Недостаточно места в файловом хранилище: %s", reason)
+    return InsufficientStorage("insufficient_storage", "На сервере недостаточно свободного места.")
+
+
+def _write_error(exc: OSError, code: str) -> StorageUnavailable:
+    if exc.errno == errno.ENOSPC:
+        return _disk_full("ENOSPC")
+    return StorageUnavailable(code, str(exc))
 
 
 class _RangeFile(io.RawIOBase):
@@ -54,13 +69,13 @@ class LocalBlobWriter:
         self._max_bytes = max_bytes
         self._target = storage._resolve_safe_path(key)
         self._tmp_dir = storage._root / "_tmp"
-        self._tmp_dir.mkdir(mode=_DIR_MODE, parents=True, exist_ok=True)
         self._tmp_path = self._tmp_dir / f"{uuid4().hex}.part"
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         try:
+            self._tmp_dir.mkdir(mode=_DIR_MODE, parents=True, exist_ok=True)
             self._fd: int | None = os.open(self._tmp_path, flags, _FILE_MODE)
         except OSError as exc:
-            raise StorageUnavailable("blob_open_failed", str(exc)) from exc
+            raise _write_error(exc, "blob_open_failed") from exc
         self._hasher = hashlib.sha256()
         self._size = 0
         self._finished = False
@@ -83,9 +98,13 @@ class LocalBlobWriter:
             self.abort()
             raise BlobTooLarge("payload_too_large", "Превышен максимальный размер файла.")
         view = memoryview(data)
-        while view:
-            written = os.write(self._fd, view)
-            view = view[written:]
+        try:
+            while view:
+                written = os.write(self._fd, view)
+                view = view[written:]
+        except OSError as exc:
+            self.abort()
+            raise _write_error(exc, "blob_write_failed") from exc
         self._hasher.update(data)
         self._size = new_size
 
@@ -104,7 +123,7 @@ class LocalBlobWriter:
             return BlobInfo(key=self._key, size_bytes=self._size, sha256=self._hasher.digest())
         except OSError as exc:
             self.abort()
-            raise StorageUnavailable("blob_write_failed", str(exc)) from exc
+            raise _write_error(exc, "blob_write_failed") from exc
 
     def abort(self) -> None:
         if self._aborted or self._finished:
@@ -121,10 +140,17 @@ class LocalBlobWriter:
 class LocalBlobStorage:
     """Локальное файловое хранилище с защитой от symlink-атак и атомарным rename."""
 
-    def __init__(self, root_dir: Path | str) -> None:
+    def __init__(self, root_dir: Path | str, *, min_free_bytes: int = 0) -> None:
         root = Path(root_dir)
         root.mkdir(mode=_DIR_MODE, parents=True, exist_ok=True)
         self._root = root.resolve(strict=True)
+        self._min_free_bytes = min_free_bytes
+
+    def is_available(self) -> bool:
+        try:
+            return self._root.is_dir() and os.access(self._root, os.R_OK | os.W_OK | os.X_OK)
+        except OSError:
+            return False
 
     def _ensure_no_symlink_components(self, path: Path) -> None:
         rel = path.relative_to(self._root)
@@ -150,10 +176,9 @@ class LocalBlobStorage:
         cur = self._root
         for part in rel.parts:
             cur = cur / part
+            cur.mkdir(mode=_DIR_MODE, exist_ok=True)
             if cur.is_symlink():
                 raise StorageUnavailable("blob_symlink_forbidden", f"Обнаружен symlink: {cur}")
-            if not cur.exists():
-                cur.mkdir(mode=_DIR_MODE, exist_ok=False)
 
     @staticmethod
     def _fsync_dir(directory: Path) -> None:
@@ -164,6 +189,13 @@ class LocalBlobStorage:
             os.close(fd)
 
     def open_writer(self, key: BlobKey, max_bytes: int) -> LocalBlobWriter:
+        if self._min_free_bytes:
+            try:
+                free_bytes = shutil.disk_usage(self._root).free
+            except OSError as exc:
+                raise _write_error(exc, "blob_disk_usage_failed") from exc
+            if free_bytes < self._min_free_bytes:
+                raise _disk_full(f"свободно {free_bytes} байт, порог {self._min_free_bytes}")
         return LocalBlobWriter(self, key, max_bytes)
 
     def open(self, key: BlobKey) -> BinaryIO:
@@ -257,6 +289,19 @@ class PgBlobRecordRepository:
             translate_db_error(exc)
         if res.rowcount == 0:
             raise NotFound("blob_record_not_pending", "Зарезервированный blob не найден.")
+
+    def expire_pending(self, key: BlobKey) -> None:
+        try:
+            self._conn.execute(
+                text("""
+                    UPDATE findocs.blob_objects
+                    SET not_before = now(), updated_at = now()
+                    WHERE storage_key = :storage_key AND state = 'pending'
+                    """),
+                {"storage_key": key.path()},
+            )
+        except DBAPIError as exc:
+            translate_db_error(exc)
 
     def schedule_delete(self, uow: Any, key: BlobKey, grace: timedelta) -> None:
         now = datetime.now(UTC)

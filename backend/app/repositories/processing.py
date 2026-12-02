@@ -23,21 +23,20 @@ class PgProcessingRepository:
     def __init__(self, conn: Connection) -> None:
         self._conn = conn
 
-    def _verify_lease(self, lease: JobLease, now: datetime) -> None:
+    def _verify_lease(self, lease: JobLease) -> None:
         row = self._conn.execute(
             text(
                 """
-                SELECT id FROM findocs.jobs
+                SELECT lease_until FROM findocs.jobs
                 WHERE id = :jid
                   AND lease_token = :token
                   AND status = 'running'
-                  AND lease_until > :now
                 FOR UPDATE
                 """
             ),
-            {"jid": lease.job_id, "token": lease.lease_token, "now": now},
+            {"jid": lease.job_id, "token": lease.lease_token},
         ).one_or_none()
-        if row is None:
+        if row is None or row.lease_until <= datetime.now(UTC):
             raise LeaseLost("lease_lost", "Аренда задачи потеряна.")
 
     def publish_run(self, uow: Any, lease: JobLease, run: ProcessingRunResult) -> PublishOutcome:
@@ -73,7 +72,7 @@ class PgProcessingRepository:
             {"doc_id": doc_id},
         ).one_or_none()
 
-        self._verify_lease(lease, now)
+        self._verify_lease(lease)
 
         if doc_row is not None:
             if lease.workspace_id is not None and lease.workspace_id != doc_row.workspace_id:
@@ -272,6 +271,7 @@ class PgProcessingRepository:
                         warnings = CAST(:warnings AS jsonb),
                         page_count = :page_count,
                         active_run_id = :run_id,
+                        version = version + 1,
                         updated_at = :now
                     WHERE id = :doc_id
                     """
@@ -309,7 +309,7 @@ class PgProcessingRepository:
                     text("SELECT id FROM findocs.documents WHERE id = :doc_id FOR UPDATE"),
                     {"doc_id": lease.document_id},
                 )
-            self._verify_lease(lease, now)
+            self._verify_lease(lease)
             job_row = self._conn.execute(
                 text("SELECT cancel_requested FROM findocs.jobs WHERE id = :jid FOR UPDATE"),
                 {"jid": lease.job_id},
@@ -370,7 +370,7 @@ class PgProcessingRepository:
                 {"jid": lease.job_id, "err": error_code, "now": now},
             )
 
-            if lease.document_id is not None:
+            if lease.kind == "process_document" and lease.document_id is not None:
                 self._conn.execute(
                     text(
                         """
@@ -388,6 +388,7 @@ class PgProcessingRepository:
                                 WHEN active_run_id IS NOT NULL THEN :err
                                 ELSE NULL
                             END,
+                            version = version + 1,
                             updated_at = :now
                         WHERE id = :doc_id AND deleted_at IS NULL
                         """

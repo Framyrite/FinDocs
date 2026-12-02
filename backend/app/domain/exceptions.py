@@ -65,5 +65,9 @@ class StorageUnavailable(StorageLayerError):
     """БД или файловое хранилище временно недоступны."""
 
 
+class InsufficientStorage(StorageUnavailable):
+    """На томе файлового хранилища недостаточно места."""
+
+
 class BlobTooLarge(StorageLayerError):
     """Превышен максимально допустимый размер файла."""

@@ -36,7 +36,8 @@ def test_create_app_uses_mock_llm_by_default(
     monkeypatch.setenv("FINDOCS_APP_NAME", "FinDocs Backend")
     monkeypatch.setenv("FINDOCS_DEBUG", "false")
 
-    application = create_app()
+    monkeypatch.delenv("FINDOCS_LLM_PROVIDER", raising=False)
+    application = create_app(settings=Settings(_env_file=None))
 
     assert isinstance(application, FastAPI)
     assert application.title == "FinDocs Backend"

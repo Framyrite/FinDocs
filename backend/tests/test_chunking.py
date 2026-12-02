@@ -7,6 +7,7 @@ from app.processing.chunking import (
     CHUNK_SIZE,
     CHUNK_STEP,
     split_into_chunk_ranges,
+    split_into_token_windows,
 )
 from app.processing.errors import (
     EmptyDocumentError,
@@ -165,3 +166,16 @@ def test_tokenizer_offsets_with_shared_start_at_chunk_boundary():
     result = split_into_chunk_ranges(text, tokenizer)
 
     assert result == [(0, CHUNK_SIZE), (CHUNK_STEP - 1, len(text))]
+
+    windows = split_into_token_windows(text, tokenizer)
+    assert [window.token_count for window in windows] == [CHUNK_SIZE, CHUNK_OVERLAP + 1]
+
+
+def test_token_windows_count_tokens_with_original_unicode_coordinates():
+    text = "  Привет🙂\r\n"
+    tokenizer = FakeTokenizer(offsets=[(0, 0), (2, 8), (8, 9)])
+
+    (window,) = split_into_token_windows(text, tokenizer)
+
+    assert text[window.start_char : window.end_char] == text
+    assert window.token_count == 2

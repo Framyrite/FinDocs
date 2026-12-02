@@ -7,3 +7,7 @@ class LLMInsufficientContext(Exception):
 
 class LLMUnavailable(Exception):
     """The model service or its response is unavailable."""
+
+
+class LLMTimeout(LLMUnavailable):
+    """The model did not complete its response within the configured limit."""
