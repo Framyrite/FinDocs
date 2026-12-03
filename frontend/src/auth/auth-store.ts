@@ -242,6 +242,15 @@ export function createAuthStore() {
 
     refreshSession,
 
+    // Уход со страницы отменяет только отправленное пользователем действие.
+    // Первоначальную проверку auth/me этот метод не прерывает.
+    cancelPendingAction() {
+      if (!snapshot.isSubmitting) return;
+      operation?.abort();
+      operation = null;
+      update({ isSubmitting: false });
+    },
+
     login: (data: LoginRequest) =>
       submit((signal) => authApi.login(data, signal), acceptSession),
 
