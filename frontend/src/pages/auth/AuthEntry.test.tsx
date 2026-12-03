@@ -149,7 +149,7 @@ describe("Формы авторизации", () => {
     expect(screen.getByLabelText("Пароль", { exact: true })).toHaveValue("");
   });
 
-  it("показывает одинаковую ошибку неверных данных входа", async () => {
+  it("показывает одинаковую ошибку неверных данных входа и очищает оба поля", async () => {
     onLogin.mockRejectedValue(
       new ApiRequestError(401, "error", undefined, {
         code: "invalid_credentials",
@@ -166,6 +166,8 @@ describe("Формы авторизации", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Неверный email или пароль.",
     );
+    expect(screen.getByLabelText("Почта")).toHaveValue("");
+    expect(screen.getByLabelText("Пароль", { exact: true })).toHaveValue("");
   });
 
   it.each([

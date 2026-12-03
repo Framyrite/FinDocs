@@ -23,6 +23,110 @@ const weakPasswordMessages: Record<string, string> = {
   contains_personal_data: "Пароль не должен содержать имя или email.",
 };
 
+// Читаем DOM только в обработчиках: автозаполнение может не вызвать onChange.
+function readFormValues(
+  form: HTMLFormElement | null,
+  fallback: { email: string; name: string; password: string },
+) {
+  function read(field: Field, value: string) {
+    const element = form?.elements.namedItem(field);
+    return element instanceof HTMLInputElement ? element.value : value;
+  }
+
+  return {
+    email: read("email", fallback.email),
+    name: read("display_name", fallback.name),
+    password: read("password", fallback.password),
+  };
+}
+
+interface AuthFieldProps {
+  id: string;
+  fieldName: Field;
+  label: string;
+  value: string;
+  message?: string;
+  register: boolean;
+  showPassword: boolean;
+  onChange: (field: Field) => void;
+  onToggle: () => void;
+}
+
+// Отдельный компонент поля: чтение DOM остаётся в обработчиках родителя.
+function AuthField({
+  id,
+  fieldName,
+  label,
+  value,
+  message,
+  register,
+  showPassword,
+  onChange,
+  onToggle,
+}: AuthFieldProps) {
+  const isPassword = fieldName === "password";
+  const feedbackId = `${id}-${fieldName}-feedback`;
+
+  return (
+    <div className="fd-auth-field">
+      <label htmlFor={`${id}-${fieldName}`}>{label}</label>
+
+      <div
+        className={`fd-auth-input${message ? " fd-auth-input--invalid" : ""}`}
+      >
+        <input
+          id={`${id}-${fieldName}`}
+          name={fieldName}
+          type={
+            isPassword
+              ? showPassword
+                ? "text"
+                : "password"
+              : fieldName === "email"
+                ? "email"
+                : "text"
+          }
+          value={value}
+          onChange={() => onChange(fieldName)}
+          autoComplete={
+            isPassword
+              ? register
+                ? "new-password"
+                : "current-password"
+              : fieldName === "email"
+                ? "email"
+                : "name"
+          }
+          autoCapitalize="none"
+          spellCheck={false}
+          required
+          aria-invalid={Boolean(message)}
+          aria-describedby={feedbackId}
+        />
+
+        {isPassword && (
+          <button
+            type="button"
+            className="fd-auth-password-toggle"
+            aria-label={showPassword ? "Скрыть пароль" : "Показать пароль"}
+            aria-pressed={showPassword}
+            onClick={onToggle}
+          >
+            {showPassword ? "Скрыть" : "Показать"}
+          </button>
+        )}
+      </div>
+
+      <p
+        id={feedbackId}
+        className={`fd-auth-field-feedback${message ? " fd-auth-field-feedback--error" : ""}`}
+      >
+        {message || (isPassword && register ? "От 15 до 128 символов" : "")}
+      </p>
+    </div>
+  );
+}
+
 // Общая форма входа и регистрации.
 export function AuthEntry({
   mode,
@@ -30,7 +134,6 @@ export function AuthEntry({
   onLogin,
   onRegister,
 }: AuthEntryProps) {
-  // Уникальные id связывают поля с подписями и сообщениями об ошибках.
   const id = useId();
   const register = mode === "register";
 
@@ -53,6 +156,7 @@ export function AuthEntry({
   const busy = useRef(false);
   const alive = useRef(false);
   const help = useRef<HTMLDialogElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
 
   useEffect(() => {
     alive.current = true;
@@ -81,10 +185,22 @@ export function AuthEntry({
     return () => window.clearInterval(timer);
   }, [retryUntil]);
 
-  // При переключении сохраняем почту, а пароль и сообщения очищаем.
+  // Сохраняем фактические значения, включая подставленные браузером.
+  function syncFormValues() {
+    const values = readFormValues(formRef.current, { email, name, password });
+    setEmail(values.email);
+    setName(values.name);
+    setPassword(values.password);
+    return values;
+  }
+
+  // При переключении сохраняем почту и имя, а пароль и сообщения очищаем.
   function switchMode(next: AuthMode) {
     if (busy.current || next === mode) return;
 
+    const values = readFormValues(formRef.current, { email, name, password });
+    setEmail(values.email);
+    setName(values.name);
     setPassword("");
     setShowPassword(false);
     setFieldErrors({});
@@ -105,18 +221,19 @@ export function AuthEntry({
     if (busy.current || remaining > 0) return;
 
     const form = event.currentTarget;
-    const address = email.trim();
+    const values = syncFormValues();
+    const address = values.email.trim();
     const emailInput = form.elements.namedItem("email") as HTMLInputElement;
 
     // Клиентские проверки дают быструю обратную связь.
     // Сервер проверяет данные снова.
     const errors: FieldErrors = {};
 
-    if (register && !name.trim()) {
+    if (register && !values.name.trim()) {
       errors.display_name = "Укажите имя.";
     }
 
-    if (register && Array.from(name.trim()).length > 100) {
+    if (register && Array.from(values.name.trim()).length > 100) {
       errors.display_name = "Имя должно содержать не более 100 символов.";
     }
 
@@ -124,8 +241,7 @@ export function AuthEntry({
       errors.email = "Укажите корректный адрес электронной почты.";
     }
 
-    // Array.from считает символы Unicode.
-    const length = Array.from(password).length;
+    const length = Array.from(values.password).length;
 
     if (!length) {
       errors.password = "Введите пароль.";
@@ -152,13 +268,13 @@ export function AuthEntry({
       if (register) {
         await onRegister({
           email: address,
-          display_name: name.trim(),
-          password,
+          display_name: values.name.trim(),
+          password: values.password,
         });
       } else {
         await onLogin({
           email: address,
-          password,
+          password: values.password,
         });
       }
 
@@ -211,6 +327,10 @@ export function AuthEntry({
         }
 
         if (failure.code === "invalid_credentials") {
+          // При неверных данных входа очищаем оба поля одинаково.
+          setEmail("");
+          setPassword("");
+          setShowPassword(false);
           setError("Неверный email или пароль.");
           return;
         }
@@ -237,79 +357,15 @@ export function AuthEntry({
     }
   }
 
-  // Одинаковая разметка сохраняет размеры полей
-  // и связывает подсказки с полями через ARIA.
-  function field(
-    fieldName: Field,
-    label: string,
-    value: string,
-    change: (value: string) => void,
-  ) {
-    const isPassword = fieldName === "password";
-    const message = fieldErrors[fieldName];
-    const feedbackId = `${id}-${fieldName}-feedback`;
+  // При ручном вводе также подхватываем автозаполнение остальных полей.
+  function handleFieldChange(fieldName: Field) {
+    syncFormValues();
+    clearFieldError(fieldName);
+  }
 
-    return (
-      <div className="fd-auth-field">
-        <label htmlFor={`${id}-${fieldName}`}>{label}</label>
-
-        <div
-          className={`fd-auth-input${message ? " fd-auth-input--invalid" : ""}`}
-        >
-          <input
-            id={`${id}-${fieldName}`}
-            name={fieldName}
-            type={
-              isPassword
-                ? showPassword
-                  ? "text"
-                  : "password"
-                : fieldName === "email"
-                  ? "email"
-                  : "text"
-            }
-            value={value}
-            onChange={(event) => {
-              change(event.target.value);
-              clearFieldError(fieldName);
-            }}
-            autoComplete={
-              isPassword
-                ? register
-                  ? "new-password"
-                  : "current-password"
-                : fieldName === "email"
-                  ? "email"
-                  : "name"
-            }
-            autoCapitalize="none"
-            spellCheck={false}
-            required
-            aria-invalid={Boolean(message)}
-            aria-describedby={feedbackId}
-          />
-
-          {isPassword && (
-            <button
-              type="button"
-              className="fd-auth-password-toggle"
-              aria-label={showPassword ? "Скрыть пароль" : "Показать пароль"}
-              aria-pressed={showPassword}
-              onClick={() => setShowPassword(!showPassword)}
-            >
-              {showPassword ? "Скрыть" : "Показать"}
-            </button>
-          )}
-        </div>
-
-        <p
-          id={feedbackId}
-          className={`fd-auth-field-feedback${message ? " fd-auth-field-feedback--error" : ""}`}
-        >
-          {message || (isPassword && register ? "От 15 до 128 символов" : "")}
-        </p>
-      </div>
-    );
+  function togglePassword() {
+    syncFormValues();
+    setShowPassword(!showPassword);
   }
 
   return (
@@ -345,6 +401,7 @@ export function AuthEntry({
       </nav>
 
       <form
+        ref={formRef}
         className="fd-auth-form"
         onSubmit={submit}
         noValidate
@@ -354,9 +411,43 @@ export function AuthEntry({
         <fieldset className="fd-auth-fields" disabled={submitting}>
           <legend className="fd-auth-sr-only">Данные аккаунта</legend>
 
-          {register && field("display_name", "Имя", name, setName)}
-          {field("email", "Почта", email, setEmail)}
-          {field("password", "Пароль", password, setPassword)}
+          {register && (
+            <AuthField
+              id={id}
+              fieldName="display_name"
+              label="Имя"
+              value={name}
+              message={fieldErrors.display_name}
+              register={register}
+              showPassword={showPassword}
+              onChange={handleFieldChange}
+              onToggle={togglePassword}
+            />
+          )}
+
+          <AuthField
+            id={id}
+            fieldName="email"
+            label="Почта"
+            value={email}
+            message={fieldErrors.email}
+            register={register}
+            showPassword={showPassword}
+            onChange={handleFieldChange}
+            onToggle={togglePassword}
+          />
+
+          <AuthField
+            id={id}
+            fieldName="password"
+            label="Пароль"
+            value={password}
+            message={fieldErrors.password}
+            register={register}
+            showPassword={showPassword}
+            onChange={handleFieldChange}
+            onToggle={togglePassword}
+          />
 
           {!register && (
             <button

@@ -7,19 +7,22 @@ export default defineConfig({
 
   server: {
     proxy: {
-      // Браузер обращается к своему Vite-серверу по /api/… .
-      // Vite передаёт запрос локальному FastAPI, поэтому CORS не требуется.
+      // Контракт Alpha: сохраняем полный путь /api/v1/… .
+      // Запись стоит первой, до общего правила для старого API.
+      "/api/v1": {
+        target: "http://127.0.0.1:8000",
+        changeOrigin: false,
+      },
+
+      // Старые маршруты MVP 1 используют удаление префикса /api.
       "/api": {
         target: "http://127.0.0.1:8000",
         changeOrigin: true,
-
-        // У backend маршруты /documents, /chat/ask и /health без /api.
         rewrite: (path) => path.replace(/^\/api/, ""),
       },
     },
   },
 
-  // Существующую конфигурацию тестов сохраняем.
   test: {
     globals: true,
     environment: "jsdom",
