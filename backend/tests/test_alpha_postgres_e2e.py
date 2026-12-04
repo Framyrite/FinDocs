@@ -560,6 +560,26 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
             assert http.get(doc_url + "/preview").json()["run_id"] != old_run
             superseded = http.get(doc_url + "/preview", params={"run_id": old_run})
             assert superseded.status_code == 200 and superseded.json()["run_status"] == "superseded"
+            with engine.begin() as conn:
+                from app.repositories.retention import PgRetentionRepository
+
+                conn.execute(
+                    text(
+                        "UPDATE findocs.processing_runs "
+                        "SET superseded_at=now() - interval '31 days' WHERE id=:id"
+                    ),
+                    {"id": old_run},
+                )
+                PgRetentionRepository(conn).cleanup_batch()
+                assert (
+                    conn.execute(
+                        text("SELECT id FROM findocs.processing_runs WHERE id=:id"), {"id": old_run}
+                    ).first()
+                    is None
+                )
+            expired = http.get(doc_url + "/preview", params={"run_id": old_run})
+            assert expired.status_code == 404
+            assert expired.json()["error"]["code"] == "preview_run_expired"
             partial = http.get(doc_url + "/original", headers={"Range": "bytes=0-4"})
             assert partial.status_code == 206 and partial.content == data.encode()[:5]
             invalid_range = http.get(doc_url + "/original", headers={"Range": "bytes=999-"})
