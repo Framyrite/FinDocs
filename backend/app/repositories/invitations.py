@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from datetime import datetime
+from uuid import UUID
+
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError
@@ -13,6 +16,60 @@ class PgInvitationRepository:
 
     def __init__(self, conn: Connection) -> None:
         self._conn = conn
+
+    def create(
+        self,
+        *,
+        invitation_id: UUID,
+        workspace_id: UUID,
+        token_hash: bytes,
+        role: str,
+        invited_by: UUID,
+        expires_at: datetime,
+    ) -> UUID:
+        if len(token_hash) != 32 or role not in ("viewer", "editor"):
+            raise ValueError("Invalid invitation")
+        params = {
+            "id": invitation_id,
+            "ws": workspace_id,
+            "token": token_hash,
+            "role": role,
+            "user": invited_by,
+            "expires": expires_at,
+        }
+        workspace = self._conn.execute(
+            text("SELECT kind, status FROM findocs.workspaces WHERE id = :ws FOR UPDATE"), params
+        ).one_or_none()
+        if workspace is None:
+            raise NotFound("workspace_not_found")
+        if workspace.kind != "shared" or workspace.status != "active":
+            raise ConflictError("workspace_inactive")
+        valid = self._conn.execute(
+            text("SELECT :expires > now() AND :expires <= now() + interval '7 days'"), params
+        ).scalar_one()
+        if not valid:
+            raise ValueError("Invitation expiry must be within seven days")
+        count = self._conn.execute(
+            text(
+                "SELECT count(*) FROM findocs.workspace_invitations "
+                "WHERE workspace_id = :ws AND status = 'pending' AND expires_at > now()"
+            ),
+            params,
+        ).scalar_one()
+        if count >= 50:
+            raise ConflictError("invitation_limit_reached")
+        try:
+            self._conn.execute(
+                text(
+                    "INSERT INTO findocs.workspace_invitations "
+                    "(id, workspace_id, token_hash, role, invited_by, expires_at) "
+                    "VALUES (:id, :ws, :token, :role, :user, :expires)"
+                ),
+                params,
+            )
+        except DBAPIError as exc:
+            translate_db_error(exc)
+        return invitation_id
 
     def lookup(self, token_hash: bytes):
         row = (

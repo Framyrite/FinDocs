@@ -200,13 +200,15 @@ def test_invitation_lookup_accept_and_reuse(uow_factory: UnitOfWorkFactory) -> N
     token_hash = hashlib.sha256(uuid4().bytes).digest()
     with uow_factory.begin(owner) as uow:
         uow.workspaces.create_shared(workspace_id=workspace_id, owner_id=owner, name="Команда")
-        uow.conn.execute(
-            text(
-                "INSERT INTO findocs.workspace_invitations "
-                "(id, workspace_id, token_hash, role, invited_by, expires_at) "
-                "VALUES (:id, :ws, :token, 'viewer', :owner, now() + interval '1 day')"
-            ),
-            {"id": uuid4(), "ws": workspace_id, "token": token_hash, "owner": owner},
+        from datetime import UTC, datetime, timedelta
+
+        uow.invitations.create(
+            invitation_id=uuid4(),
+            workspace_id=workspace_id,
+            token_hash=token_hash,
+            role="viewer",
+            invited_by=owner,
+            expires_at=datetime.now(UTC) + timedelta(days=1),
         )
         uow.commit()
     with uow_factory.begin(member) as uow:
