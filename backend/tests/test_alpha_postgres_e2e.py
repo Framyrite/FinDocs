@@ -1207,6 +1207,77 @@ def test_pdf_and_docx_through_postgres_worker(tmp_path):
         engine.dispose()
 
 
+def test_delete_account_removes_membership_in_pending_workspace(tmp_path):
+    settings = auth_test_settings(tmp_path)
+    origin = {"origin": "http://localhost:5173"}
+    password = "синтетический пароль 82"
+    app = create_postgres_app(settings)
+
+    def register(client):
+        response = client.post(
+            "/api/v1/auth/register",
+            headers=origin,
+            json={
+                "email": f"pending-member-{uuid4()}@example.test",
+                "display_name": "Участник",
+                "password": password,
+            },
+        )
+        assert response.status_code == 201, response.text
+        return origin | {"x-csrf-token": response.json()["csrf_token"]}
+
+    with (
+        TestClient(app, base_url="https://testserver", client=isolated_test_peer()) as owner,
+        TestClient(app, base_url="https://testserver", client=isolated_test_peer()) as member,
+    ):
+        owner_headers, member_headers = register(owner), register(member)
+        created = owner.post("/api/v1/workspaces", headers=owner_headers, json={"name": "Проект"})
+        assert created.status_code == 201, created.text
+        workspace = created.json()
+        path = f"/api/v1/workspaces/{workspace['id']}"
+        invitation = owner.post(
+            path + "/invitations", headers=owner_headers, json={"role": "viewer"}
+        )
+        assert invitation.status_code == 201, invitation.text
+        token = invitation.json()["invite_url"].split("#token=", 1)[1]
+        joined = member.post(
+            "/api/v1/invitations/accept", headers=member_headers, json={"token": token}
+        )
+        assert joined.status_code == 200 and joined.json()["member_count"] == 2, joined.text
+        chat = member.post(path + "/chats", headers=member_headers, json={})
+        assert chat.status_code == 201, chat.text
+
+        pending = owner.request(
+            "DELETE",
+            path,
+            headers=owner_headers,
+            json={"version": workspace["version"], "confirm_name": workspace["name"]},
+        )
+        assert pending.status_code == 202, pending.text
+        deleted = member.request(
+            "DELETE", "/api/v1/users/me", headers=member_headers, json={"password": password}
+        )
+        assert deleted.status_code == 204, deleted.text
+        restored = owner.post(
+            path + "/restore", headers=owner_headers, json={"version": pending.json()["version"]}
+        )
+        assert restored.status_code == 200 and restored.json()["member_count"] == 1, restored.text
+        members = owner.get(path + "/members")
+        assert members.status_code == 200 and len(members.json()["items"]) == 1, members.text
+        engine = create_db_engine(WORKER_DSN)
+        try:
+            with engine.connect() as conn:
+                assert (
+                    conn.execute(
+                        text("SELECT 1 FROM findocs.chats WHERE id = :id"),
+                        {"id": chat.json()["id"]},
+                    ).scalar_one_or_none()
+                    is None
+                )
+        finally:
+            engine.dispose()
+
+
 def test_upload_rate_limit_rejects_before_blob_write(tmp_path, monkeypatch):
     settings = auth_test_settings(tmp_path)
     origin = {"origin": "http://localhost:5173"}

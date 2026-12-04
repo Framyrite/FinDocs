@@ -300,8 +300,9 @@ class PgUserRepository:
         self._conn.execute(
             text("""
                 WITH removed AS (
-                    DELETE FROM findocs.workspace_members m USING findocs.workspaces w
-                    WHERE m.user_id = :user AND w.id = m.workspace_id AND w.kind = 'shared'
+                    DELETE FROM findocs.workspace_members m
+                    WHERE m.user_id = :user AND m.workspace_id <> :workspace
+                      AND m.role <> 'owner'
                     RETURNING m.workspace_id
                 )
                 INSERT INTO findocs.deletion_journal (entity_type, entity_id, workspace_id, action)

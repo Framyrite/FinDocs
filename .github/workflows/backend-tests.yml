@@ -123,12 +123,12 @@ jobs:
           psql -v ON_ERROR_STOP=1 -d findocs \
             -c "ALTER ROLE findocs_migrator WITH PASSWORD 'findocs_migrator_dev';"
           alembic upgrade head
-          alembic current | grep -q "0008_member_limit"
+          alembic current | grep -q "0009_deleted_memberships"
           psql -v ON_ERROR_STOP=1 -d findocs -tAc "SELECT to_regclass('findocs.users'), to_regclass('findocs.chats')" | grep -qx "findocs.users|findocs.chats"
           alembic downgrade base
           psql -v ON_ERROR_STOP=1 -d findocs -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'findocs' AND table_name IN ('users', 'chats')" | grep -qx "0"
           alembic upgrade head
-          alembic current | grep -q "0008_member_limit"
+          alembic current | grep -q "0009_deleted_memberships"
           psql -v ON_ERROR_STOP=1 -d findocs -tAc "SELECT to_regclass('findocs.users'), to_regclass('findocs.chats')" | grep -qx "findocs.users|findocs.chats"
 
       - name: Download tokenizer for PostgreSQL Alpha tests
