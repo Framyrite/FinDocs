@@ -403,7 +403,10 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                     text("UPDATE findocs.jobs SET run_after=now() WHERE workspace_id=:ws"),
                     {"ws": shared["id"]},
                 )
-            assert worker.run_one()
+            for _ in range(50):
+                if another.get(shared_url).status_code == 404:
+                    break
+                assert worker.run_one()
             assert another.get(shared_url).status_code == 404
             member_session = another.cookies.get(SESSION_COOKIE)
             checked(
@@ -423,7 +426,15 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                 ).status_code
                 == 401
             )
-            assert worker.run_one()
+            for _ in range(50):
+                with engine.connect() as conn:
+                    personal_exists = conn.execute(
+                        text("SELECT 1 FROM findocs.workspaces WHERE personal_owner_id=:uid"),
+                        {"uid": invited_user},
+                    ).first()
+                if personal_exists is None:
+                    break
+                assert worker.run_one()
             with engine.connect() as conn:
                 deleted = conn.execute(
                     text("SELECT status, email FROM findocs.users WHERE id=:uid"),

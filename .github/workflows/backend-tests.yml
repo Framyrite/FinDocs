@@ -116,10 +116,12 @@ jobs:
           PGPORT: 5432
           PGUSER: postgres
           PGPASSWORD: sqlcheck
-          FINDOCS_DATABASE_URL: postgresql+psycopg://postgres:sqlcheck@127.0.0.1:5432/findocs
+          FINDOCS_DATABASE_URL: postgresql+psycopg://findocs_migrator:findocs_migrator_dev@127.0.0.1:5432/findocs
         run: |
           psql -v ON_ERROR_STOP=1 -d postgres -c "DROP DATABASE IF EXISTS findocs" -c "CREATE DATABASE findocs"
           psql -v ON_ERROR_STOP=1 -d findocs -f ../database/00_bootstrap.sql
+          psql -v ON_ERROR_STOP=1 -d findocs \
+            -c "ALTER ROLE findocs_migrator WITH PASSWORD 'findocs_migrator_dev';"
           alembic upgrade head
           alembic current | grep -q "0006_account_deletion"
           psql -v ON_ERROR_STOP=1 -d findocs -tAc "SELECT to_regclass('findocs.users'), to_regclass('findocs.chats')" | grep -qx "findocs.users|findocs.chats"

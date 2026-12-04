@@ -199,7 +199,7 @@ def test_reaper_skips_locked_document_and_reaps_other_jobs(uow_factory) -> None:
             code = uow.conn.execute(
                 text("SELECT last_error_code FROM findocs.jobs WHERE id = :id"), {"id": other_job}
             ).scalar_one()
-            view = document_view(uow.documents.get(ctx, other_doc))
+            view = document_view(uow.documents.get(ctx, other_doc), ctx)
         assert code == "lease_expired"
         assert view["error_code"] == "processing_failed"
         assert view["error_message"]
@@ -211,7 +211,7 @@ def test_reaper_skips_locked_document_and_reaps_other_jobs(uow_factory) -> None:
             )
             uow.commit()
         with factory.begin_service() as uow:
-            legacy_view = document_view(uow.documents.get(ctx, other_doc))
+            legacy_view = document_view(uow.documents.get(ctx, other_doc), ctx)
         assert legacy_view["error_code"] == "processing_failed"
         assert legacy_view["error_message"] == view["error_message"]
 
