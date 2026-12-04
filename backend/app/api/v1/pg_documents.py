@@ -76,6 +76,10 @@ class TransferOwnershipRequest(WorkspaceVersion):
     password: Annotated[str, Field(min_length=1, max_length=128)]
 
 
+class WorkspaceDeleteConfirm(WorkspaceVersion):
+    confirm_name: Annotated[TextValue, Field(min_length=1, max_length=100)]
+
+
 class DocumentPatch(WorkspaceVersion):
     filename: Annotated[TextValue, Field(min_length=1, max_length=255)] | None = None
     folder_id: UUID | None = None
@@ -126,6 +130,7 @@ def build_pg_document_routes(
     *,
     invitation_throttle=None,
     auth=None,
+    workspace_delete_days: int = 7,
     allowed_origins: tuple[str, ...] = (),
 ) -> APIRouter:
     router = APIRouter(route_class=workspace_route(factory, upload_preflight))
@@ -237,6 +242,41 @@ def build_pg_document_routes(
     )
     def unarchive_workspace(request: Request, workspace_id: UUID, body: WorkspaceVersion):
         return change_archive(request, workspace_id, body.version, False)
+
+    @router.delete(
+        "/workspaces/{workspace_id}",
+        operation_id="deleteWorkspace",
+        status_code=202,
+        response_model=Workspace,
+        responses=errors(401, 403, 404, 409, 422),
+    )
+    def delete_workspace(request: Request, workspace_id: UUID, body: WorkspaceDeleteConfirm):
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            require_workspace(uow, user, workspace_id, action="workspace.delete")
+            uow.workspaces.schedule_deletion(
+                workspace_id,
+                body.version,
+                body.confirm_name,
+                days=workspace_delete_days,
+            )
+            result = workspace_view(workspace_rows(uow, user, workspace_id)[0])
+            uow.commit()
+            return result
+
+    @router.post(
+        "/workspaces/{workspace_id}/restore",
+        operation_id="restoreWorkspace",
+        response_model=Workspace,
+        responses=errors(401, 404, 409),
+    )
+    def restore_workspace(request: Request, workspace_id: UUID, body: WorkspaceVersion):
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            uow.workspaces.restore(workspace_id, body.version)
+            result = workspace_view(workspace_rows(uow, user, workspace_id)[0])
+            uow.commit()
+            return result
 
     members_path = "/workspaces/{workspace_id}/members"
 

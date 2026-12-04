@@ -138,14 +138,17 @@ class Worker:
         with self.factory.begin_service() as uow:
             lease = uow.jobs.claim(
                 self.id,
-                frozenset({"process_document", "purge_document"}),
+                frozenset({"process_document", "purge_document", "purge_workspace"}),
                 statement_timeout_ms=2000,
             )
         if lease is None:
             return False
-        if lease.kind == "purge_document":
+        if lease.kind in ("purge_document", "purge_workspace"):
             try:
-                self.purge(lease)
+                if lease.kind == "purge_workspace":
+                    self.purge_workspace(lease)
+                else:
+                    self.purge(lease)
             except Exception as exc:
                 logger.warning("Purge failed for job %s", lease.job_id)
                 if lock_timed_out(exc):
@@ -270,6 +273,69 @@ class Worker:
         with self.job_transaction() as uow:
             uow.processing.publish_run(
                 uow, lease, ProcessingRunResult(run_id, result, blob, {}, stats)
+            )
+            uow.commit()
+
+    def purge_workspace(self, lease):
+        params = {
+            "ws": lease.workspace_id,
+            "job": lease.job_id,
+            "lease": lease.lease_token,
+            "version": lease.payload.get("version"),
+        }
+        with self.job_transaction() as uow:
+            current = uow.conn.execute(
+                text("""
+                    SELECT status, version, delete_after FROM findocs.workspaces
+                    WHERE id = :ws FOR UPDATE
+                """),
+                params,
+            ).one_or_none()
+            locked = uow.conn.execute(
+                text("""
+                    SELECT id FROM findocs.jobs WHERE id = :job AND lease_token = :lease
+                    AND status = 'running' AND NOT cancel_requested
+                    AND lease_until > clock_timestamp() FOR UPDATE
+                """),
+                params,
+            ).scalar_one_or_none()
+            if locked is None:
+                return
+            if (
+                current
+                and current.status == "pending_deletion"
+                and current.version == params["version"]
+                and current.delete_after <= datetime.now(UTC)
+            ):
+                uow.conn.execute(
+                    text("""
+                        UPDATE findocs.blob_objects SET state = 'deleting',
+                            not_before = now() + interval '24 hours', updated_at = now()
+                        WHERE workspace_id = :ws
+                    """),
+                    params,
+                )
+                uow.conn.execute(
+                    text("UPDATE findocs.documents SET folder_id = NULL WHERE workspace_id = :ws"),
+                    params,
+                )
+                uow.conn.execute(text("DELETE FROM findocs.workspaces WHERE id = :ws"), params)
+                uow.conn.execute(
+                    text("""
+                        INSERT INTO findocs.deletion_journal
+                            (entity_type, entity_id, workspace_id, action)
+                        VALUES ('workspace', :ws, :ws, 'purged')
+                    """),
+                    params,
+                )
+            uow.conn.execute(
+                text("""
+                    UPDATE findocs.jobs SET status = 'succeeded', lease_token = NULL,
+                        lease_until = NULL, locked_by = NULL,
+                        finished_at = now(), updated_at = now()
+                    WHERE id = :job
+                """),
+                params,
             )
             uow.commit()
 

@@ -353,6 +353,49 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                     ).first()
                     is None
                 )
+
+            def schedule_shared(version):
+                return another.request(
+                    "DELETE",
+                    shared_url,
+                    headers=member_headers,
+                    json={"version": version, "confirm_name": "Проект"},
+                )
+
+            pending = checked(
+                schedule_shared(5), "delete", "/v1/workspaces/{workspace_id}", 202
+            ).json()
+            assert pending["status"] == "pending_deletion"
+            assert another.get(shared_url + "/documents").status_code == 404
+            restored = checked(
+                another.post(
+                    shared_url + "/restore",
+                    headers=member_headers,
+                    json={"version": pending["version"]},
+                ),
+                "post",
+                "/v1/workspaces/{workspace_id}/restore",
+            ).json()
+            assert restored["status"] == "active"
+            with engine.begin() as conn:
+                conn.execute(
+                    text("UPDATE findocs.jobs SET run_after=now() WHERE workspace_id=:ws"),
+                    {"ws": shared["id"]},
+                )
+            assert worker.run_one()
+            assert another.get(shared_url).status_code == 200
+            assert schedule_shared(restored["version"]).status_code == 202
+            with engine.begin() as conn:
+                conn.execute(
+                    text("UPDATE findocs.workspaces SET delete_after=now() WHERE id=:ws"),
+                    {"ws": shared["id"]},
+                )
+                conn.execute(
+                    text("UPDATE findocs.jobs SET run_after=now() WHERE workspace_id=:ws"),
+                    {"ws": shared["id"]},
+                )
+            assert worker.run_one()
+            assert another.get(shared_url).status_code == 404
             documents = workspace + "/documents"
             doc_pattern = "/v1/workspaces/{workspace_id}/documents"
             for payload, expected in ((b"", "empty_file"), (b"text\x00", "validation_error")):

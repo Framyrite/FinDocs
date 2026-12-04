@@ -49,7 +49,7 @@ def require_workspace(
     uow: UnitOfWork, user: UUID, workspace_id: UUID, *, action: str | None = None
 ) -> AccessContext:
     rows = workspace_rows(uow, user, workspace_id)
-    if not rows or rows[0]["status"] == "pending_deletion":
+    if not rows or (rows[0]["status"] == "pending_deletion" and action != "workspace.restore"):
         raise ApiError(404, "workspace_not_found", "Пространство не найдено.")
     row = rows[0]
     role, status = row["my_role"], row["status"]
@@ -61,6 +61,8 @@ def require_workspace(
             "workspace.rename",
             "workspace.archive",
             "workspace.transfer",
+            "workspace.delete",
+            "workspace.restore",
             "invitation.manage",
             "member.change_role",
             "member.remove",
@@ -90,6 +92,8 @@ WORKSPACE_ACTIONS = {
     "changeMemberRole": "member.change_role",
     "removeMember": "member.remove",
     "leaveWorkspace": "member.leave",
+    "deleteWorkspace": "workspace.delete",
+    "restoreWorkspace": "workspace.restore",
     "updateWorkspace": "workspace.rename",
     "archiveWorkspace": "workspace.archive",
     "unarchiveWorkspace": "workspace.archive",

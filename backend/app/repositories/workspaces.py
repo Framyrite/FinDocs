@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -146,6 +146,67 @@ class PgWorkspaceRepository:
             )
             .mappings()
             .all()
+        )
+
+    def _lock_owner(self, workspace_id: UUID):
+        row = self._conn.execute(
+            text("""
+                SELECT kind, status, version, name, delete_after FROM findocs.workspaces
+                WHERE id = :workspace AND findocs.app_is_owner(id) FOR UPDATE
+            """),
+            {"workspace": workspace_id},
+        ).one_or_none()
+        if row is None:
+            raise NotFound("workspace_not_found")
+        if row.kind != "shared":
+            raise ConflictError("personal_workspace")
+        return row
+
+    def schedule_deletion(self, workspace_id: UUID, version: int, confirm_name: str, *, days: int):
+        row = self._lock_owner(workspace_id)
+        if row.status == "pending_deletion":
+            raise NotFound("workspace_not_found")
+        if row.version != version:
+            raise VersionConflict(current_version=row.version)
+        if row.name != confirm_name:
+            raise ConflictError("workspace_name_mismatch")
+        params = {
+            "workspace": workspace_id,
+            "version": version + 1,
+            "days": days,
+            "job": uuid4(),
+        }
+        # The restricted SQL function can queue the purge after leaving the active state.
+        self._conn.execute(
+            text("""
+                SELECT findocs.schedule_workspace_purge(:workspace, :version, :days, :job)
+            """),
+            params,
+        )
+
+    def restore(self, workspace_id: UUID, version: int):
+        row = self._lock_owner(workspace_id)
+        if row.status != "pending_deletion":
+            raise ConflictError("workspace_not_pending_deletion")
+        if row.version != version:
+            raise VersionConflict(current_version=row.version)
+        restored = self._conn.execute(
+            text("""
+                UPDATE findocs.workspaces SET status = 'active', delete_after = NULL,
+                    updated_at = now(), version = version + 1
+                WHERE id = :workspace AND delete_after > clock_timestamp()
+                RETURNING id
+            """),
+            {"workspace": workspace_id},
+        ).scalar_one_or_none()
+        if restored is None:
+            raise ConflictError("workspace_deletion_expired")
+        self._conn.execute(
+            text("""
+                INSERT INTO findocs.deletion_journal (entity_type, entity_id, workspace_id, action)
+                VALUES ('workspace', :workspace, :workspace, 'restored')
+            """),
+            {"workspace": workspace_id},
         )
 
     def lock_shared_owner(self, workspace_id: UUID):

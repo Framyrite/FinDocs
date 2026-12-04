@@ -48,7 +48,7 @@ from app.repositories.db import create_db_engine
 from app.repositories.uow import UnitOfWorkFactory
 
 logger = logging.getLogger(__name__)
-REVISION = "0004_runtime_mode"
+REVISION = "0005_workspace_purge"
 
 
 def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
@@ -139,6 +139,7 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
                 upload_preflight,
                 invitation_throttle=auth.throttle,
                 auth=auth,
+                workspace_delete_days=config.workspace_delete_days,
                 allowed_origins=config.allowed_origins,
             ),
             build_pg_chat_routes(factory, storage, llm, secret, config.llm_max_concurrency),
