@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
-from app.domain.exceptions import IntegrityViolation
+from app.domain.exceptions import IntegrityViolation, NotFound
 from app.repositories.db import create_db_engine
 from app.repositories.uow import UnitOfWorkFactory
 
@@ -85,3 +85,34 @@ def test_cannot_create_for_different_owner(uow_factory: UnitOfWorkFactory) -> No
     owner, other = _user(uow_factory), _user(uow_factory)
     with pytest.raises(IntegrityViolation), uow_factory.begin(owner) as uow:
         uow.workspaces.create_shared(workspace_id=uuid4(), owner_id=other, name="Чужое")
+
+
+def test_transfer_ownership_and_missing_member(uow_factory: UnitOfWorkFactory) -> None:
+    owner, member, workspace_id = _user(uow_factory), _user(uow_factory), uuid4()
+    with uow_factory.begin(owner) as uow:
+        uow.workspaces.create_shared(workspace_id=workspace_id, owner_id=owner, name="Команда")
+        uow.conn.execute(
+            text(
+                "INSERT INTO findocs.workspace_members (workspace_id, user_id, role) "
+                "VALUES (:ws, :uid, 'viewer')"
+            ),
+            {"ws": workspace_id, "uid": member},
+        )
+        uow.commit()
+    with pytest.raises(NotFound), uow_factory.begin(owner) as uow:
+        uow.workspaces.transfer_ownership(workspace_id=workspace_id, new_owner_id=uuid4())
+    with uow_factory.begin(owner) as uow:
+        uow.workspaces.transfer_ownership(workspace_id=workspace_id, new_owner_id=member)
+        uow.commit()
+    with uow_factory.begin(member) as uow:
+        roles = dict(
+            uow.conn.execute(
+                text(
+                    "SELECT user_id, role FROM findocs.workspace_members WHERE workspace_id = :ws"
+                ),
+                {"ws": workspace_id},
+            ).all()
+        )
+        assert roles == {owner: "editor", member: "owner"}
+    with pytest.raises(IntegrityViolation), uow_factory.begin(owner) as uow:
+        uow.workspaces.transfer_ownership(workspace_id=workspace_id, new_owner_id=owner)

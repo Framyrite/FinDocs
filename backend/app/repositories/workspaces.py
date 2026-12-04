@@ -6,6 +6,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError
 
+from app.domain.exceptions import NotFound
 from app.repositories.errors import translate_db_error
 
 
@@ -45,3 +46,15 @@ class PgWorkspaceRepository:
         except DBAPIError as exc:
             translate_db_error(exc)
         return workspace_id
+
+    def transfer_ownership(self, *, workspace_id: UUID, new_owner_id: UUID) -> None:
+        """Передать владение существующему участнику через защищённую SQL-функцию."""
+        try:
+            self._conn.execute(
+                text("SELECT findocs.app_transfer_ownership(:workspace_id, :new_owner_id)"),
+                {"workspace_id": workspace_id, "new_owner_id": new_owner_id},
+            )
+        except DBAPIError as exc:
+            if getattr(exc.orig, "sqlstate", None) == "P0002":
+                raise NotFound("member_not_found", "Участник не найден.") from exc
+            translate_db_error(exc)
