@@ -1,13 +1,23 @@
 from __future__ import annotations
 
+import hashlib
 import os
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
 
-from app.domain.exceptions import ConflictError, IntegrityViolation, NotFound, VersionConflict
+from app.domain.exceptions import (
+    ConflictError,
+    IntegrityViolation,
+    NotFound,
+    QuotaExceeded,
+    VersionConflict,
+)
 from app.repositories.db import create_db_engine
 from app.repositories.uow import UnitOfWorkFactory
 
@@ -242,3 +252,52 @@ def test_invitation_lookup_accept_and_reuse(uow_factory: UnitOfWorkFactory) -> N
             {"ws": workspace_id, "uid": member},
         ).scalar_one()
         assert role == "viewer"
+
+
+def test_concurrent_invitations_cannot_exceed_member_limit(uow_factory: UnitOfWorkFactory) -> None:
+    owner = _user(uow_factory)
+    existing = [_user(uow_factory) for _ in range(198)]
+    candidates = [_user(uow_factory) for _ in range(2)]
+    tokens = [hashlib.sha256(uuid4().bytes).digest() for _ in candidates]
+    workspace_id = uuid4()
+    with uow_factory.begin(owner) as uow:
+        uow.workspaces.create_shared(workspace_id=workspace_id, owner_id=owner, name="Limit")
+        uow.conn.execute(
+            text("""
+                INSERT INTO findocs.workspace_members (workspace_id, user_id, role)
+                SELECT :ws, candidate, 'viewer' FROM unnest(CAST(:users AS uuid[])) AS candidate
+            """),
+            {"ws": workspace_id, "users": existing},
+        )
+        for token in tokens:
+            uow.invitations.create(
+                invitation_id=uuid4(),
+                workspace_id=workspace_id,
+                token_hash=token,
+                role="viewer",
+                invited_by=owner,
+                expires_at=datetime.now(UTC) + timedelta(days=1),
+            )
+        uow.commit()
+    barrier = Barrier(2)
+
+    def accept(details):
+        user, token = details
+        try:
+            with uow_factory.begin(user) as uow:
+                barrier.wait(timeout=10)
+                uow.invitations.accept(token)
+                uow.commit()
+            return "accepted"
+        except QuotaExceeded as exc:
+            assert exc.limit == 200 and exc.used == 200
+            return exc.code
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        assert sorted(executor.map(accept, zip(candidates, tokens, strict=True))) == [
+            "accepted",
+            "member_limit_reached",
+        ]
+    with uow_factory.begin(owner) as uow:
+        assert len(uow.workspaces.members(workspace_id)) == 200
+        assert len(uow.invitations.list_active(workspace_id)) == 1

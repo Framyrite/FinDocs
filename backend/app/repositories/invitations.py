@@ -7,7 +7,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError
 
-from app.domain.exceptions import ConflictError, NotFound
+from app.domain.exceptions import ConflictError, NotFound, QuotaExceeded
 from app.repositories.errors import translate_db_error
 
 
@@ -145,6 +145,10 @@ class PgInvitationRepository:
             state = getattr(exc.orig, "sqlstate", None)
             if state == "P0002":
                 raise NotFound("invitation_not_found") from exc
+            if getattr(getattr(exc.orig, "diag", None), "constraint_name", None) == (
+                "workspace_members_max_200"
+            ):
+                raise QuotaExceeded("member_limit_reached", limit=200, used=200) from exc
             if state == "23505" and "already_member" in str(exc.orig):
                 raise ConflictError("already_member") from exc
             translate_db_error(exc)
