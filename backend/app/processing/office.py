@@ -224,12 +224,22 @@ def process_pdf(data: bytes, document_id: UUID) -> ProcessingResult:
 
 def process_docx(data: bytes, document_id: UUID) -> ProcessingResult:
     import docx
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
     from docx.table import Table
     from lxml.etree import XMLSyntaxError
 
     inspect_docx(data)
     try:
         document = docx.Document(BytesIO(data))
+        skipped_relations = {RT.HEADER, RT.FOOTER, RT.FOOTNOTES, RT.ENDNOTES, RT.COMMENTS}
+        skipped_elements = document.element.xpath(
+            ".//w:drawing | .//w:pict | .//w:object | .//w:txbxContent"
+        )
+        warnings = ()
+        if skipped_elements or any(
+            relation.reltype in skipped_relations for relation in document.part.rels.values()
+        ):
+            warnings = (DocumentWarning("unsupported_elements_skipped"),)
         items = []
         headings: list[tuple[int, str]] = []
         paragraph = table = 0
@@ -272,4 +282,6 @@ def process_docx(data: bytes, document_id: UUID) -> ProcessingResult:
             )
     except (XMLSyntaxError, ValueError, KeyError, BadZipFile) as exc:
         raise OfficeDocumentError("document_corrupted") from exc
-    return _make_result(document_id, "docx", "python-docx", docx.__version__, items)
+    return _make_result(
+        document_id, "docx", "python-docx", docx.__version__, items, warnings=warnings
+    )

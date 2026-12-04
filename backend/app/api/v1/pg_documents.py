@@ -19,7 +19,7 @@ from starlette.concurrency import run_in_threadpool
 from app.api.alpha_http import ApiError
 from app.api.v1.auth import TextValue, network
 from app.api.v1.cursors import CursorBinding, CursorKey, decode_cursor, encode_cursor
-from app.api.v1.documents_http import MAX_TXT_BYTES, original_range, txt_too_large
+from app.api.v1.documents_http import original_range, upload_filename, upload_too_large
 from app.api.v1.memory_documents import Status
 from app.api.v1.postgres import document_view, require_workspace, workspace_route, workspace_rows
 from app.api.v1.responses import (
@@ -51,18 +51,6 @@ BINARY_CONTENT = {
         "schema": {"type": "string", "contentMediaType": "application/octet-stream"}
     }
 }
-
-
-def upload_too_large(max_bytes: int) -> ApiError:
-    if max_bytes == MAX_TXT_BYTES:
-        return txt_too_large()
-    limit = max_bytes // 1024**2
-    return ApiError(
-        413,
-        "file_too_large",
-        f"Размер файла превышает {limit} МиБ.",
-        details={"max_size_mb": limit},
-    )
 
 
 class WorkspaceCreate(BaseModel):
@@ -718,16 +706,7 @@ def build_pg_document_routes(
         file: Annotated[UploadFile, File()],
         folder_id: Annotated[UUID | None, Form()] = None,
     ):
-        name = unicodedata.normalize("NFC", (file.filename or "").strip())
-        if not 1 <= len(name) <= 255 or not name.isprintable() or "/" in name or "\\" in name:
-            raise ApiError(422, "validation_error", "Некорректное имя файла.")
-        fmt = name.rpartition(".")[2].casefold()
-        limits_by_format = {"txt": MAX_TXT_BYTES, "pdf": 50 * 1024**2, "docx": 20 * 1024**2}
-        if fmt not in limits_by_format or "." not in name:
-            raise ApiError(415, "unsupported_format", "Загрузи TXT, PDF или DOCX.")
-        max_bytes = limits_by_format[fmt]
-        if file.size is not None and file.size > max_bytes:
-            raise upload_too_large(max_bytes)
+        name, fmt, max_bytes = upload_filename(file.filename or "")
         return await run_in_threadpool(
             persist_upload,
             request.state.session.user_id,

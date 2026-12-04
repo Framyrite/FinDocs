@@ -1110,6 +1110,7 @@ def test_pdf_and_docx_through_postgres_worker(tmp_path):
     pdf_bytes = BytesIO()
     pdf.write(pdf_bytes)
     docx = Document()
+    docx.sections[0].header.paragraphs[0].text = "Колонтитул"
     docx.add_heading("Условия", level=1)
     docx.add_paragraph("Ставка составляет семь процентов.")
     table = docx.add_table(rows=1, cols=2)
@@ -1198,6 +1199,8 @@ def test_pdf_and_docx_through_postgres_worker(tmp_path):
 
                     assert record["warnings"] == [{"code": "pages_without_text", "pages": [2]}]
                 else:
+                    assert record["warnings"] == [{"code": "unsupported_elements_skipped"}]
+                    assert "Колонтитул" not in [row["text"] for row in rows]
                     assert preview.json()["outline"][0]["title"] == "Условия"
                     assert rows[-1]["text"] == "Ставка\t7%"
                     assert rows[-1]["location"]["table"] == {"table": 1, "row": 1}

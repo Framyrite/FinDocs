@@ -8,6 +8,7 @@ from fastapi.routing import APIRoute
 from sqlalchemy import text
 
 from app.api.alpha_http import ApiError
+from app.api.v1.documents_http import parse_document_upload
 from app.auth.alpha import timestamp
 from app.domain.common import AccessContext
 from app.domain.documents import DocumentRecord
@@ -130,11 +131,13 @@ def workspace_route(factory, upload_preflight=None):
     class WorkspaceRoute(APIRoute):
         def get_route_handler(self):
             handler = super().get_route_handler()
-            if self.operation_id != "uploadDocument" or upload_preflight is None:
+            if self.operation_id != "uploadDocument":
                 return handler
 
             async def handle_upload(request: Request):
-                await upload_preflight(request)
+                if upload_preflight is not None:
+                    await upload_preflight(request)
+                await parse_document_upload(request)
                 return await handler(request)
 
             return handle_upload
