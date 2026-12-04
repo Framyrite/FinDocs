@@ -138,6 +138,7 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
                 secret,
                 upload_preflight,
                 invitation_throttle=auth.throttle,
+                auth=auth,
                 allowed_origins=config.allowed_origins,
             ),
             build_pg_chat_routes(factory, storage, llm, secret, config.llm_max_concurrency),

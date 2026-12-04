@@ -138,6 +138,17 @@ class UserRef(ApiResponse):
     deleted: bool
 
 
+class Member(ApiResponse):
+    user: UserRef
+    email: str
+    role: Literal["owner", "editor", "viewer"]
+    joined_at: Timestamp
+
+
+class MemberList(ApiResponse):
+    items: Annotated[list[Member], Field(max_length=200)]
+
+
 class Invitation(ApiResponse):
     id: UUID
     role: Literal["editor", "viewer"]

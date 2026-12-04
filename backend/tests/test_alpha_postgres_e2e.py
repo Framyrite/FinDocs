@@ -314,6 +314,45 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                 "/v1/workspaces/{workspace_id}/folders/{folder_id}",
                 204,
             )
+            members = shared_url + "/members"
+            roster = checked(
+                http.get(members), "get", "/v1/workspaces/{workspace_id}/members"
+            ).json()["items"]
+            invited_user = roster[1]["user"]["id"]
+            promoted = checked(
+                http.patch(f"{members}/{invited_user}", headers=headers, json={"role": "editor"}),
+                "patch",
+                "/v1/workspaces/{workspace_id}/members/{user_id}",
+            ).json()
+            assert promoted["role"] == "editor"
+            moved_owner = checked(
+                http.post(
+                    shared_url + "/transfer-ownership",
+                    headers=headers,
+                    json={"version": 4, "new_owner_id": invited_user, "password": password},
+                ),
+                "post",
+                "/v1/workspaces/{workspace_id}/transfer-ownership",
+            ).json()
+            assert moved_owner["my_role"] == "editor"
+            assert another.get(shared_url).json()["my_role"] == "owner"
+            private_chat = http.post(shared_url + "/chats", headers=headers, json={})
+            assert private_chat.status_code == 201
+            checked(
+                http.post(shared_url + "/leave", headers=headers),
+                "post",
+                "/v1/workspaces/{workspace_id}/leave",
+                204,
+            )
+            assert http.get(shared_url).status_code == 404
+            with engine.connect() as conn:
+                assert (
+                    conn.execute(
+                        text("SELECT id FROM findocs.chats WHERE id=:id"),
+                        {"id": private_chat.json()["id"]},
+                    ).first()
+                    is None
+                )
             documents = workspace + "/documents"
             doc_pattern = "/v1/workspaces/{workspace_id}/documents"
             for payload, expected in ((b"", "empty_file"), (b"text\x00", "validation_error")):

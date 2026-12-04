@@ -128,3 +128,96 @@ class PgWorkspaceRepository:
         if current.kind != "shared":
             raise ConflictError("personal_workspace")
         raise ConflictError("workspace_archived" if archived else "workspace_not_archived")
+
+    def members(self, workspace_id: UUID, *, user_id: UUID | None = None):
+        return (
+            self._conn.execute(
+                text("""
+                SELECT m.user_id, m.role, m.created_at, u.display_name, u.status, u.email
+                FROM findocs.workspace_members m JOIN findocs.users u ON u.id = m.user_id
+                JOIN findocs.workspaces w ON w.id = m.workspace_id
+                WHERE m.workspace_id = :workspace AND w.status IN ('active', 'archived')
+                  AND (CAST(:user AS uuid) IS NULL OR m.user_id = :user)
+                ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'editor' THEN 1 ELSE 2 END,
+                         lower(u.display_name), u.id
+                LIMIT 200
+            """),
+                {"workspace": workspace_id, "user": user_id},
+            )
+            .mappings()
+            .all()
+        )
+
+    def lock_shared_owner(self, workspace_id: UUID):
+        row = self._conn.execute(
+            text("""
+                SELECT kind, status, version FROM findocs.workspaces
+                WHERE id = :workspace AND findocs.app_is_owner(id) FOR UPDATE
+            """),
+            {"workspace": workspace_id},
+        ).one_or_none()
+        if row is None:
+            raise Forbidden("forbidden")
+        if row.status == "pending_deletion":
+            raise NotFound("workspace_not_found")
+        if row.kind != "shared":
+            raise ConflictError("personal_workspace")
+        return row
+
+    def change_member_role(self, workspace_id: UUID, user_id: UUID, role: str):
+        self.lock_shared_owner(workspace_id)
+        if role not in ("viewer", "editor"):
+            raise ValueError("Invalid member role")
+        params = {"workspace": workspace_id, "user": user_id, "role": role}
+        updated = self._conn.execute(
+            text("""
+                UPDATE findocs.workspace_members SET role = :role, updated_at = now()
+                WHERE workspace_id = :workspace AND user_id = :user AND role <> 'owner'
+                RETURNING user_id
+            """),
+            params,
+        ).scalar_one_or_none()
+        if updated is None:
+            if self.members(workspace_id, user_id=user_id):
+                raise ConflictError("ownership_transfer_required")
+            raise NotFound("member_not_found")
+        return self.members(workspace_id, user_id=user_id)[0]
+
+    def remove_member(self, workspace_id: UUID, user_id: UUID, *, leave: bool = False):
+        if not leave:
+            self.lock_shared_owner(workspace_id)
+        params = {"workspace": workspace_id, "user": user_id}
+        removed = self._conn.execute(
+            text("""
+                DELETE FROM findocs.workspace_members m USING findocs.workspaces w
+                WHERE m.workspace_id = :workspace AND m.user_id = :user
+                  AND m.role <> 'owner' AND w.id = m.workspace_id
+                  AND w.kind = 'shared' AND w.status IN ('active', 'archived')
+                RETURNING m.user_id
+            """),
+            params,
+        ).scalar_one_or_none()
+        if removed is None:
+            if self.members(workspace_id, user_id=user_id):
+                raise ConflictError("ownership_transfer_required")
+            raise NotFound("member_not_found")
+        self._conn.execute(
+            text("""
+                INSERT INTO findocs.deletion_journal (entity_type, entity_id, workspace_id, action)
+                VALUES ('membership', :user, :workspace, 'removed')
+            """),
+            params,
+        )
+
+    def transfer_versioned(self, workspace_id: UUID, new_owner_id: UUID, version: int):
+        row = self.lock_shared_owner(workspace_id)
+        if row.version != version:
+            raise VersionConflict(current_version=row.version)
+        self._conn.execute(
+            text("""
+                UPDATE findocs.workspaces SET version = version + 1, updated_at = now()
+                WHERE id = :workspace
+            """),
+            {"workspace": workspace_id},
+        )
+        self.transfer_ownership(workspace_id=workspace_id, new_owner_id=new_owner_id)

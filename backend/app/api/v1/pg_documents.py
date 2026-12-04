@@ -29,13 +29,15 @@ from app.api.v1.responses import (
     InvitationCreated,
     InvitationList,
     InvitationPreview,
+    Member,
+    MemberList,
     PreviewBlockPage,
     PreviewInfo,
     Workspace,
     WorkspaceList,
     errors,
 )
-from app.auth.alpha import digest, now, timestamp
+from app.auth.alpha import Account, digest, now, timestamp
 from app.domain.blobs import BlobKey, BlobStorage
 from app.domain.common import UNSET
 from app.domain.documents import DocumentLimits, DocumentQuery, NewDocument
@@ -62,6 +64,16 @@ class WorkspaceVersion(BaseModel):
 
 class WorkspacePatch(WorkspaceCreate, WorkspaceVersion):
     pass
+
+
+class MemberPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    role: Literal["editor", "viewer"]
+
+
+class TransferOwnershipRequest(WorkspaceVersion):
+    new_owner_id: UUID
+    password: Annotated[str, Field(min_length=1, max_length=128)]
 
 
 class DocumentPatch(WorkspaceVersion):
@@ -113,6 +125,7 @@ def build_pg_document_routes(
     upload_preflight,
     *,
     invitation_throttle=None,
+    auth=None,
     allowed_origins: tuple[str, ...] = (),
 ) -> APIRouter:
     router = APIRouter(route_class=workspace_route(factory, upload_preflight))
@@ -224,6 +237,114 @@ def build_pg_document_routes(
     )
     def unarchive_workspace(request: Request, workspace_id: UUID, body: WorkspaceVersion):
         return change_archive(request, workspace_id, body.version, False)
+
+    members_path = "/workspaces/{workspace_id}/members"
+
+    def member_view(row):
+        return {
+            "user": {
+                "id": row["user_id"],
+                "display_name": row["display_name"],
+                "deleted": row["status"] == "deleted",
+            },
+            "role": row["role"],
+            "email": row["email"],
+            "joined_at": timestamp(row["created_at"]),
+        }
+
+    @router.get(
+        members_path,
+        operation_id="listMembers",
+        response_model=MemberList,
+        responses=errors(401, 404),
+    )
+    def list_members(request: Request, workspace_id: UUID):
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            require_workspace(uow, user, workspace_id)
+            return {"items": [member_view(row) for row in uow.workspaces.members(workspace_id)]}
+
+    @router.patch(
+        members_path + "/{user_id}",
+        operation_id="changeMemberRole",
+        response_model=Member,
+        responses=errors(401, 403, 404, 409, 422),
+    )
+    def change_member_role(request: Request, workspace_id: UUID, user_id: UUID, body: MemberPatch):
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            require_workspace(uow, user, workspace_id, action="member.change_role")
+            row = uow.workspaces.change_member_role(workspace_id, user_id, body.role)
+            uow.commit()
+            return member_view(row)
+
+    @router.delete(
+        members_path + "/{user_id}",
+        operation_id="removeMember",
+        status_code=204,
+        responses=errors(401, 403, 404, 409),
+    )
+    def remove_member(request: Request, workspace_id: UUID, user_id: UUID):
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            require_workspace(uow, user, workspace_id, action="member.remove")
+            uow.workspaces.remove_member(workspace_id, user_id)
+            uow.commit()
+
+    @router.post(
+        "/workspaces/{workspace_id}/leave",
+        operation_id="leaveWorkspace",
+        status_code=204,
+        responses=errors(401, 403, 404, 409),
+    )
+    def leave_workspace(request: Request, workspace_id: UUID):
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            ctx = require_workspace(uow, user, workspace_id)
+            if ctx.role == "owner":
+                raise ApiError(
+                    409,
+                    "ownership_transfer_required",
+                    "Сначала передай владение.",
+                    details={"workspace_ids": [str(workspace_id)]},
+                )
+            uow.workspaces.remove_member(workspace_id, user, leave=True)
+            uow.commit()
+
+    @router.post(
+        "/workspaces/{workspace_id}/transfer-ownership",
+        operation_id="transferOwnership",
+        response_model=Workspace,
+        responses=errors(401, 403, 404, 409),
+    )
+    async def transfer_ownership(
+        request: Request, workspace_id: UUID, body: TransferOwnershipRequest
+    ):
+        user = request.state.session.user_id
+
+        def read_account():
+            with factory.begin(user) as uow:
+                require_workspace(uow, user, workspace_id, action="workspace.transfer")
+                return uow.users.get_by_id(user)
+
+        account = await run_in_threadpool(read_account)
+        if auth is None or account is None:
+            raise ApiError(403, "forbidden", "Недостаточно прав.")
+        await auth.passwords.verify(
+            Account(account.email, "", account.password_hash, b""), body.password
+        )
+
+        def transfer():
+            with factory.begin(user) as uow:
+                fresh = auth.lock_user(uow, user)
+                if fresh is None or fresh.password_hash != account.password_hash:
+                    raise ApiError(401, "invalid_credentials", "Подтверди пароль.")
+                uow.workspaces.transfer_versioned(workspace_id, body.new_owner_id, body.version)
+                result = workspace_view(workspace_rows(uow, user, workspace_id)[0])
+                uow.commit()
+                return result
+
+        return await run_in_threadpool(transfer)
 
     invitations_path = "/workspaces/{workspace_id}/invitations"
 
