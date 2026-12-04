@@ -1097,8 +1097,16 @@ def test_pdf_and_docx_through_postgres_worker(tmp_path):
         }
     )
     content = DecodedStreamObject()
-    content.set_data(b"BT /F1 14 Tf 10 100 Td (Tax rate is seven percent.) Tj ET")
-    page[NameObject("/Contents")] = content
+    content.set_data(
+        b"BT /F1 20 Tf 10 172 Td (Tax rules) Tj ET "
+        b"BT /F1 10 Tf 10 145 Td (Tax rate is seven percent.) Tj ET "
+        b"10 75 170 50 re S 10 100 m 180 100 l S 95 75 m 95 125 l S "
+        b"BT /F1 10 Tf 15 110 Td (Tax) Tj ET "
+        b"BT /F1 10 Tf 100 110 Td (Rate) Tj ET "
+        b"BT /F1 10 Tf 15 85 Td (VAT) Tj ET "
+        b"BT /F1 10 Tf 100 85 Td (7%) Tj ET"
+    )
+    page.replace_contents(content)
     pdf_bytes = BytesIO()
     pdf.write(pdf_bytes)
     docx = Document()
@@ -1164,7 +1172,30 @@ def test_pdf_and_docx_through_postgres_worker(tmp_path):
                 rows = blocks.json()["items"]
                 if fmt == "pdf":
                     assert preview.json()["page_count"] == 2
+                    assert preview.json()["outline"][0]["title"] == "Tax rules"
+                    assert rows[0]["block_type"] == "heading"
                     assert rows[0]["location"]["page"] == 1
+                    assert rows[-1]["text"] == "Tax: VAT | Rate: 7%"
+                    assert rows[-1]["location"]["table"] == {"table": 1, "row": 2}
+                    assert sum(row["text"].count("VAT") for row in rows) == 1
+                    chat = http.post(workspace + "/chats", headers=headers, json={})
+                    assert chat.status_code == 201, chat.text
+                    answer = http.post(
+                        f"{workspace}/chats/{chat.json()['id']}/messages",
+                        headers=headers,
+                        json={
+                            "client_message_id": str(uuid4()),
+                            "question": "VAT?",
+                            "scope": {"type": "documents", "document_ids": [record["id"]]},
+                            "use_history": False,
+                        },
+                    )
+                    assert answer.status_code == 201, answer.text
+                    sources = answer.json()["assistant_message"]["sources"]
+                    table_source = next(source for source in sources if "VAT" in source["quote"])
+                    assert table_source["block_id"] == rows[-1]["block_id"]
+                    assert table_source["location"] == rows[-1]["location"]
+
                     assert record["warnings"] == [{"code": "pages_without_text", "pages": [2]}]
                 else:
                     assert preview.json()["outline"][0]["title"] == "Условия"

@@ -2,6 +2,7 @@
 
 from io import BytesIO
 from pathlib import PurePosixPath
+from statistics import median
 from uuid import UUID
 from zipfile import BadZipFile, ZipFile
 
@@ -107,7 +108,71 @@ def _make_result(document_id, fmt, parser, version, items, *, pages=None, warnin
     return result
 
 
+def _pdf_page_items(page, number):
+    tables = sorted(page.find_tables(), key=lambda table: (table.bbox[1], table.bbox[0]))
+
+    def outside_tables(char):
+        x = (char["x0"] + char["x1"]) / 2
+        y = (char["top"] + char["bottom"]) / 2
+        return not any(x0 <= x <= x1 and y0 <= y <= y1 for x0, y0, x1, y1 in boxes)
+
+    boxes = [table.bbox for table in tables]
+    text_page = page.filter(outside_tables) if tables else page
+    lines = text_page.extract_text_lines(return_chars=True)
+    sizes = [char["size"] for line in lines for char in line["chars"] if char["text"].strip()]
+    body_size = median(sizes) if sizes else 0
+    events = [(line["top"], line["x0"], "line", line) for line in lines]
+    events.extend(
+        (table.bbox[1], table.bbox[0], "table", (index, table))
+        for index, table in enumerate(tables, 1)
+    )
+    anchor = Anchor("pdf", page=number)
+    paragraph = []
+    previous_bottom = None
+
+    for top, _, kind, payload in sorted(events, key=lambda event: event[:2]):
+        line_size = 0
+        if kind == "line":
+            line_size = median(
+                [char["size"] for char in payload["chars"] if char["text"].strip()] or [0]
+            )
+        heading = kind == "line" and line_size >= max(body_size * 1.25, body_size + 2)
+        separated = previous_bottom is not None and top - previous_bottom > body_size * 0.7
+        if paragraph and (kind == "table" or heading or separated):
+            yield "paragraph", "\n".join(paragraph), anchor
+            paragraph.clear()
+        if kind == "table":
+            table_index, table = payload
+            rows = table.extract()
+            headers = [str(cell or "").strip() for cell in rows[0]] if rows else []
+            labels = bool(headers) and all(headers) and len(set(headers)) == len(headers)
+            for row_index, row in enumerate(rows, 1):
+                cells = [str(cell or "").strip() for cell in row]
+                if not any(cells):
+                    continue
+                serialized = (
+                    " | ".join(f"{key}: {value}" for key, value in zip(headers, cells, strict=True))
+                    if labels and row_index > 1 and len(cells) == len(headers)
+                    else " | ".join(cells)
+                )
+                yield (
+                    "table_row",
+                    serialized,
+                    Anchor("pdf", page=number, table=table_index, row=row_index),
+                )
+            previous_bottom = None
+        elif heading:
+            yield "heading", payload["text"], anchor
+            previous_bottom = payload["bottom"]
+        else:
+            paragraph.append(payload["text"])
+            previous_bottom = payload["bottom"]
+    if paragraph:
+        yield "paragraph", "\n".join(paragraph), anchor
+
+
 def process_pdf(data: bytes, document_id: UUID) -> ProcessingResult:
+    import pdfplumber
     import pypdf
 
     try:
@@ -119,20 +184,29 @@ def process_pdf(data: bytes, document_id: UUID) -> ProcessingResult:
             raise OfficeDocumentError("too_many_pages")
         items, blank = [], []
         size = 0
-        for number, page in enumerate(reader.pages, 1):
-            content = page.extract_text()
-            if not content.strip():
-                blank.append(number)
-                continue
-            size += len(content)
-            if size > MAX_EXTRACTED_CHARS:
-                raise ContentTooLargeError
-            items.append(("text", content, Anchor("pdf", page=number)))
+        has_images = False
+        with pdfplumber.open(BytesIO(data)) as pdf:
+            for number, page in enumerate(pdf.pages, 1):
+                page_items = list(_pdf_page_items(page, number))
+                if not page_items:
+                    blank.append(number)
+                    has_images |= bool(page.images)
+                for item in page_items:
+                    size += len(item[1]) + 2
+                    if size > MAX_EXTRACTED_CHARS:
+                        raise ContentTooLargeError
+                    items.append(item)
+                page.close()
         if not items:
-            if any(page.images for page in reader.pages):
+            if has_images:
                 raise OfficeDocumentError("pdf_no_text_layer")
             raise EmptyDocumentError
-    except (pypdf.errors.PyPdfError, ValueError, KeyError) as exc:
+    except (
+        pypdf.errors.PyPdfError,
+        pdfplumber.utils.exceptions.PdfminerException,
+        ValueError,
+        KeyError,
+    ) as exc:
         if isinstance(exc, OfficeDocumentError):
             raise
         raise OfficeDocumentError("document_corrupted") from exc
@@ -140,8 +214,8 @@ def process_pdf(data: bytes, document_id: UUID) -> ProcessingResult:
     return _make_result(
         document_id,
         "pdf",
-        "pypdf",
-        pypdf.__version__,
+        "pdfplumber",
+        pdfplumber.__version__,
         items,
         pages=count,
         warnings=warnings,
