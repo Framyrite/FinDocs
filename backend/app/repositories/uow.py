@@ -20,6 +20,7 @@ from app.repositories.gc import PgAuditRepository, PgDeletionJournalRepository
 from app.repositories.jobs import PgJobRepository
 from app.repositories.processing import PgProcessingRepository
 from app.repositories.scope import PgScopeResolver
+from app.repositories.workspaces import PgWorkspaceRepository
 
 
 class UnitOfWork:
@@ -28,6 +29,7 @@ class UnitOfWork:
     def __init__(self, conn: Connection, *, worker_engine: Engine | None = None) -> None:
         self.conn = conn
         self.users = PgUserRepository(conn)
+        self.workspaces = PgWorkspaceRepository(conn)
         self.sessions = PgSessionRepository(conn)
         self.tokens = PgTokenRepository(conn)
         self.throttle = PgThrottleRepository(conn)

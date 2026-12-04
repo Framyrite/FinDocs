@@ -1,0 +1,87 @@
+from __future__ import annotations
+
+import os
+from collections.abc import Iterator
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import text
+
+from app.domain.exceptions import IntegrityViolation
+from app.repositories.db import create_db_engine
+from app.repositories.uow import UnitOfWorkFactory
+
+
+@pytest.fixture(scope="module")
+def uow_factory() -> Iterator[UnitOfWorkFactory]:
+    url = os.environ.get("FINDOCS_TEST_APP_DATABASE_URL")
+    if not url:
+        if os.environ.get("FINDOCS_REQUIRE_DB_TESTS") == "1":
+            pytest.fail("FINDOCS_TEST_APP_DATABASE_URL is required")
+        pytest.skip("PostgreSQL integration database is not configured")
+    engine = create_db_engine(url)
+    yield UnitOfWorkFactory(engine)
+    engine.dispose()
+
+
+def _user(factory: UnitOfWorkFactory):
+    user_id = uuid4()
+    with factory.begin() as uow:
+        uow.users.create_with_personal_workspace(
+            user_id=user_id,
+            workspace_id=uuid4(),
+            email=f"{user_id}@findocs.example",
+            password_hash="test-hash",
+            recovery_code_hash=b"x" * 32,
+            display_name="Test",
+        )
+        uow.commit()
+    return user_id
+
+
+def test_create_shared_and_rls(uow_factory: UnitOfWorkFactory) -> None:
+    owner, outsider, workspace_id = _user(uow_factory), _user(uow_factory), uuid4()
+    with uow_factory.begin(owner) as uow:
+        assert (
+            uow.workspaces.create_shared(workspace_id=workspace_id, owner_id=owner, name="Команда")
+            == workspace_id
+        )
+        uow.commit()
+    with uow_factory.begin(owner) as uow:
+        row = uow.conn.execute(
+            text("""
+            SELECT w.name, w.kind, w.status, m.role, u.document_count, u.storage_bytes
+            FROM findocs.workspaces w
+            JOIN findocs.workspace_members m ON m.workspace_id = w.id
+            JOIN findocs.workspace_usage u ON u.workspace_id = w.id
+            WHERE w.id = :id AND m.user_id = :owner
+        """),
+            {"id": workspace_id, "owner": owner},
+        ).one()
+        assert tuple(row) == ("Команда", "shared", "active", "owner", 0, 0)
+    with uow_factory.begin(outsider) as uow:
+        assert (
+            uow.conn.execute(
+                text("SELECT id FROM findocs.workspaces WHERE id = :id"), {"id": workspace_id}
+            ).first()
+            is None
+        )
+
+
+def test_shared_creation_rolls_back(uow_factory: UnitOfWorkFactory) -> None:
+    owner, workspace_id = _user(uow_factory), uuid4()
+    with uow_factory.begin(owner) as uow:
+        uow.workspaces.create_shared(workspace_id=workspace_id, owner_id=owner, name="Временно")
+    with uow_factory.begin(owner) as uow:
+        assert (
+            uow.conn.execute(
+                text("SELECT id FROM findocs.workspaces WHERE id = :id"), {"id": workspace_id}
+            ).first()
+            is None
+        )
+
+
+def test_cannot_create_for_different_owner(uow_factory: UnitOfWorkFactory) -> None:
+    owner, other = _user(uow_factory), _user(uow_factory)
+    with pytest.raises(IntegrityViolation), uow_factory.begin(owner) as uow:
+        uow.workspaces.create_shared(workspace_id=uuid4(), owner_id=other, name="Чужое")
