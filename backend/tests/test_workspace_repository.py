@@ -116,3 +116,51 @@ def test_transfer_ownership_and_missing_member(uow_factory: UnitOfWorkFactory) -
         assert roles == {owner: "editor", member: "owner"}
     with pytest.raises(IntegrityViolation), uow_factory.begin(owner) as uow:
         uow.workspaces.transfer_ownership(workspace_id=workspace_id, new_owner_id=owner)
+
+
+def test_concurrent_transfers_keep_one_owner(uow_factory: UnitOfWorkFactory) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    owner, first, second = _user(uow_factory), _user(uow_factory), _user(uow_factory)
+    workspace_id = uuid4()
+    with uow_factory.begin(owner) as uow:
+        uow.workspaces.create_shared(workspace_id=workspace_id, owner_id=owner, name="Команда")
+        for member in (first, second):
+            uow.conn.execute(
+                text(
+                    "INSERT INTO findocs.workspace_members (workspace_id, user_id, role) "
+                    "VALUES (:ws, :uid, 'viewer')"
+                ),
+                {"ws": workspace_id, "uid": member},
+            )
+        uow.commit()
+    barrier = Barrier(2)
+
+    def transfer(member):
+        try:
+            with uow_factory.begin(owner) as uow:
+                barrier.wait(timeout=10)
+                uow.workspaces.transfer_ownership(workspace_id=workspace_id, new_owner_id=member)
+                uow.commit()
+            return True
+        except IntegrityViolation:
+            return False
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(transfer, (first, second)))
+    assert sorted(results) == [False, True]
+    winner = first if results[0] else second
+    with uow_factory.begin(winner) as uow:
+        owners = (
+            uow.conn.execute(
+                text(
+                    "SELECT user_id FROM findocs.workspace_members "
+                    "WHERE workspace_id = :ws AND role = 'owner'"
+                ),
+                {"ws": workspace_id},
+            )
+            .scalars()
+            .all()
+        )
+        assert owners == [winner]
