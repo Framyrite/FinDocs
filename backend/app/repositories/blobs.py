@@ -48,6 +48,7 @@ class _RangeFile(io.RawIOBase):
         return True
 
     def read(self, size: int = -1) -> bytes:
+        self._checkClosed()
         if self._remaining <= 0:
             return b""
         to_read = self._remaining if size < 0 else min(size, self._remaining)
