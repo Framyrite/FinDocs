@@ -6,7 +6,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError
 
-from app.domain.exceptions import NotFound
+from app.domain.exceptions import ConflictError, Forbidden, NotFound, VersionConflict
 from app.repositories.errors import translate_db_error
 
 
@@ -57,4 +57,33 @@ class PgWorkspaceRepository:
         except DBAPIError as exc:
             if getattr(exc.orig, "sqlstate", None) == "P0002":
                 raise NotFound("member_not_found", "Участник не найден.") from exc
+            translate_db_error(exc)
+
+    def rename(self, *, workspace_id: UUID, version: int, name: str) -> int:
+        """Переименовать активное пространство с проверкой версии в транзакции UoW."""
+        try:
+            row = self._conn.execute(
+                text("""
+                    UPDATE findocs.workspaces
+                    SET name = :name, version = version + 1, updated_at = now()
+                    WHERE id = :id AND version = :version AND status = 'active'
+                    RETURNING version
+                """),
+                {"id": workspace_id, "version": version, "name": name},
+            ).one_or_none()
+            if row is not None:
+                return row.version
+            current = self._conn.execute(
+                text("SELECT version, status FROM findocs.workspaces WHERE id = :id"),
+                {"id": workspace_id},
+            ).one_or_none()
+            if current is None or current.status == "pending_deletion":
+                raise NotFound("workspace_not_found", "Пространство не найдено.")
+            if current.status == "archived":
+                raise ConflictError("workspace_archived", "Пространство в архиве.")
+            if current.version != version:
+                raise VersionConflict(current_version=current.version)
+            # Объект виден, но RLS не разрешает его менять.
+            raise Forbidden("forbidden", "Недостаточно прав для изменения пространства.")
+        except DBAPIError as exc:
             translate_db_error(exc)

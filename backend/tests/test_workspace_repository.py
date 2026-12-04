@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
-from app.domain.exceptions import IntegrityViolation, NotFound
+from app.domain.exceptions import ConflictError, IntegrityViolation, NotFound, VersionConflict
 from app.repositories.db import create_db_engine
 from app.repositories.uow import UnitOfWorkFactory
 
@@ -164,3 +164,30 @@ def test_concurrent_transfers_keep_one_owner(uow_factory: UnitOfWorkFactory) -> 
             .all()
         )
         assert owners == [winner]
+
+
+def test_rename_workspace_checks_version_and_visibility(uow_factory: UnitOfWorkFactory) -> None:
+    owner, outsider, workspace_id = _user(uow_factory), _user(uow_factory), uuid4()
+    with uow_factory.begin(owner) as uow:
+        uow.workspaces.create_shared(workspace_id=workspace_id, owner_id=owner, name="Первое")
+        uow.commit()
+    with uow_factory.begin(owner) as uow:
+        assert uow.workspaces.rename(workspace_id=workspace_id, version=1, name="Второе") == 2
+        uow.commit()
+    with pytest.raises(VersionConflict) as error, uow_factory.begin(owner) as uow:
+        uow.workspaces.rename(workspace_id=workspace_id, version=1, name="Устаревшее")
+    assert error.value.current_version == 2
+    with pytest.raises(NotFound), uow_factory.begin(outsider) as uow:
+        uow.workspaces.rename(workspace_id=workspace_id, version=2, name="Чужое")
+    with uow_factory.begin(owner) as uow:
+        uow.conn.execute(
+            text(
+                "UPDATE findocs.workspaces SET status = 'archived', "
+                "archived_at = now() WHERE id = :id"
+            ),
+            {"id": workspace_id},
+        )
+        uow.commit()
+    with pytest.raises(ConflictError) as error, uow_factory.begin(owner) as uow:
+        uow.workspaces.rename(workspace_id=workspace_id, version=2, name="Архив")
+    assert error.value.code == "workspace_archived"

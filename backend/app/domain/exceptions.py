@@ -45,6 +45,10 @@ class QuotaExceeded(StorageLayerError):
         super().__init__(code, message)
 
 
+class Forbidden(StorageLayerError):
+    """Операция запрещена для текущего участника."""
+
+
 class DeleteForbidden(StorageLayerError):
     """Удаление запрещено политикой/триггером БД."""
 
