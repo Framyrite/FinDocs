@@ -140,7 +140,7 @@ class UserRef(ApiResponse):
 
 class Member(ApiResponse):
     user: UserRef
-    email: str
+    email: Email
     role: Literal["owner", "editor", "viewer"]
     joined_at: Timestamp
 

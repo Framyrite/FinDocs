@@ -89,24 +89,34 @@ class TransferOwnershipRequest(WorkspaceVersion):
     password: Annotated[str, Field(min_length=1, max_length=128)]
 
 
+type Uuid = UUID
+
+
+def exclusive_union(schema: dict) -> None:
+    schema["oneOf"] = schema.pop("anyOf")
+
+
+NullableBodyUuid = Annotated[Uuid | None, Field(json_schema_extra=exclusive_union)]
+
+
 class WorkspaceDeleteConfirm(WorkspaceVersion):
-    confirm_name: Annotated[TextValue, Field(min_length=1, max_length=100)]
+    confirm_name: TextValue
 
 
 class DocumentPatch(WorkspaceVersion):
     filename: Annotated[TextValue, Field(min_length=1, max_length=255)] | None = None
-    folder_id: UUID | None = None
+    folder_id: NullableBodyUuid = None
 
 
 class FolderCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: Annotated[TextValue, Field(min_length=1, max_length=100)]
-    parent_id: UUID | None = None
+    parent_id: NullableBodyUuid = None
 
 
 class FolderPatch(WorkspaceVersion):
     name: Annotated[TextValue, Field(min_length=1, max_length=100)] | None = None
-    parent_id: UUID | None = None
+    parent_id: NullableBodyUuid = None
 
 
 def folder_name(raw: str) -> str:
