@@ -87,3 +87,44 @@ class PgWorkspaceRepository:
             raise Forbidden("forbidden", "Недостаточно прав для изменения пространства.")
         except DBAPIError as exc:
             translate_db_error(exc)
+
+    def set_archived(self, workspace_id: UUID, version: int, *, archived: bool) -> None:
+        params = {
+            "id": workspace_id,
+            "version": version,
+            "previous": "active" if archived else "archived",
+            "next": "archived" if archived else "active",
+            "archived": archived,
+        }
+        try:
+            row = self._conn.execute(
+                text("""
+                    UPDATE findocs.workspaces
+                    SET status = :next, archived_at = CASE WHEN :archived THEN now() END,
+                        updated_at = now(), version = version + 1
+                    WHERE id = :id AND version = :version
+                      AND kind = 'shared' AND status = :previous
+                    RETURNING id
+                """),
+                params,
+            ).one_or_none()
+            if row is not None:
+                return
+            current = self._conn.execute(
+                text("""
+                    SELECT kind, status, version, findocs.app_is_owner(id) AS is_owner
+                    FROM findocs.workspaces WHERE id = :id
+                """),
+                params,
+            ).one_or_none()
+        except DBAPIError as exc:
+            translate_db_error(exc)
+        if current is None or current.status == "pending_deletion":
+            raise NotFound("workspace_not_found")
+        if not current.is_owner:
+            raise Forbidden("forbidden")
+        if current.version != version:
+            raise VersionConflict(current_version=current.version)
+        if current.kind != "shared":
+            raise ConflictError("personal_workspace")
+        raise ConflictError("workspace_archived" if archived else "workspace_not_archived")

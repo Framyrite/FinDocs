@@ -148,7 +148,7 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
         custom = "title" in body.model_fields_set
         name = title(body.title) if custom else "Новый чат"
         with factory.begin(user) as uow:
-            ctx = require_workspace(uow, user, workspace_id)
+            ctx = require_workspace(uow, user, workspace_id, action="chat.write")
             row = uow.chats.create_chat(
                 uow,
                 ctx,
@@ -178,7 +178,7 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
         if fields == {"version"} or ("status" in fields and body.status is None):
             raise ApiError(422, "validation_error", "Укажи изменения.")
         with factory.begin(user) as uow:
-            ctx = require_workspace(uow, user, workspace_id)
+            ctx = require_workspace(uow, user, workspace_id, action="chat.write")
             row = uow.chats.update_chat(
                 uow,
                 ctx,
@@ -294,7 +294,7 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
 
         def begin():
             with factory.begin(user) as uow:
-                ctx = require_workspace(uow, user, workspace_id)
+                ctx = require_workspace(uow, user, workspace_id, action="chat.ask")
                 lock_chat(uow)
                 chat = uow.chats.get_chat(uow, ctx, chat_id)
                 previous = uow.chats.find_by_client_id(uow, ctx, chat_id, key)

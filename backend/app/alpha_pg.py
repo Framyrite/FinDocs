@@ -27,6 +27,7 @@ from app.domain.exceptions import (
     BlobTooLarge,
     ConflictError,
     DeleteForbidden,
+    Forbidden,
     InsufficientStorage,
     NotFound,
     QuotaExceeded,
@@ -114,7 +115,9 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
 
         def check():
             with factory.begin(request.state.session.user_id) as uow:
-                require_workspace(uow, request.state.session.user_id, workspace_id)
+                require_workspace(
+                    uow, request.state.session.user_id, workspace_id, action="document.write"
+                )
             auth.throttle(f"upload:{request.state.session.user_id}", 30, 60)
 
         await run_in_threadpool(check)
@@ -181,7 +184,7 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
             status, code, message = 507, exc.code, str(exc)
         elif isinstance(exc, StorageUnavailable):
             status, code = 503, "service_unavailable"
-        elif isinstance(exc, DeleteForbidden):
+        elif isinstance(exc, (DeleteForbidden, Forbidden)):
             status, code = 403, "forbidden"
         else:
             status, code, message = 500, "internal_error", "Внутренняя ошибка сервера."

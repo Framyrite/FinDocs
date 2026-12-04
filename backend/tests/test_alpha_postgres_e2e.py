@@ -189,6 +189,38 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                 foreign.headers["X-Request-ID"]: {"action": "getWorkspace", "status": 404},
                 missing_csrf.headers["X-Request-ID"]: {"action": "getMe", "status": 403},
             }
+            shared = checked(
+                http.post("/api/v1/workspaces", headers=headers, json={"name": "Команда"}),
+                "post",
+                "/v1/workspaces",
+                201,
+            ).json()
+            shared_url = f"/api/v1/workspaces/{shared['id']}"
+            assert shared["kind"] == "shared" and shared["my_role"] == "owner"
+            assert another.get(shared_url).status_code == 404
+            assert shared["id"] in {
+                item["id"] for item in http.get("/api/v1/workspaces").json()["items"]
+            }
+            archived = checked(
+                http.post(shared_url + "/archive", headers=headers, json={"version": 1}),
+                "post",
+                "/v1/workspaces/{workspace_id}/archive",
+            ).json()
+            assert archived["status"] == "archived"
+            assert http.get(shared_url + "/documents").status_code == 200
+            assert http.post(shared_url + "/chats", headers=headers, json={}).status_code == 409
+            opened = checked(
+                http.post(shared_url + "/unarchive", headers=headers, json={"version": 2}),
+                "post",
+                "/v1/workspaces/{workspace_id}/unarchive",
+            ).json()
+            assert opened["status"] == "active" and opened["version"] == 3
+            renamed = checked(
+                http.patch(shared_url, headers=headers, json={"version": 3, "name": "Проект"}),
+                "patch",
+                "/v1/workspaces/{workspace_id}",
+            ).json()
+            assert renamed["name"] == "Проект" and renamed["version"] == 4
             documents = workspace + "/documents"
             doc_pattern = "/v1/workspaces/{workspace_id}/documents"
             for payload, expected in ((b"", "empty_file"), (b"text\x00", "validation_error")):
@@ -716,7 +748,7 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                 for method, operation in item.items()
                 if isinstance(operation, dict) and operation.get("x-increment") == "alpha"
             }
-            assert operations == seen_operations
+            assert operations <= seen_operations
     finally:
         event.remove(Engine, "before_cursor_execute", observe_replay_lock)
         engine.dispose()

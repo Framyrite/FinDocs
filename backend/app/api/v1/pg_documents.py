@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
 from pydantic.json_schema import SkipJsonSchema
 from starlette.concurrency import run_in_threadpool
 
@@ -42,6 +43,27 @@ BINARY_CONTENT = {
 }
 
 
+class WorkspaceCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: Annotated[TextValue, Field(min_length=1, max_length=100)]
+
+
+class WorkspaceVersion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: Annotated[int, Field(ge=1)]
+
+
+class WorkspacePatch(WorkspaceCreate, WorkspaceVersion):
+    pass
+
+
+def workspace_name(value: str) -> str:
+    name = unicodedata.normalize("NFC", value.strip())
+    if not name or len(name) > 100:
+        raise ApiError(422, "validation_error", "Укажи название пространства.")
+    return name
+
+
 def build_pg_document_routes(
     factory: UnitOfWorkFactory,
     storage: BlobStorage,
@@ -56,12 +78,12 @@ def build_pg_document_routes(
         return {
             "id": row["id"],
             "name": row["name"],
-            "kind": "personal",
-            "status": "active",
-            "my_role": "owner",
-            "member_count": 1,
-            "archived_at": None,
-            "delete_after": None,
+            "kind": row["kind"],
+            "status": row["status"],
+            "my_role": row["my_role"],
+            "member_count": row["member_count"],
+            "archived_at": timestamp(row["archived_at"]) if row["archived_at"] else None,
+            "delete_after": timestamp(row["delete_after"]) if row["delete_after"] else None,
             "created_at": timestamp(row["created_at"]),
             "updated_at": timestamp(row["updated_at"]),
             "version": row["version"],
@@ -97,6 +119,67 @@ def build_pg_document_routes(
             if not rows:
                 raise ApiError(404, "workspace_not_found", "Пространство не найдено.")
             return workspace_view(rows[0])
+
+    @router.post(
+        "/workspaces",
+        operation_id="createWorkspace",
+        status_code=201,
+        response_model=Workspace,
+        responses=errors(401, 403, 409, 422),
+    )
+    def create_workspace(request: Request, body: WorkspaceCreate):
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            workspace_id = uow.workspaces.create_shared(
+                workspace_id=uuid4(), owner_id=user, name=workspace_name(body.name)
+            )
+            result = workspace_view(workspace_rows(uow, user, workspace_id)[0])
+            uow.commit()
+            return result
+
+    @router.patch(
+        "/workspaces/{workspace_id}",
+        operation_id="updateWorkspace",
+        response_model=Workspace,
+        responses=errors(401, 403, 404, 409, 422),
+    )
+    def update_workspace(request: Request, workspace_id: UUID, body: WorkspacePatch):
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            require_workspace(uow, user, workspace_id, action="workspace.rename")
+            uow.workspaces.rename(
+                workspace_id=workspace_id, version=body.version, name=workspace_name(body.name)
+            )
+            result = workspace_view(workspace_rows(uow, user, workspace_id)[0])
+            uow.commit()
+            return result
+
+    def change_archive(request: Request, workspace_id: UUID, version: int, archived: bool):
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            require_workspace(uow, user, workspace_id, action="workspace.archive")
+            uow.workspaces.set_archived(workspace_id, version, archived=archived)
+            result = workspace_view(workspace_rows(uow, user, workspace_id)[0])
+            uow.commit()
+            return result
+
+    @router.post(
+        "/workspaces/{workspace_id}/archive",
+        operation_id="archiveWorkspace",
+        response_model=Workspace,
+        responses=errors(401, 403, 404, 409),
+    )
+    def archive_workspace(request: Request, workspace_id: UUID, body: WorkspaceVersion):
+        return change_archive(request, workspace_id, body.version, True)
+
+    @router.post(
+        "/workspaces/{workspace_id}/unarchive",
+        operation_id="unarchiveWorkspace",
+        response_model=Workspace,
+        responses=errors(401, 403, 404, 409),
+    )
+    def unarchive_workspace(request: Request, workspace_id: UUID, body: WorkspaceVersion):
+        return change_archive(request, workspace_id, body.version, False)
 
     @router.get(
         path,
@@ -134,7 +217,7 @@ def build_pg_document_routes(
             ctx = require_workspace(uow, user, workspace_id)
             result = uow.documents.list(ctx, query)
         return {
-            "items": [document_view(row) for row in result.items],
+            "items": [document_view(row, ctx) for row in result.items],
             "total": result.total,
             "next_cursor": encode_cursor(result.next_key, binding, secret, now=now())
             if result.next_key
@@ -150,7 +233,7 @@ def build_pg_document_routes(
         document_id = uuid4()
         key = BlobKey(workspace, document_id, "original")
         with factory.begin(user) as uow:
-            require_workspace(uow, user, workspace)
+            require_workspace(uow, user, workspace, action="document.write")
             uow.blobs.reserve(uow, key, workspace, timedelta(hours=1))
             uow.commit()
         try:
@@ -163,7 +246,7 @@ def build_pg_document_routes(
             raise txt_too_large() from exc
         try:
             with factory.begin(user) as uow:
-                ctx = require_workspace(uow, user, workspace)
+                ctx = require_workspace(uow, user, workspace, action="document.write")
                 record = uow.documents.create(
                     ctx,
                     NewDocument(document_id, workspace, None, user, name, "txt", info),
@@ -188,7 +271,7 @@ def build_pg_document_routes(
             except Exception:
                 logger.warning("Could not expedite GC for rejected upload %s", document_id)
             raise
-        return document_view(record)
+        return document_view(record, ctx)
 
     @router.post(
         path,
@@ -231,7 +314,7 @@ def build_pg_document_routes(
         user = request.state.session.user_id
         with factory.begin(user) as uow:
             ctx = require_workspace(uow, user, workspace_id)
-            return document_view(uow.documents.get(ctx, document_id))
+            return document_view(uow.documents.get(ctx, document_id), ctx)
 
     @router.delete(
         path + "/{document_id}",
@@ -242,7 +325,7 @@ def build_pg_document_routes(
     def delete_document(request: Request, workspace_id: UUID, document_id: UUID):
         user = request.state.session.user_id
         with factory.begin(user) as uow:
-            ctx = require_workspace(uow, user, workspace_id)
+            ctx = require_workspace(uow, user, workspace_id, action="document.delete")
             row = uow.documents.get(ctx, document_id)
             uow.documents.soft_delete(ctx, document_id)
             uow.audit.add(

@@ -27,11 +27,16 @@ def workspace_rows(uow: UnitOfWork, user: UUID, workspace_id: UUID | None = None
     return (
         uow.conn.execute(
             text("""
-            SELECT w.*, u.document_count, u.storage_bytes
+            SELECT w.*, m.role AS my_role, COALESCE(u.document_count, 0) AS document_count,
+                   COALESCE(u.storage_bytes, 0) AS storage_bytes,
+                   (SELECT count(*) FROM findocs.workspace_members mm
+                    WHERE mm.workspace_id = w.id) AS member_count
             FROM findocs.workspaces w
-            JOIN findocs.workspace_usage u ON u.workspace_id = w.id
-            WHERE w.personal_owner_id = :user AND w.kind = 'personal'
-              AND w.status = 'active' AND (CAST(:ws AS uuid) IS NULL OR w.id = :ws)
+            JOIN findocs.workspace_members m ON m.workspace_id = w.id AND m.user_id = :user
+            LEFT JOIN findocs.workspace_usage u ON u.workspace_id = w.id
+            WHERE (CAST(:ws AS uuid) IS NULL OR w.id = :ws)
+            ORDER BY w.kind, lower(w.name), w.id
+            LIMIT 100
             """),
             {"user": user, "ws": workspace_id},
         )
@@ -40,14 +45,34 @@ def workspace_rows(uow: UnitOfWork, user: UUID, workspace_id: UUID | None = None
     )
 
 
-def require_workspace(uow: UnitOfWork, user: UUID, workspace_id: UUID) -> AccessContext:
-    if not workspace_rows(uow, user, workspace_id):
+def require_workspace(
+    uow: UnitOfWork, user: UUID, workspace_id: UUID, *, action: str | None = None
+) -> AccessContext:
+    rows = workspace_rows(uow, user, workspace_id)
+    if not rows or rows[0]["status"] == "pending_deletion":
         raise ApiError(404, "workspace_not_found", "Пространство не найдено.")
-    return AccessContext(user, workspace_id, "owner", "active")
+    row = rows[0]
+    role, status = row["my_role"], row["status"]
+    if action in ("document.write", "document.delete") and role == "viewer":
+        raise ApiError(403, "forbidden", "Недостаточно прав.")
+    if action in ("workspace.rename", "workspace.archive") and role != "owner":
+        raise ApiError(403, "forbidden", "Недостаточно прав.")
+    if status == "archived" and action in (
+        "document.write",
+        "document.delete",
+        "workspace.rename",
+        "chat.write",
+        "chat.ask",
+    ):
+        raise ApiError(409, "workspace_archived", "Пространство в архиве.")
+    return AccessContext(user, workspace_id, role, status)
 
 
 WORKSPACE_ACTIONS = {
     "getWorkspace": "workspace.read",
+    "updateWorkspace": "workspace.rename",
+    "archiveWorkspace": "workspace.archive",
+    "unarchiveWorkspace": "workspace.archive",
     "listDocuments": "document.read",
     "uploadDocument": "document.write",
     "getDocument": "document.read",
@@ -88,7 +113,14 @@ def workspace_route(factory, upload_preflight=None):
 
                 def check_access(request: Request, workspace_id: UUID):
                     with factory.begin(request.state.session.user_id) as uow:
-                        require_workspace(uow, request.state.session.user_id, workspace_id)
+                        user = request.state.session.user_id
+                        if action == "workspace.read":
+                            if not workspace_rows(uow, user, workspace_id):
+                                raise ApiError(
+                                    404, "workspace_not_found", "Пространство не найдено."
+                                )
+                        else:
+                            require_workspace(uow, user, workspace_id, action=action)
 
                 check_access.workspace_action = action
                 kwargs["dependencies"] = list(kwargs.get("dependencies") or []) + [
@@ -102,7 +134,7 @@ def workspace_route(factory, upload_preflight=None):
     return WorkspaceRoute
 
 
-def document_view(record: DocumentRecord) -> dict:
+def document_view(record: DocumentRecord, ctx: AccessContext) -> dict:
     # Older reaper versions persisted the internal lease error on documents.
     error_code = "processing_failed" if record.error_code == "lease_expired" else record.error_code
     return {
@@ -124,7 +156,10 @@ def document_view(record: DocumentRecord) -> dict:
         "size_bytes": record.size_bytes,
         "page_count": record.page_count,
         "uploaded_by": asdict(record.uploaded_by),
-        "can_delete": True,
+        "can_delete": ctx.workspace_status == "active"
+        and (
+            ctx.role == "owner" or (ctx.role == "editor" and record.uploaded_by.id == ctx.user_id)
+        ),
         "created_at": timestamp(record.created_at),
         "updated_at": timestamp(record.updated_at),
         "version": record.version,
