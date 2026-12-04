@@ -84,6 +84,7 @@ WORKSPACE_ACTIONS = {
     "listDocuments": "document.read",
     "uploadDocument": "document.write",
     "getDocument": "document.read",
+    "reprocessDocument": "document.write",
     "updateDocument": "document.write",
     "deleteDocument": "document.delete",
     "getDocumentPreview": "document.read",
@@ -155,7 +156,14 @@ def document_view(record: DocumentRecord, ctx: AccessContext) -> dict:
         "status": record.status,
         "error_code": error_code,
         "error_message": ERROR_MESSAGES.get(error_code),
-        "operation": None,
+        "operation": {
+            "kind": "reprocess",
+            "state": record.reprocess_state,
+            "error_code": record.reprocess_error_code,
+            "error_message": ERROR_MESSAGES.get(record.reprocess_error_code),
+        }
+        if record.reprocess_state
+        else None,
         "warnings": [
             {"code": item.code, "pages": list(item.pages)}
             if item.code == "pages_without_text"

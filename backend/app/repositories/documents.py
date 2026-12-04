@@ -11,7 +11,7 @@ from sqlalchemy.exc import DBAPIError
 
 from app.domain.common import UNSET, AccessContext, CursorKey, Page, Unset, UserRef
 from app.domain.documents import DocumentLimits, DocumentQuery, DocumentRecord, NewDocument
-from app.domain.exceptions import NotFound, QuotaExceeded, VersionConflict
+from app.domain.exceptions import ConflictError, NotFound, QuotaExceeded, VersionConflict
 from app.domain.processing import DocumentWarning
 from app.repositories.errors import translate_db_error
 
@@ -315,6 +315,35 @@ class PgDocumentRepository:
             if cur is None:
                 raise NotFound("document_not_found", "Документ не найден.")
             raise VersionConflict(current_version=cur.version)
+        return self.get(ctx, document_id)
+
+    def request_reprocess(self, uow, ctx: AccessContext, document_id: UUID) -> DocumentRecord:
+        params = {"ws": ctx.workspace_id, "id": document_id}
+        row = self._conn.execute(
+            text("""
+                UPDATE findocs.documents
+                SET status = CASE WHEN status = 'error' THEN 'uploaded' ELSE status END,
+                    error_code = NULL,
+                    reprocess_state = CASE WHEN status = 'ready' THEN 'queued' END,
+                    reprocess_error_code = NULL, updated_at = now(), version = version + 1
+                WHERE workspace_id = :ws AND id = :id AND deleted_at IS NULL
+                  AND status IN ('ready', 'error')
+                  AND (reprocess_state IS NULL OR reprocess_state = 'failed')
+                RETURNING status
+            """),
+            params,
+        ).one_or_none()
+        if row is None:
+            self.get(ctx, document_id)
+            raise ConflictError("document_processing")
+        uow.jobs.enqueue(
+            uow,
+            "process_document",
+            f"process:{document_id}",
+            workspace_id=ctx.workspace_id,
+            document_id=document_id,
+            payload={"mode": "reprocess" if row.status == "ready" else "initial"},
+        )
         return self.get(ctx, document_id)
 
     def soft_delete(self, ctx: AccessContext, document_id: UUID) -> None:

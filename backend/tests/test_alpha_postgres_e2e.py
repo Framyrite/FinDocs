@@ -415,6 +415,27 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
             assert blocks.status_code == 200, blocks.text
             assert blocks.json()["run_id"] == preview.json()["run_id"]
             assert blocks.json()["items"][0]["location"]["kind"] == "txt"
+            old_run = preview.json()["run_id"]
+            queued = checked(
+                http.post(doc_url + "/reprocess", headers=headers),
+                "post",
+                doc_pattern + "/{document_id}/reprocess",
+                202,
+            ).json()
+            assert queued["status"] == "ready" and queued["operation"]["state"] == "queued"
+            assert http.get(doc_url + "/preview").json()["run_id"] == old_run
+            repeat = http.post(doc_url + "/reprocess", headers=headers)
+            assert (
+                repeat.status_code == 409
+                and repeat.json()["error"]["code"] == "document_processing"
+            )
+            for _ in range(10):
+                worker.run_one()
+                if http.get(doc_url).json()["operation"] is None:
+                    break
+            assert http.get(doc_url + "/preview").json()["run_id"] != old_run
+            superseded = http.get(doc_url + "/preview", params={"run_id": old_run})
+            assert superseded.status_code == 200 and superseded.json()["run_status"] == "superseded"
             partial = http.get(doc_url + "/original", headers={"Range": "bytes=0-4"})
             assert partial.status_code == 206 and partial.content == data.encode()[:5]
             invalid_range = http.get(doc_url + "/original", headers={"Range": "bytes=999-"})

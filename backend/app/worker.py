@@ -228,9 +228,12 @@ class Worker:
         with self.job_transaction() as uow:
             uow.conn.execute(
                 text("""
-                UPDATE findocs.documents SET status='processing',
+                UPDATE findocs.documents
+                SET status=CASE WHEN status='uploaded' THEN 'processing' ELSE status END,
+                    reprocess_state=CASE WHEN status='ready' THEN 'running' END,
                     updated_at=now(), version=version+1
-                WHERE id=:doc AND status='uploaded' AND deleted_at IS NULL
+                WHERE id=:doc AND deleted_at IS NULL
+                AND (status='uploaded' OR (status='ready' AND reprocess_state='queued'))
                 AND EXISTS (SELECT 1 FROM findocs.jobs WHERE id=:job AND lease_token=:token
                             AND status='running' AND lease_until>clock_timestamp()
                             AND NOT cancel_requested)

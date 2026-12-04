@@ -579,6 +579,21 @@ def build_pg_document_routes(
             uow.commit()
             return document_view(row, ctx)
 
+    @router.post(
+        path + "/{document_id}/reprocess",
+        operation_id="reprocessDocument",
+        status_code=202,
+        response_model=Document,
+        responses=errors(401, 403, 404, 409),
+    )
+    def reprocess_document(request: Request, workspace_id: UUID, document_id: UUID):
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            ctx = require_workspace(uow, user, workspace_id, action="document.write")
+            row = uow.documents.request_reprocess(uow, ctx, document_id)
+            uow.commit()
+            return document_view(row, ctx)
+
     @router.delete(
         path + "/{document_id}",
         operation_id="deleteDocument",
