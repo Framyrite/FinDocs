@@ -299,7 +299,7 @@ ARCH §5.6, §7.7 (sweeper), §13.5. Сроки: удалённые докуме
 
 ## 5. Тестовая матрица
 
-Трассировка `ID → FR/NFR → модуль/маршрут → сценарий → ожидаемый результат → автор теста → PR → результат` ведётся в `qa/mvp-2.0-matrix.md`. Уровни: **SQL** — `docs/mvp2.0/sql/tests`; **I** — integration (pytest, реальный PostgreSQL, mock LLM); **E** — Playwright; **M** — ручной или скриптовый протокол в окружении `stand` с Ollama.
+Трассировка `ID → FR/NFR → модуль/маршрут → сценарий → ожидаемый результат → автор теста → PR → результат` ведётся в `qa/mvp-2.0-matrix.md`. Уровни: **SQL** — `database/tests`; **I** — integration (pytest, реальный PostgreSQL, mock LLM); **E** — Playwright; **M** — ручной или скриптовый протокол в окружении `stand` с Ollama.
 
 ### 5.1. Аутентификация (FR-01)
 
@@ -567,7 +567,7 @@ ARCH §5.6, §7.7 (sweeper), §13.5. Сроки: удалённые докуме
 | Проверка | Порог |
 |---|---|
 | Ruff, pytest (unit + integration с PostgreSQL по digest, `mock` LLM и embeddings) | 0 ошибок |
-| `docs/mvp2.0/sql/run_tests.sh` (пока схема живёт в `sql/`), затем alembic up/down/up | `ALL SQL CHECKS PASSED` |
+| `database/run_tests.sh` (пока схема живёт в `sql/`), затем alembic up/down/up | `ALL SQL CHECKS PASSED` |
 | Тест-«сторож» маршрутов, import-linter | 0 нарушений |
 | `oasdiff breaking` между `app.openapi()` и `openapi.yaml`; `openapi-typescript` без расхождений; фикстуры `qa/contracts/fixtures` валидны по схеме | 0 |
 | Frontend lint, build, Vitest | 0 ошибок |

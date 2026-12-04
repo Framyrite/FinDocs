@@ -39,7 +39,7 @@
 
 **Контекст.** Файловое хранилище MVP 1.0 (ADR-011) не поддерживает пользователей, права, конкурентный доступ API и worker, транзакции и векторный поиск.
 
-**Решение.** PostgreSQL 16 + pgvector (целевая версия 0.8.0, образ по digest), SQLAlchemy 2 (синхронный режим), Alembic, psycopg 3. Объекты — в схеме `findocs`, владелец `findocs_owner`. Роли: `findocs_migrator` (миграции), `findocs_app` (API, подчиняется RLS), `findocs_worker` (worker и CLI, BYPASSRLS), `findocs_backup`. Эталон схемы и проверки — `docs/mvp2.0/sql/`.
+**Решение.** PostgreSQL 16 + pgvector (целевая версия 0.8.0, образ по digest), SQLAlchemy 2 (синхронный режим), Alembic, psycopg 3. Объекты — в схеме `findocs`, владелец `findocs_owner`. Роли: `findocs_migrator` (миграции), `findocs_app` (API, подчиняется RLS), `findocs_worker` (worker и CLI, BYPASSRLS), `findocs_backup`. Эталон схемы и проверки — `database/`.
 
 **Почему.** Одна СУБД покрывает транзакции, полнотекстовый поиск (`russian`), векторы и RLS; синхронный SQLAlchemy соответствует текущему синхронному коду сервисов.
 

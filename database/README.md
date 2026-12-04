@@ -17,10 +17,10 @@
 
 ```bash
 # Одноразовый контейнер с целевой версией (нужны docker и psql/pg_dump ≥ 16 на хосте)
-./docs/mvp2.0/sql/run_tests.sh --docker
+./database/run_tests.sh --docker
 
 # Либо против своего PostgreSQL 16 + pgvector, под суперпользователем (создаст и удалит БД findocs_sqlcheck)
-PGHOST=localhost PGUSER=postgres PGPASSWORD=... ./docs/mvp2.0/sql/run_tests.sh
+PGHOST=localhost PGUSER=postgres PGPASSWORD=... ./database/run_tests.sh
 ```
 
 Ожидаемый итог — строка `ALL SQL CHECKS PASSED`. Любая неудачная проверка печатает `FAIL [название]` и завершает скрипт с ненулевым кодом.

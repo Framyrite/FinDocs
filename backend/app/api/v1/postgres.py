@@ -8,6 +8,7 @@ from fastapi.routing import APIRoute
 from sqlalchemy import text
 
 from app.api.alpha_http import ApiError
+from app.api.v1.documents_http import parse_document_upload
 from app.auth.alpha import timestamp
 from app.domain.common import AccessContext
 from app.domain.documents import DocumentRecord
@@ -15,6 +16,11 @@ from app.repositories.uow import UnitOfWork
 
 ERROR_MESSAGES = {
     "document_corrupted": "Файл повреждён или не читается.",
+    "pdf_encrypted": "PDF защищён паролем. Сними защиту и загрузи файл снова.",
+    "pdf_no_text_layer": "В PDF нет текстового слоя. OCR пока не поддерживается.",
+    "docx_macros": "Документы с макросами не принимаются.",
+    "archive_too_large": "Документ слишком сложный для обработки.",
+    "too_many_pages": "В PDF больше 500 страниц.",
     "txt_encoding": "Файл должен быть в кодировке UTF-8.",
     "empty_document": "В документе нет текста.",
     "content_too_large": "В документе слишком много текста.",
@@ -27,11 +33,16 @@ def workspace_rows(uow: UnitOfWork, user: UUID, workspace_id: UUID | None = None
     return (
         uow.conn.execute(
             text("""
-            SELECT w.*, u.document_count, u.storage_bytes
+            SELECT w.*, m.role AS my_role, COALESCE(u.document_count, 0) AS document_count,
+                   COALESCE(u.storage_bytes, 0) AS storage_bytes,
+                   (SELECT count(*) FROM findocs.workspace_members mm
+                    WHERE mm.workspace_id = w.id) AS member_count
             FROM findocs.workspaces w
-            JOIN findocs.workspace_usage u ON u.workspace_id = w.id
-            WHERE w.personal_owner_id = :user AND w.kind = 'personal'
-              AND w.status = 'active' AND (CAST(:ws AS uuid) IS NULL OR w.id = :ws)
+            JOIN findocs.workspace_members m ON m.workspace_id = w.id AND m.user_id = :user
+            LEFT JOIN findocs.workspace_usage u ON u.workspace_id = w.id
+            WHERE (CAST(:ws AS uuid) IS NULL OR w.id = :ws)
+            ORDER BY w.kind, lower(w.name), w.id
+            LIMIT 100
             """),
             {"user": user, "ws": workspace_id},
         )
@@ -40,18 +51,70 @@ def workspace_rows(uow: UnitOfWork, user: UUID, workspace_id: UUID | None = None
     )
 
 
-def require_workspace(uow: UnitOfWork, user: UUID, workspace_id: UUID) -> AccessContext:
-    if not workspace_rows(uow, user, workspace_id):
+def require_workspace(
+    uow: UnitOfWork, user: UUID, workspace_id: UUID, *, action: str | None = None
+) -> AccessContext:
+    rows = workspace_rows(uow, user, workspace_id)
+    if not rows or (rows[0]["status"] == "pending_deletion" and action != "workspace.restore"):
         raise ApiError(404, "workspace_not_found", "Пространство не найдено.")
-    return AccessContext(user, workspace_id, "owner", "active")
+    row = rows[0]
+    role, status = row["my_role"], row["status"]
+    if action in ("document.write", "document.delete", "folder.write") and role == "viewer":
+        raise ApiError(403, "forbidden", "Недостаточно прав.")
+    if (
+        action
+        in (
+            "workspace.rename",
+            "workspace.archive",
+            "workspace.transfer",
+            "workspace.delete",
+            "workspace.restore",
+            "invitation.manage",
+            "member.change_role",
+            "member.remove",
+        )
+        and role != "owner"
+    ):
+        raise ApiError(403, "forbidden", "Недостаточно прав.")
+    if status == "archived" and action in (
+        "document.write",
+        "document.delete",
+        "folder.write",
+        "workspace.rename",
+        "chat.write",
+        "chat.ask",
+    ):
+        raise ApiError(409, "workspace_archived", "Пространство в архиве.")
+    return AccessContext(user, workspace_id, role, status)
 
 
 WORKSPACE_ACTIONS = {
     "getWorkspace": "workspace.read",
+    "listInvitations": "invitation.manage",
+    "createInvitation": "invitation.manage",
+    "revokeInvitation": "invitation.manage",
+    "transferOwnership": "workspace.transfer",
+    "listMembers": "member.list",
+    "changeMemberRole": "member.change_role",
+    "removeMember": "member.remove",
+    "leaveWorkspace": "member.leave",
+    "deleteWorkspace": "workspace.delete",
+    "restoreWorkspace": "workspace.restore",
+    "updateWorkspace": "workspace.rename",
+    "archiveWorkspace": "workspace.archive",
+    "unarchiveWorkspace": "workspace.archive",
+    "listFolders": "folder.read",
+    "createFolder": "folder.write",
+    "updateFolder": "folder.write",
+    "deleteFolder": "folder.write",
     "listDocuments": "document.read",
     "uploadDocument": "document.write",
     "getDocument": "document.read",
+    "reprocessDocument": "document.write",
+    "updateDocument": "document.write",
     "deleteDocument": "document.delete",
+    "getDocumentPreview": "document.read",
+    "listPreviewBlocks": "document.read",
     "downloadOriginal": "document.read",
     "listChats": "chat.own",
     "createChat": "chat.own",
@@ -68,11 +131,13 @@ def workspace_route(factory, upload_preflight=None):
     class WorkspaceRoute(APIRoute):
         def get_route_handler(self):
             handler = super().get_route_handler()
-            if self.operation_id != "uploadDocument" or upload_preflight is None:
+            if self.operation_id != "uploadDocument":
                 return handler
 
             async def handle_upload(request: Request):
-                await upload_preflight(request)
+                if upload_preflight is not None:
+                    await upload_preflight(request)
+                await parse_document_upload(request)
                 return await handler(request)
 
             return handle_upload
@@ -86,7 +151,14 @@ def workspace_route(factory, upload_preflight=None):
 
                 def check_access(request: Request, workspace_id: UUID):
                     with factory.begin(request.state.session.user_id) as uow:
-                        require_workspace(uow, request.state.session.user_id, workspace_id)
+                        user = request.state.session.user_id
+                        if action == "workspace.read":
+                            if not workspace_rows(uow, user, workspace_id):
+                                raise ApiError(
+                                    404, "workspace_not_found", "Пространство не найдено."
+                                )
+                        else:
+                            require_workspace(uow, user, workspace_id, action=action)
 
                 check_access.workspace_action = action
                 kwargs["dependencies"] = list(kwargs.get("dependencies") or []) + [
@@ -100,7 +172,7 @@ def workspace_route(factory, upload_preflight=None):
     return WorkspaceRoute
 
 
-def document_view(record: DocumentRecord) -> dict:
+def document_view(record: DocumentRecord, ctx: AccessContext) -> dict:
     # Older reaper versions persisted the internal lease error on documents.
     error_code = "processing_failed" if record.error_code == "lease_expired" else record.error_code
     return {
@@ -112,7 +184,14 @@ def document_view(record: DocumentRecord) -> dict:
         "status": record.status,
         "error_code": error_code,
         "error_message": ERROR_MESSAGES.get(error_code),
-        "operation": None,
+        "operation": {
+            "kind": "reprocess",
+            "state": record.reprocess_state,
+            "error_code": record.reprocess_error_code,
+            "error_message": ERROR_MESSAGES.get(record.reprocess_error_code),
+        }
+        if record.reprocess_state
+        else None,
         "warnings": [
             {"code": item.code, "pages": list(item.pages)}
             if item.code == "pages_without_text"
@@ -122,7 +201,10 @@ def document_view(record: DocumentRecord) -> dict:
         "size_bytes": record.size_bytes,
         "page_count": record.page_count,
         "uploaded_by": asdict(record.uploaded_by),
-        "can_delete": True,
+        "can_delete": ctx.workspace_status == "active"
+        and (
+            ctx.role == "owner" or (ctx.role == "editor" and record.uploaded_by.id == ctx.user_id)
+        ),
         "created_at": timestamp(record.created_at),
         "updated_at": timestamp(record.updated_at),
         "version": record.version,

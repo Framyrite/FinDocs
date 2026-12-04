@@ -22,6 +22,7 @@ class AlphaSettings(Settings):
     cursor_secret: SecretStr | None = None
     argon2_max_concurrency: int = Field(default=2, ge=1)
     registration_mode: Literal["open", "closed"] = "open"
+    workspace_delete_days: int = Field(default=7, ge=1)
     max_users: int = Field(default=50, ge=1)
     max_storage_bytes: int = Field(default=1024**3, ge=1)
     llm_max_concurrency: int = Field(default=1, ge=1)

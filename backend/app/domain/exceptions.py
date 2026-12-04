@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from uuid import UUID
+
 
 class StorageLayerError(Exception):
     """Базовое исключение слоя хранения."""
@@ -30,6 +32,12 @@ class ConflictError(StorageLayerError):
     """Предсказуемый конфликт данных (email_taken, already_member и т.д.)."""
 
 
+class OwnershipTransferRequired(ConflictError):
+    def __init__(self, workspace_ids: tuple[UUID, ...]) -> None:
+        self.workspace_ids = workspace_ids
+        super().__init__("ownership_transfer_required")
+
+
 class QuotaExceeded(StorageLayerError):
     """Превышена квота документов или места в пространстве."""
 
@@ -43,6 +51,10 @@ class QuotaExceeded(StorageLayerError):
         self.limit = limit
         self.used = used
         super().__init__(code, message)
+
+
+class Forbidden(StorageLayerError):
+    """Операция запрещена для текущего участника."""
 
 
 class DeleteForbidden(StorageLayerError):

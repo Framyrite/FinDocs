@@ -9,7 +9,7 @@ on:
       - '.github/workflows/**'
       - 'tests/**'
       - 'scripts/**'
-      - 'docs/mvp2.0/sql/**'
+      - 'database/**'
       - 'docs/mvp2.0/openapi.yaml'
       - 'qa/contracts/**'
   pull_request:
@@ -20,7 +20,7 @@ on:
       - '.github/workflows/**'
       - 'tests/**'
       - 'scripts/**'
-      - 'docs/mvp2.0/sql/**'
+      - 'database/**'
       - 'docs/mvp2.0/openapi.yaml'
       - 'qa/contracts/**'
 
@@ -107,7 +107,7 @@ jobs:
           PGPORT: 5432
           PGUSER: postgres
           PGPASSWORD: sqlcheck
-        run: ./docs/mvp2.0/sql/run_tests.sh
+        run: ./database/run_tests.sh
 
       - name: Verify Alembic upgrade -> downgrade -> upgrade
         working-directory: backend
@@ -116,17 +116,19 @@ jobs:
           PGPORT: 5432
           PGUSER: postgres
           PGPASSWORD: sqlcheck
-          FINDOCS_DATABASE_URL: postgresql+psycopg://postgres:sqlcheck@127.0.0.1:5432/findocs
+          FINDOCS_DATABASE_URL: postgresql+psycopg://findocs_migrator:findocs_migrator_dev@127.0.0.1:5432/findocs
         run: |
           psql -v ON_ERROR_STOP=1 -d postgres -c "DROP DATABASE IF EXISTS findocs" -c "CREATE DATABASE findocs"
-          psql -v ON_ERROR_STOP=1 -d findocs -f ../docs/mvp2.0/sql/00_bootstrap.sql
+          psql -v ON_ERROR_STOP=1 -d findocs -f ../database/00_bootstrap.sql
+          psql -v ON_ERROR_STOP=1 -d findocs \
+            -c "ALTER ROLE findocs_migrator WITH PASSWORD 'findocs_migrator_dev';"
           alembic upgrade head
-          alembic current | grep -q "0004_runtime_mode"
+          alembic current | grep -q "0009_deleted_memberships"
           psql -v ON_ERROR_STOP=1 -d findocs -tAc "SELECT to_regclass('findocs.users'), to_regclass('findocs.chats')" | grep -qx "findocs.users|findocs.chats"
           alembic downgrade base
           psql -v ON_ERROR_STOP=1 -d findocs -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'findocs' AND table_name IN ('users', 'chats')" | grep -qx "0"
           alembic upgrade head
-          alembic current | grep -q "0004_runtime_mode"
+          alembic current | grep -q "0009_deleted_memberships"
           psql -v ON_ERROR_STOP=1 -d findocs -tAc "SELECT to_regclass('findocs.users'), to_regclass('findocs.chats')" | grep -qx "findocs.users|findocs.chats"
 
       - name: Download tokenizer for PostgreSQL Alpha tests
@@ -148,23 +150,23 @@ jobs:
           FINDOCS_TEST_WORKER_DATABASE_URL: postgresql+psycopg://findocs_worker:findocs_worker_dev@127.0.0.1:5432/findocs
         run: |
           psql -v ON_ERROR_STOP=1 -d findocs -c "ALTER ROLE findocs_app WITH PASSWORD 'findocs_app_dev'; ALTER ROLE findocs_worker WITH PASSWORD 'findocs_worker_dev';"
-          python -m pytest tests/test_auth_repositories.py tests/test_auth_reset_session_regressions.py tests/test_a2_storage.py tests/test_a3_jobs_gc.py tests/test_a5_chats_scope.py tests/test_postgres_transactions.py tests/test_alpha_postgres_e2e.py tests/test_retention_postgres.py -v --strict-markers
+          python -m pytest tests/test_auth_repositories.py tests/test_workspace_repository.py tests/test_auth_reset_session_regressions.py tests/test_a2_storage.py tests/test_a3_jobs_gc.py tests/test_a5_chats_scope.py tests/test_postgres_transactions.py tests/test_alpha_postgres_e2e.py tests/test_retention_postgres.py -v --strict-markers
 
-      - name: Check all Alpha operations on the PostgreSQL app
+      - name: Check all Beta operations on the PostgreSQL app
         working-directory: backend
         env:
           FINDOCS_DATABASE_URL: postgresql+psycopg://findocs_app:findocs_app_dev@127.0.0.1:5432/findocs
           FINDOCS_CURSOR_SECRET: openapi-check-only
           FINDOCS_BLOB_DIR: /tmp/findocs-alpha-openapi-blobs
         run: |
-          python -c "import json; from app.alpha_pg import create_postgres_app; print(json.dumps(create_postgres_app().openapi()))" > /tmp/alpha-pg.json
+          python -c "import json; from app.alpha_pg import create_postgres_app; print(json.dumps(create_postgres_app().openapi()))" > /tmp/beta-pg.json
           python ../scripts/check_openapi_contract.py \
-            --contract ../docs/mvp2.0/openapi.yaml --app-spec /tmp/alpha-pg.json \
-            --require-through alpha --out /tmp/alpha-contract.yaml --app-out /tmp/alpha-app.json
+            --contract ../docs/mvp2.0/openapi.yaml --app-spec /tmp/beta-pg.json \
+            --require-through beta --out /tmp/beta-contract.yaml --app-out /tmp/beta-app.json
           curl -fsSL https://github.com/Tufin/oasdiff/releases/download/v1.11.7/oasdiff_1.11.7_linux_amd64.tar.gz | tar -xz -C /tmp oasdiff
-          /tmp/oasdiff breaking --flatten-params /tmp/alpha-contract.yaml /tmp/alpha-app.json --fail-on ERR
+          /tmp/oasdiff breaking --flatten-params /tmp/beta-contract.yaml /tmp/beta-app.json --fail-on ERR
 
-      - name: Check live Alpha API responses
+      - name: Check live Beta API responses
         working-directory: backend
         env:
           FINDOCS_DATABASE_URL: postgresql+psycopg://findocs_app:findocs_app_dev@127.0.0.1:5432/findocs
@@ -180,4 +182,4 @@ jobs:
           UV_PID=$!
           trap "kill $UV_PID 2>/dev/null || true" EXIT
           curl --retry 8 --retry-connrefused --retry-delay 1 --fail http://127.0.0.1:8010/api/ready
-          schemathesis run /tmp/alpha-contract.yaml --experimental=openapi-3.1 --base-url http://127.0.0.1:8010/api --checks response_schema_conformance,status_code_conformance --hypothesis-max-examples=2 --hypothesis-deadline=none
+          schemathesis run /tmp/beta-contract.yaml --experimental=openapi-3.1 --base-url http://127.0.0.1:8010/api --checks response_schema_conformance,status_code_conformance --hypothesis-max-examples=2 --hypothesis-deadline=none

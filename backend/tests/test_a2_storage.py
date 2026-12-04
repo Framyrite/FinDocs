@@ -97,6 +97,22 @@ def test_blob_key_and_local_storage(tmp_path: Path) -> None:
     with storage.open_range(orig, 6, 11) as f:
         assert f.read() == b"world"
 
+    # Диапазон ограничивает каждое чтение и освобождает дескриптор при выходе.
+    with storage.open_range(orig, 1, 5) as ranged:
+        assert ranged.read(2) == b"el"
+        assert ranged.read(100) == b"lo"
+        assert ranged.read() == b""
+    assert ranged.closed
+    with pytest.raises(ValueError):
+        ranged.read()
+    with storage.open_range(orig, 0, 0) as empty:
+        assert empty.read() == b""
+    with storage.open_range(orig, 9, 100) as tail:
+        assert tail.read() == b"ld"
+    for start, end in [(-1, 1), (2, 1)]:
+        with pytest.raises(ValueError):
+            storage.open_range(orig, start, end)
+
     oversized = BlobKey(ws_id, uuid4(), "original")
     with pytest.raises(BlobTooLarge), storage.open_writer(oversized, max_bytes=5) as w:
         w.write(b"123456")
@@ -275,6 +291,10 @@ def test_documents_quotas_versioning_and_processing(
     assert outcome.value == "published"
     with uow_factory.begin(uid) as uow:
         assert uow.documents.get(ctx, doc_id).version == 3
+        preview = uow.preview.metadata(ctx, doc_id)
+        assert preview["run_id"] == run_id and preview["block_count"] == 1
+        blocks, cursor = uow.preview.blocks(ctx, doc_id)
+        assert len(blocks) == 1 and blocks[0]["text"] == raw_text and cursor is None
 
     # Повторная обработка сохраняет готовую версию документа, но меняет её состояние.
     for failure in ("worker", "reaper"):

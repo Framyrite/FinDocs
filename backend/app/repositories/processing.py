@@ -245,18 +245,6 @@ class PgProcessingRepository:
                 chunk_params,
             )
 
-            if doc_row.active_run_id is not None:
-                self._conn.execute(
-                    text(
-                        """
-                        UPDATE findocs.processing_runs
-                        SET status = 'superseded', superseded_at = :now
-                        WHERE id = :old_run_id
-                        """
-                    ),
-                    {"old_run_id": doc_row.active_run_id, "now": now},
-                )
-
             warnings_json = json.dumps(
                 [{"code": w.code, "pages": list(w.pages)} for w in run.result.warnings]
             )
@@ -284,6 +272,18 @@ class PgProcessingRepository:
                     "doc_id": doc_id,
                 },
             )
+
+            if doc_row.active_run_id is not None:
+                self._conn.execute(
+                    text(
+                        """
+                        UPDATE findocs.processing_runs
+                        SET status = 'superseded', superseded_at = :now
+                        WHERE id = :old_run_id
+                        """
+                    ),
+                    {"old_run_id": doc_row.active_run_id, "now": now},
+                )
 
             self._conn.execute(
                 text(
