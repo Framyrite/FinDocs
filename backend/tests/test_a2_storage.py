@@ -291,6 +291,10 @@ def test_documents_quotas_versioning_and_processing(
     assert outcome.value == "published"
     with uow_factory.begin(uid) as uow:
         assert uow.documents.get(ctx, doc_id).version == 3
+        preview = uow.preview.metadata(ctx, doc_id)
+        assert preview["run_id"] == run_id and preview["block_count"] == 1
+        blocks, cursor = uow.preview.blocks(ctx, doc_id)
+        assert len(blocks) == 1 and blocks[0]["text"] == raw_text and cursor is None
 
     # Повторная обработка сохраняет готовую версию документа, но меняет её состояние.
     for failure in ("worker", "reaper"):
