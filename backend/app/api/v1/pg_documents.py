@@ -15,11 +15,19 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api.alpha_http import ApiError
 from app.api.v1.auth import TextValue
-from app.api.v1.cursors import CursorBinding, decode_cursor, encode_cursor
+from app.api.v1.cursors import CursorBinding, CursorKey, decode_cursor, encode_cursor
 from app.api.v1.documents_http import MAX_TXT_BYTES, original_range, txt_too_large
 from app.api.v1.memory_documents import Status
 from app.api.v1.postgres import document_view, require_workspace, workspace_route, workspace_rows
-from app.api.v1.responses import Document, DocumentPage, Workspace, WorkspaceList, errors
+from app.api.v1.responses import (
+    Document,
+    DocumentPage,
+    PreviewBlockPage,
+    PreviewInfo,
+    Workspace,
+    WorkspaceList,
+    errors,
+)
 from app.auth.alpha import now, timestamp
 from app.domain.blobs import BlobKey, BlobStorage
 from app.domain.documents import DocumentLimits, DocumentQuery, NewDocument
@@ -315,5 +323,103 @@ def build_pg_document_routes(
                 "Content-Length": str(size),
             },
         )
+
+    def preview_location(row):
+        anchor = row["location"]
+        kind = anchor["kind"]
+        if kind == "txt":
+            return {"kind": kind, "start_char": row["start_char"], "end_char": row["end_char"]}
+        table = (
+            {"table": anchor["table"], "row": anchor["row"]}
+            if anchor.get("table") is not None and anchor.get("row") is not None
+            else None
+        )
+        if kind == "pdf":
+            return {"kind": kind, "page": anchor["page"], "table": table}
+        return {
+            "kind": kind,
+            "paragraph": anchor.get("paragraph"),
+            "section": anchor.get("section", []),
+            "table": table,
+        }
+
+    @router.get(
+        path + "/{document_id}/preview",
+        operation_id="getDocumentPreview",
+        response_model=PreviewInfo,
+        responses=errors(401, 404, 409),
+    )
+    def get_preview(
+        request: Request, workspace_id: UUID, document_id: UUID, run_id: UUID | None = None
+    ):
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            ctx = require_workspace(uow, user, workspace_id)
+            result = uow.preview.metadata(ctx, document_id, run_id=run_id)
+        result["outline"] = [
+            {
+                "block_id": row["block_id"],
+                "title": row["title"],
+                "level": max(1, min(9, len(row["location"].get("section") or []))),
+                "location": preview_location(row),
+            }
+            for row in result["outline"]
+        ]
+        return result
+
+    @router.get(
+        path + "/{document_id}/preview/blocks",
+        operation_id="listPreviewBlocks",
+        response_model=PreviewBlockPage,
+        responses=errors(400, 401, 404, 409),
+    )
+    def list_preview_blocks(
+        request: Request,
+        workspace_id: UUID,
+        document_id: UUID,
+        run_id: UUID | None = None,
+        page: int | None = Query(None, ge=1),
+        around_block: UUID | None = None,
+        limit: int = Query(50, ge=1, le=100),
+        cursor: str | None = None,
+    ):
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            ctx = require_workspace(uow, user, workspace_id)
+            if run_id is None:
+                run_id = uow.documents.get(ctx, document_id).active_run_id
+            binding = CursorBinding(
+                "listPreviewBlocks",
+                workspace_id,
+                f"{document_id}/{run_id}/{page}",
+                "position",
+                "asc",
+            )
+            after = (
+                decode_cursor(cursor, binding, secret, now=now()).sort_value
+                if cursor is not None
+                else None
+            )
+            try:
+                rows, next_position = uow.preview.blocks(
+                    ctx,
+                    document_id,
+                    run_id=run_id,
+                    page=page,
+                    around_block=around_block,
+                    after=after,
+                    limit=limit,
+                )
+            except ValueError as exc:
+                raise ApiError(400, "invalid_preview_query", str(exc)) from exc
+        return {
+            "run_id": run_id,
+            "items": [dict(row, location=preview_location(row)) for row in rows],
+            "next_cursor": encode_cursor(
+                CursorKey(next_position, rows[-1]["block_id"]), binding, secret, now=now()
+            )
+            if next_position is not None
+            else None,
+        }
 
     return router

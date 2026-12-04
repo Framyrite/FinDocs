@@ -44,18 +44,23 @@ class PgPreviewRepository:
         ).scalar_one()
         headings = self._conn.execute(
             text("""
-                SELECT id AS block_id, content AS title, anchor AS location
+                SELECT id AS block_id, left(content, 200) AS title, anchor AS location,
+                       start_char, end_char
                 FROM findocs.document_blocks
                 WHERE workspace_id = :ws AND document_id = :doc AND run_id = :run
                   AND block_type = 'heading'
-                ORDER BY position
+                ORDER BY position LIMIT 500
             """),
             params,
         ).mappings()
         return {
+            "document_id": doc.id,
+            "format": doc.format,
             "run_id": params["run"],
-            "run_status": status,
-            "modes": ["pdf_original", "text"] if doc.format == "pdf" else ["text"],
+            "run_status": "active" if status == "succeeded" else status,
+            "modes": ["pdf_original", "text"]
+            if doc.format == "pdf" and status == "succeeded"
+            else ["text"],
             "page_count": doc.page_count,
             "block_count": count,
             "outline": [dict(row) for row in headings],
@@ -92,7 +97,7 @@ class PgPreviewRepository:
         rows = (
             self._conn.execute(
                 text(f"""
-                SELECT id, position, block_type, content AS text, start_char, end_char,
+                SELECT id AS block_id, position, block_type, content AS text, start_char, end_char,
                        anchor AS location
                 FROM findocs.document_blocks
                 WHERE {base} AND position > :after

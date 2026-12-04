@@ -209,6 +209,40 @@ class DocxLocation(ApiResponse):
 Location = Annotated[TxtLocation | PdfLocation | DocxLocation, Field(discriminator="kind")]
 
 
+class PreviewHeading(ApiResponse):
+    block_id: UUID
+    title: Annotated[str, Field(max_length=200)]
+    level: Annotated[int, Field(ge=1, le=9)]
+    location: Location
+
+
+class PreviewInfo(ApiResponse):
+    document_id: UUID
+    format: Literal["txt", "pdf", "docx"]
+    run_id: UUID
+    run_status: Literal["active", "superseded"]
+    modes: Annotated[list[Literal["pdf_original", "text"]], Field(min_length=1)]
+    page_count: NullablePositive
+    block_count: Positive
+    outline: Annotated[list[PreviewHeading], Field(max_length=500)]
+
+
+class PreviewBlock(ApiResponse):
+    block_id: UUID
+    position: Annotated[int, Field(ge=0)]
+    block_type: Literal["text", "paragraph", "heading", "list_item", "table_row"]
+    text: str
+    start_char: Annotated[int, Field(ge=0)]
+    end_char: Positive
+    location: Location
+
+
+class PreviewBlockPage(ApiResponse):
+    run_id: UUID
+    items: Annotated[list[PreviewBlock], Field(max_length=100)]
+    next_cursor: Cursor
+
+
 class Source(ApiResponse):
     id: UUID
     document_id: UUID

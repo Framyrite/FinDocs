@@ -262,6 +262,13 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                 http.get(doc_url + "/original"), "get", doc_pattern + "/{document_id}/original"
             )
             assert downloaded.content.decode() == data
+            preview = http.get(doc_url + "/preview")
+            assert preview.status_code == 200, preview.text
+            assert preview.json()["run_status"] == "active"
+            blocks = http.get(doc_url + "/preview/blocks")
+            assert blocks.status_code == 200, blocks.text
+            assert blocks.json()["run_id"] == preview.json()["run_id"]
+            assert blocks.json()["items"][0]["location"]["kind"] == "txt"
             partial = http.get(doc_url + "/original", headers={"Range": "bytes=0-4"})
             assert partial.status_code == 206 and partial.content == data.encode()[:5]
             invalid_range = http.get(doc_url + "/original", headers={"Range": "bytes=999-"})

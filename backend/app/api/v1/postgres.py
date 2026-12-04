@@ -52,6 +52,8 @@ WORKSPACE_ACTIONS = {
     "uploadDocument": "document.write",
     "getDocument": "document.read",
     "deleteDocument": "document.delete",
+    "getDocumentPreview": "document.read",
+    "listPreviewBlocks": "document.read",
     "downloadOriginal": "document.read",
     "listChats": "chat.own",
     "createChat": "chat.own",
