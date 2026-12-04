@@ -354,6 +354,15 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                     is None
                 )
 
+            owns_shared = another.request(
+                "DELETE",
+                "/api/v1/users/me",
+                headers=member_headers,
+                json={"password": password},
+            )
+            assert owns_shared.status_code == 409
+            assert owns_shared.json()["error"]["details"]["workspace_ids"] == [shared["id"]]
+
             def schedule_shared(version):
                 return another.request(
                     "DELETE",
@@ -396,6 +405,39 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                 )
             assert worker.run_one()
             assert another.get(shared_url).status_code == 404
+            member_session = another.cookies.get(SESSION_COOKIE)
+            checked(
+                another.request(
+                    "DELETE",
+                    "/api/v1/users/me",
+                    headers=member_headers,
+                    json={"password": password},
+                ),
+                "delete",
+                "/v1/users/me",
+                204,
+            )
+            assert (
+                another.get(
+                    "/api/v1/auth/me", headers={"cookie": f"{SESSION_COOKIE}={member_session}"}
+                ).status_code
+                == 401
+            )
+            assert worker.run_one()
+            with engine.connect() as conn:
+                deleted = conn.execute(
+                    text("SELECT status, email FROM findocs.users WHERE id=:uid"),
+                    {"uid": invited_user},
+                ).one()
+                assert deleted.status == "deleted"
+                assert deleted.email == f"deleted+{invited_user}@invalid"
+                assert (
+                    conn.execute(
+                        text("SELECT 1 FROM findocs.workspaces WHERE personal_owner_id=:uid"),
+                        {"uid": invited_user},
+                    ).first()
+                    is None
+                )
             documents = workspace + "/documents"
             doc_pattern = "/v1/workspaces/{workspace_id}/documents"
             for payload, expected in ((b"", "empty_file"), (b"text\x00", "validation_error")):

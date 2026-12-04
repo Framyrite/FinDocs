@@ -30,6 +30,7 @@ from app.domain.exceptions import (
     Forbidden,
     InsufficientStorage,
     NotFound,
+    OwnershipTransferRequired,
     QuotaExceeded,
     StorageLayerError,
     StorageUnavailable,
@@ -48,7 +49,7 @@ from app.repositories.db import create_db_engine
 from app.repositories.uow import UnitOfWorkFactory
 
 logger = logging.getLogger(__name__)
-REVISION = "0005_workspace_purge"
+REVISION = "0006_account_deletion"
 
 
 def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
@@ -186,6 +187,8 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
                 details["current_version"] = exc.current_version
             elif isinstance(exc, QuotaExceeded):
                 details.update(limit=exc.limit, used=exc.used)
+            elif isinstance(exc, OwnershipTransferRequired):
+                details["workspace_ids"] = [str(identifier) for identifier in exc.workspace_ids]
             elif code == "chat_busy":
                 details["retry_after_seconds"] = 1
         elif isinstance(exc, BlobTooLarge):

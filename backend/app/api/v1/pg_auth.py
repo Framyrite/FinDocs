@@ -511,6 +511,30 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
         await service.passwords.verify(Account(user.email, "", user.password_hash, b""), password)
         return user, session
 
+    @router.delete(
+        "/users/me",
+        operation_id="deleteMe",
+        status_code=204,
+        responses=errors(401, 403, 409),
+    )
+    async def delete_me(request: Request, response: Response, body: PasswordConfirm):
+        user, session = await verified(request, body.password)
+
+        def delete():
+            with factory.begin(user.id) as uow:
+                fresh = service.lock_user(uow, user.id)
+                if (
+                    fresh is None
+                    or fresh.status != "active"
+                    or fresh.password_hash != user.password_hash
+                ):
+                    raise ApiError(401, "invalid_credentials", "Подтверди пароль.")
+                uow.users.delete_account(uow, session.user_id)
+                uow.commit()
+
+        await run_in_threadpool(delete)
+        clear(response)
+
     @router.post(
         "/auth/password/change",
         operation_id="changePassword",
