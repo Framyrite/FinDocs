@@ -7,16 +7,20 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
+from app.api.v1.postgres import document_view
 from app.domain.chats import CompleteOutcome, GenerationOutput, WorkspaceScope
 from app.domain.common import AccessContext
 from app.domain.exceptions import LeaseLost
+from app.repositories.blobs import LocalBlobStorage
 from app.repositories.chats import PgChatRepository
 from app.repositories.db import create_db_engine
 from app.repositories.documents import PgDocumentRepository
 from app.repositories.jobs import PgJobRepository
 from app.repositories.processing import PgProcessingRepository
 from app.repositories.uow import UnitOfWorkFactory
+from app.worker import Worker, run_iteration
 
 pytestmark = pytest.mark.skipif(
     os.getenv("FINDOCS_REQUIRE_DB_TESTS") != "1",
@@ -40,7 +44,7 @@ def uow_factory():
 def _seed_user(factory: UnitOfWorkFactory):
     uid = uuid4()
     ws_id = uuid4()
-    email = f"vlad_{uid.hex[:10]}@example.com"
+    email = f"tx_{uid.hex[:10]}@example.com"
     with factory.begin_service() as uow:
         uow.conn.execute(
             text(
@@ -156,6 +160,191 @@ def test_reap_expired_last_attempt_vs_soft_delete_no_deadlock(uow_factory) -> No
         ).one()
     assert doc.deleted_at is not None
     assert job.status in ("failed", "cancelled")
+
+
+def test_reaper_skips_locked_document_and_reaps_other_jobs(uow_factory) -> None:
+    factory, worker_engine = uow_factory
+    uid, ws_id = _seed_user(factory)
+    busy_doc, busy_job = _seed_doc_and_job(factory, uid, ws_id)
+    other_doc, other_job = _seed_doc_and_job(factory, uid, ws_id)
+    missing_doc, orphan_job = _seed_doc_and_job(factory, uid, ws_id)
+    with factory.begin_service() as uow:
+        uow.conn.execute(text("DELETE FROM findocs.documents WHERE id = :id"), {"id": missing_doc})
+        uow.commit()
+
+    # Hold a real row lock on one connection while the reaper uses another.
+    with worker_engine.begin() as locker:
+        locker.execute(
+            text("SELECT id FROM findocs.documents WHERE id = :id FOR UPDATE"), {"id": busy_doc}
+        )
+        with worker_engine.begin() as reaper:
+            reaper.execute(text("SET LOCAL statement_timeout = '1s'"))
+            for _ in range(2):
+                assert PgJobRepository(reaper).reap_expired(limit=1) == 1
+        with worker_engine.connect() as observer:
+            states = dict(
+                observer.execute(
+                    text(
+                        "SELECT id, status FROM findocs.jobs WHERE id IN (:busy, :other, :orphan)"
+                    ),
+                    {"busy": busy_job, "other": other_job, "orphan": orphan_job},
+                ).all()
+            )
+        assert states == {busy_job: "running", other_job: "failed", orphan_job: "failed"}
+
+        ctx = AccessContext(
+            user_id=uid, workspace_id=ws_id, role="owner", workspace_status="active"
+        )
+        with factory.begin_service() as uow:
+            code = uow.conn.execute(
+                text("SELECT last_error_code FROM findocs.jobs WHERE id = :id"), {"id": other_job}
+            ).scalar_one()
+            view = document_view(uow.documents.get(ctx, other_doc))
+        assert code == "lease_expired"
+        assert view["error_code"] == "processing_failed"
+        assert view["error_message"]
+
+        with factory.begin_service() as uow:
+            uow.conn.execute(
+                text("UPDATE findocs.documents SET error_code = 'lease_expired' WHERE id = :id"),
+                {"id": other_doc},
+            )
+            uow.commit()
+        with factory.begin_service() as uow:
+            legacy_view = document_view(uow.documents.get(ctx, other_doc))
+        assert legacy_view["error_code"] == "processing_failed"
+        assert legacy_view["error_message"] == view["error_message"]
+
+    with worker_engine.begin() as reaper:
+        PgJobRepository(reaper).reap_expired()
+    with worker_engine.connect() as observer:
+        assert (
+            observer.execute(
+                text("SELECT status FROM findocs.jobs WHERE id = :id"), {"id": busy_job}
+            ).scalar_one()
+            == "failed"
+        )
+
+
+def test_reaper_rotates_past_entire_locked_page(uow_factory) -> None:
+    factory, worker_engine = uow_factory
+    uid, ws = _seed_user(factory)
+    busy = [_seed_doc_and_job(factory, uid, ws) for _ in range(101)]
+    _, free_job = _seed_doc_and_job(factory, uid, ws)
+    with worker_engine.begin() as locker:
+        locker.execute(
+            text("SELECT id FROM findocs.documents WHERE id = ANY(:ids) FOR UPDATE"),
+            {"ids": [doc for doc, _ in busy]},
+        ).all()
+        with worker_engine.begin() as conn:
+            count, cursor = PgJobRepository(conn).reap_expired_page(limit=1)
+        assert count == 0
+        assert cursor is not None
+        with worker_engine.begin() as conn:
+            count, cursor = PgJobRepository(conn).reap_expired_page(limit=1, after=cursor)
+            status = conn.execute(
+                text("SELECT status FROM findocs.jobs WHERE id=:id"), {"id": free_job}
+            ).scalar_one()
+        assert (count, cursor, status) == (1, None, "failed")
+    with worker_engine.begin() as conn:
+        assert PgJobRepository(conn).reap_expired(limit=200) >= len(busy)
+
+
+def test_claim_times_out_while_queue_table_is_locked(uow_factory):
+    factory, worker_engine = uow_factory
+
+    def claim():
+        with factory.begin_service() as uow:
+            return uow.jobs.claim(
+                "test-worker", frozenset({"process_document"}), statement_timeout_ms=100
+            )
+
+    with worker_engine.begin() as locker, ThreadPoolExecutor(max_workers=1) as pool:
+        locker.execute(text("LOCK TABLE findocs.jobs IN ACCESS EXCLUSIVE MODE"))
+        result = pool.submit(claim)
+        try:
+            with pytest.raises(DBAPIError) as error:
+                result.result(timeout=3)
+            assert error.value.orig.sqlstate == "57014"
+        finally:
+            locker.rollback()
+
+
+def test_worker_defers_locked_document_without_using_attempt(tmp_path, uow_factory):
+    factory, worker_engine = uow_factory
+    uid, ws = _seed_user(factory)
+    doc, job = _seed_doc_and_job(factory, uid, ws, attempts=2, max_attempts=3)
+    with worker_engine.begin() as conn:
+        conn.execute(
+            text("""
+                UPDATE findocs.jobs SET status='queued', lease_token=NULL, lease_until=NULL,
+                    locked_by=NULL, run_after='1900-01-01' WHERE id=:job
+            """),
+            {"job": job},
+        )
+    worker = Worker(factory, LocalBlobStorage(tmp_path))
+    with worker_engine.begin() as locker, ThreadPoolExecutor(max_workers=1) as pool:
+        locker.execute(
+            text("SELECT id FROM findocs.documents WHERE id=:id FOR UPDATE"), {"id": doc}
+        )
+        result = pool.submit(worker.run_one)
+        # Release the lock even if a broken worker never sets a timeout.
+        try:
+            assert result.result(timeout=4)
+        finally:
+            locker.rollback()
+
+    with worker_engine.begin() as conn:
+        row = conn.execute(
+            text("""
+                SELECT status, attempts, run_after > now() AS deferred, lease_token
+                FROM findocs.jobs WHERE id=:job
+            """),
+            {"job": job},
+        ).one()
+        assert tuple(row) == ("queued", 2, True, None)
+        conn.execute(text("UPDATE findocs.jobs SET status='cancelled' WHERE id=:job"), {"job": job})
+
+
+def test_sweep_reaches_ready_job_while_document_locked(uow_factory, tmp_path, monkeypatch) -> None:
+    factory, worker_engine = uow_factory
+    uid, ws_id = _seed_user(factory)
+    busy_doc, _ = _seed_doc_and_job(factory, uid, ws_id)
+    _, ready_job = _seed_doc_and_job(factory, uid, ws_id, attempts=0)
+    with factory.begin_service() as uow:
+        uow.conn.execute(
+            text(
+                "UPDATE findocs.jobs SET status='queued', lease_token=NULL, lease_until=NULL, "
+                "locked_by=NULL, run_after='1900-01-01' WHERE id=:id"
+            ),
+            {"id": ready_job},
+        )
+        uow.commit()
+
+    worker = Worker(factory, LocalBlobStorage(tmp_path))
+    claimed = []
+    sweeps = []
+    sweep = worker.sweep
+
+    def checked_sweep(timeout):
+        sweep(timeout)
+        sweeps.append(True)
+
+    def claim_ready():
+        with factory.begin_service() as uow:
+            lease = uow.jobs.claim(worker.id, frozenset({"process_document"}))
+        claimed.append(lease.job_id if lease else None)
+        return True
+
+    monkeypatch.setattr(worker, "run_one", claim_ready)
+    monkeypatch.setattr(worker, "sweep", checked_sweep)
+    with worker_engine.begin() as locker:
+        locker.execute(
+            text("SELECT id FROM findocs.documents WHERE id=:id FOR UPDATE"), {"id": busy_doc}
+        )
+        run_iteration(worker, 30, 0)
+        assert sweeps == [True]
+        assert claimed == [ready_job]
 
 
 def test_mark_failed_with_cancel_requested_transitions_to_cancelled(uow_factory) -> None:

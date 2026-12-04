@@ -1433,7 +1433,7 @@ export interface components {
         "application/json": components["schemas"]["ErrorResponse"];
       };
     };
-    /** @description `llm_unavailable` (503) / `llm_timeout` (504). Вопрос и ответ со статусом failed сохранены; повтор — тем же client_message_id. details.assistant_message_id */
+    /** @description `llm_unavailable` (503) / `llm_timeout` (504). Если sweeper прервал попытку генерации, исходный запрос может вернуть `service_unavailable` (503). В этих случаях details.assistant_message_id указывает на сохранённый ответ; клиент может повторить запрос с тем же client_message_id. */
     GenerationFailed: {
       headers: {
         [name: string]: unknown;
@@ -1642,6 +1642,15 @@ export interface operations {
         };
       };
       401: components["responses"]["Unauthenticated"];
+      /** @description Отсутствует или недействительна cookie findocs_csrf. Повторный вход восстанавливает пару cookie. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
     };
   };
   listSessions: {

@@ -195,3 +195,16 @@ it("для неизвестного адреса показывает отдел
     await screen.findByRole("heading", { name: "Добро пожаловать!" }),
   ).toBeInTheDocument();
 });
+
+it("при 403 от auth/me открывает вход и позволяет вернуться в библиотеку", async () => {
+  vi.mocked(authApi.getMe).mockRejectedValue(
+    new ApiRequestError(403, "CSRF cookie invalid"),
+  );
+
+  mount(library);
+  await login();
+
+  expect(screen.getByTestId("pathname")).toHaveTextContent(library);
+  expect(authApi.getMe).toHaveBeenCalledTimes(1);
+  expect(authApi.login).toHaveBeenCalledTimes(1);
+});

@@ -337,7 +337,7 @@ class PgSessionRepository:
                           AND revoked_at IS NULL
                           AND expires_at > :now
                           AND idle_expires_at > :now
-                        ORDER BY last_seen_at ASC, created_at ASC
+                        ORDER BY created_at ASC, id ASC
                         FOR UPDATE
                         """
                     ),
@@ -414,6 +414,22 @@ class PgSessionRepository:
         except DBAPIError as exc:
             translate_db_error(exc)
         return _row_to_session(row) if row is not None else None
+
+    def is_expired_or_revoked(self, token_hash: bytes, *, now: datetime) -> bool:
+        try:
+            return self._conn.execute(
+                text("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM findocs.auth_sessions
+                        WHERE token_hash = :hash AND (
+                            revoked_at IS NOT NULL OR expires_at <= :now OR idle_expires_at <= :now
+                        )
+                    )
+                    """),
+                {"hash": token_hash, "now": now},
+            ).scalar_one()
+        except DBAPIError as exc:
+            translate_db_error(exc)
 
     def touch(
         self,

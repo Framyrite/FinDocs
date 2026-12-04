@@ -273,6 +273,60 @@ def test_documents_quotas_versioning_and_processing(
         outcome = uow.processing.publish_run(uow, good_lease, run_payload)
         uow.commit()
     assert outcome.value == "published"
+    with uow_factory.begin(uid) as uow:
+        assert uow.documents.get(ctx, doc_id).version == 3
+
+    # Повторная обработка сохраняет готовую версию документа, но меняет её состояние.
+    for failure in ("worker", "reaper"):
+        token, jid = uuid4(), uuid4()
+        with uow_factory.begin_service() as uow:
+            uow.conn.execute(
+                text(
+                    "UPDATE findocs.documents SET reprocess_state='queued', "
+                    "reprocess_error_code=NULL WHERE id=:doc"
+                ),
+                {"doc": doc_id},
+            )
+            before = uow.conn.execute(
+                text("SELECT version FROM findocs.documents WHERE id=:doc"), {"doc": doc_id}
+            ).scalar_one()
+            until = datetime.now(UTC) + timedelta(minutes=5)
+            uow.conn.execute(
+                text(
+                    "INSERT INTO findocs.jobs (id, kind, dedup_key, workspace_id, document_id, "
+                    "status, attempts, max_attempts, lease_token, lease_until) "
+                    "VALUES (:jid, 'process_document', :key, :ws, :doc, 'running', 3, 3, "
+                    ":token, :until)"
+                ),
+                {
+                    "jid": jid,
+                    "key": f"failure:{jid}",
+                    "ws": ws_id,
+                    "doc": doc_id,
+                    "token": token,
+                    "until": until,
+                },
+            )
+            if failure == "worker":
+                lease = JobLease(jid, "process_document", token, 3, 3, until, ws_id, doc_id, {})
+                uow.processing.mark_failed(uow, lease, "processing_failed", retryable=False)
+            else:
+                uow.conn.execute(
+                    text("UPDATE findocs.jobs SET lease_until=:past WHERE id=:jid"),
+                    {"past": datetime.now(UTC) - timedelta(seconds=1), "jid": jid},
+                )
+                # Use this transaction rather than a separate worker connection.
+                from app.repositories.jobs import PgJobRepository
+
+                PgJobRepository(uow.conn).reap_expired()
+            row = uow.conn.execute(
+                text(
+                    "SELECT status, reprocess_state, version FROM findocs.documents WHERE id=:doc"
+                ),
+                {"doc": doc_id},
+            ).one()
+            assert (row.status, row.reprocess_state, row.version) == ("ready", "failed", before + 1)
+            uow.commit()
 
     # Имитируем running-задачу при soft_delete -> cancel_requested = true
     with uow_factory.begin_service() as uow:

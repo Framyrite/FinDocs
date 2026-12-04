@@ -134,6 +134,8 @@ class SessionRepository(Protocol):
         now: datetime,
     ) -> AuthSessionRecord | None: ...
 
+    def is_expired_or_revoked(self, token_hash: bytes, *, now: datetime) -> bool: ...
+
     def touch(
         self,
         session_id: UUID,

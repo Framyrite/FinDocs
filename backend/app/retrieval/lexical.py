@@ -121,6 +121,76 @@ class RankedChunk:
     match_count: int
 
 
+@dataclass(frozen=True, slots=True)
+class LexicalMatch:
+    """Score for a text at its input position; ties retain input order."""
+
+    index: int
+    coverage: float
+    match_count: int
+    acronym_hits: int
+
+
+def rank_texts(question: str, texts: Iterable[str]) -> list[LexicalMatch]:
+    """Apply the same guarded lexical ranking to any scoped chunk collection."""
+    acronyms = _latin_acronyms(question)
+    question_stems = (set(normalize_stems(question)) - QUERY_FILLER_STEMS) | acronyms
+    if not question_stems:
+        return []
+    texts = list(texts)
+    named_terms = {
+        word.casefold()
+        for word in WORD_PATTERN.findall(question)
+        if len(word) >= 3 and word.isascii() and word.isalpha() and word.istitle()
+    }
+    for content in texts:
+        if not named_terms:
+            break
+        lowered = content.casefold()
+        named_terms = {word for word in named_terms if word not in lowered}
+    named_term_missing = bool(named_terms)
+    compound = _is_compound(question)
+    strict: list[LexicalMatch] = []
+    fallback: list[LexicalMatch] = []
+    for index, content in enumerate(texts):
+        terms = normalize_stems(content)
+        for acronym in _latin_acronyms(content):
+            if acronym not in terms:
+                terms.append(acronym)
+        matched = question_stems & set(terms)
+        if not matched:
+            continue
+        coverage = len(matched) / len(question_stems)
+        acronym_hits = len(acronyms & matched)
+        result = LexicalMatch(
+            index, coverage, sum(term in question_stems for term in terms), acronym_hits
+        )
+        if coverage >= MIN_COVERAGE:
+            strict.append(result)
+        elif (
+            coverage >= FALLBACK_COVERAGE
+            and len(matched) >= MIN_FALLBACK_MATCHES
+            and not named_term_missing
+            and (
+                acronym_hits == len(acronyms)
+                if acronyms and compound
+                else acronym_hits > 0 or not compound
+            )
+        ):
+            fallback.append(result)
+    best_strict_acronyms = max((item.acronym_hits for item in strict), default=0)
+    use_fallback = not strict or (bool(acronyms) and best_strict_acronyms < len(acronyms))
+    candidates = strict + (fallback if use_fallback else [])
+    if acronyms:
+        anchored = [item for item in candidates if item.acronym_hits > 0]
+        if anchored:
+            candidates = anchored
+    candidates.sort(
+        key=lambda item: (-item.acronym_hits, -item.coverage, -item.match_count, item.index)
+    )
+    return candidates[:TOP_K]
+
+
 class LexicalRetriever:
     """Rank trusted TXT chunks with strict and guarded fallback passes."""
 
@@ -130,14 +200,8 @@ class LexicalRetriever:
         documents: Iterable[SearchableDocument],
     ) -> list[RankedChunk]:
         """Prefer 0.6 coverage; expand only with multiple meaningful matches."""
-        acronyms = _latin_acronyms(question)
-        question_stems = (set(normalize_stems(question)) - QUERY_FILLER_STEMS) | acronyms
-
-        if not question_stems:
-            return []
-
         # Materialize the iterable once; scope and readiness are never expanded.
-        valid_chunks: list[tuple[Document, DocumentBlock, Chunk, list[str]]] = []
+        valid_chunks: list[tuple[Document, DocumentBlock, Chunk]] = []
         for selected in documents:
             document = selected.document
             if document.status != DocumentStatus.READY:
@@ -156,84 +220,15 @@ class LexicalRetriever:
                 if block.content[chunk.start_char : chunk.end_char] != chunk.content:
                     continue
 
-                terms = normalize_stems(chunk.content)
-                for acronym in _latin_acronyms(chunk.content):
-                    if acronym not in terms:
-                        terms.append(acronym)
-                valid_chunks.append((document, block, chunk, terms))
+                valid_chunks.append((document, block, chunk))
 
-        if not valid_chunks:
-            return []
-
-        named_term_missing = _missing_named_terms(
-            question,
-            "\n".join(chunk.content for _, _, chunk, _ in valid_chunks),
-        )
-        compound = _is_compound(question)
-        strict: list[RankedChunk] = []
-        fallback: list[RankedChunk] = []
-        anchor_hits: dict[tuple[object, object], int] = {}
-
-        for document, block, chunk, terms in valid_chunks:
-            matched = question_stems & set(terms)
-            if not matched:
-                continue
-
-            coverage = len(matched) / len(question_stems)
-            count = sum(term in question_stems for term in terms)
-            acronym_hits = len(acronyms & matched)
-            result = RankedChunk(
-                document=document,
-                block=block,
-                chunk=chunk,
-                coverage=coverage,
-                match_count=count,
-            )
-            anchor_hits[(document.id, chunk.id)] = acronym_hits
-
-            if coverage >= MIN_COVERAGE:
-                strict.append(result)
-            elif (
-                coverage >= FALLBACK_COVERAGE
-                and len(matched) >= MIN_FALLBACK_MATCHES
-                and not named_term_missing
-                and (
-                    acronym_hits == len(acronyms)
-                    if acronyms and compound
-                    else acronym_hits > 0 or not compound
-                )
-            ):
-                fallback.append(result)
-
-        # Keep strict results, but allow a missing acronym's evidence to enter
-        # the pool even when generic strict matches exist (e.g. FIFO vs SJF).
-        best_strict_acronyms = max(
-            (anchor_hits[(item.document.id, item.chunk.id)] for item in strict),
-            default=0,
-        )
-        use_fallback = not strict or (bool(acronyms) and best_strict_acronyms < len(acronyms))
-
-        candidates = strict + (fallback if use_fallback else [])
-
-        # Prefer explicitly requested acronyms over generic keyword matches.
-        if acronyms:
-            anchored = [
-                item for item in candidates if anchor_hits[(item.document.id, item.chunk.id)] > 0
-            ]
-            if anchored:
-                candidates = anchored
-
-        # Stable sorting, applied from lowest to highest priority.
-        candidates.sort(key=lambda item: item.chunk.position)
-        candidates.sort(key=lambda item: item.block.position)
-        candidates.sort(key=lambda item: item.document.id)
-        candidates.sort(key=lambda item: item.document.created_at, reverse=True)
-        candidates.sort(key=lambda item: item.match_count, reverse=True)
-        candidates.sort(key=lambda item: item.coverage, reverse=True)
-        if acronyms:
-            candidates.sort(
-                key=lambda item: anchor_hits[(item.document.id, item.chunk.id)],
-                reverse=True,
-            )
-
-        return candidates[:TOP_K]
+        # Pre-sort ties exactly as in the original retriever.
+        valid_chunks.sort(key=lambda item: item[2].position)
+        valid_chunks.sort(key=lambda item: item[1].position)
+        valid_chunks.sort(key=lambda item: item[0].id)
+        valid_chunks.sort(key=lambda item: item[0].created_at, reverse=True)
+        matches = rank_texts(question, (chunk.content for _, _, chunk in valid_chunks))
+        return [
+            RankedChunk(*valid_chunks[match.index], match.coverage, match.match_count)
+            for match in matches
+        ]

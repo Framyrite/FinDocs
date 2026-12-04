@@ -593,3 +593,105 @@ Backend предоставляет HTTP API `/documents` и `/chat/ask`, сов�
 - Производительность и достаточность RAM/VRAM зависят от конкретной модели, квантования, контекста и оборудования. Сравнение Qwen3.5 4B, Qwen3.5 9B и Gemma 4 E4B выделено в отдельную QA-задачу.
 
 Главный принцип FinDocs: **при отсутствии подтверждённых сведений — корректный отказ, а не выдуманный ответ**.
+
+## MVP 2.0 Alpha
+
+Из каталога `backend` запусти отдельное приложение Alpha:
+
+```bash
+python -m uvicorn app.alpha_pg:create_postgres_app --factory --host 127.0.0.1 --port 8000 --no-access-log
+curl -i http://127.0.0.1:8000/api/health
+curl -i http://127.0.0.1:8000/api/ready
+```
+
+`/api/health` проверяет, что процесс отвечает. `/api/ready` возвращает
+`503 fail` при недоступности БД, неверной ревизии или недоступном хранилище. При исправном
+хранилище недоступность Ollama даёт `200 degraded`. Запуск с `--no-access-log`
+оставляет журнал приложения с шаблоном маршрута, статусом, длительностью и
+`X-Request-ID`.
+
+Файловый MVP 1.0 запускается отдельно через `app.main:app` в dev/test.
+Переходный режим `legacy_single_user` доступен в dev/test на отдельной PostgreSQL.
+На пустую БД применяются миграции, затем с DSN владельца этой БД выполняется
+`python -m app.legacy_init`. Команда создаёт служебного владельца без пароля,
+личное пространство и постоянный маркер режима. БД с пользователями отклоняется.
+
+Для запуска задайте `FINDOCS_AUTH_MODE=legacy_single_user`, DSN роли
+`findocs_app`, секрет курсоров и отдельный каталог blobs. Используется
+`app.alpha_pg:create_postgres_app` с `--factory`, привязка сервера к
+`127.0.0.1` и флагом `--no-proxy-headers`. Worker запускается с DSN той же legacy-БД.
+API документов и чатов доступен по `/api/v1` со служебным владельцем без входа.
+ID личного пространства можно получить через `GET /api/v1/workspaces`.
+Регистрация и остальные маршруты аккаунтов отключены. Клиенты вне loopback
+получают 403, trusted proxies запрещены, запросы с чужим Origin отклоняются.
+Маркер БД проверяется перед запросами в обоих режимах, поэтому accounts-приложение
+отклоняет legacy-БД. При недоступной БД `/api/health` отвечает, а `/api/ready` возвращает 503. Legacy не публикуется через proxy.
+
+Настройки Alpha перечислены в `.env.example`. DSN API, DSN worker и секрет
+курсоров передаются через окружение. `FINDOCS_ALLOWED_ORIGINS` принимает
+JSON-массив точных HTTP(S) origin. Подключаемые маршруты `/api/v1` требуют
+активной сессии. Мутации проверяют Origin и CSRF, гостевые POST из белого
+списка проверяют Origin и, при наличии, `Sec-Fetch-Site`.
+
+`app.processing.process_txt_v2` возвращает результат §14.5 с исходными
+Unicode-координатами, якорем TXT, метаданными токенизатора и числом токенов в
+чанках. Файловый MVP 1.0 продолжает использовать `process_txt`.
+
+### Сквозной прогон Alpha без PostgreSQL
+
+Установи зависимости командой `python -m pip install -r requirements-dev.txt`.
+Подготовь закреплённый TXT-токенизатор по инструкции выше. Для одноразового
+dev/test запуска используй отдельную точку входа:
+
+```bash
+FINDOCS_ENV=dev FINDOCS_AUTH_MODE=accounts python -m uvicorn app.alpha_dev:app --host 127.0.0.1 --port 8000 --workers 1 --no-proxy-headers --no-access-log
+PYTHONPATH=.. python -m pytest tests/test_alpha_memory_e2e.py -q
+```
+
+Приложение проверяет HTTPS cookies, Origin и CSRF. Для браузерной проверки
+используй HTTPS-прокси с origin из `FINDOCS_ALLOWED_ORIGINS`. In-memory
+прогон рассчитан на один процесс. Перезапуск удаляет аккаунты, чаты, файлы
+и очередь. `/api/ready` возвращает 503, поскольку PostgreSQL, миграции и
+постоянное хранилище ещё не подключены.
+
+Тесты покрывают вертикаль от регистрации до чата, повтор запроса, удаление
+документа и скрытие цитат. Для подключения A1–A5 нужно заменить временный
+слой хранения, подключить транзакции и отдельный worker, привязать команду
+восстановления к сервису и прогнать сценарии на PostgreSQL.
+
+### Alpha с PostgreSQL
+
+Подними БД через `docker compose up -d db` из корня репозитория и примени
+`alembic upgrade head` из `backend`, используя DSN мигратора. Пароли ролей
+задаются локально после bootstrap. Перед запуском API укажи
+`FINDOCS_DATABASE_URL` роли `findocs_app`, `FINDOCS_CURSOR_SECRET` и
+`FINDOCS_BLOB_DIR`. Для worker и команды восстановления укажи
+`FINDOCS_WORKER_DATABASE_URL` роли `findocs_worker`. API и worker должны
+использовать один каталог blob. Worker разворачивается на Linux, где
+процесс разбора TXT запускается с лимитами процессора, памяти и файлов.
+
+```bash
+python -m uvicorn app.alpha_pg:create_postgres_app --factory --workers 1 --no-proxy-headers --no-access-log
+python -m app.worker
+python -m app.alpha_pg reset-password --email user@example.test
+```
+
+Контрольный тест использует тестовые роли PostgreSQL, отдельный каталог
+файлов и закреплённый TXT-токенизатор:
+
+```bash
+PYTHONPATH=.. python -m pytest tests/test_alpha_postgres_e2e.py -q
+```
+
+Если API работает за прокси, задай `FINDOCS_TRUSTED_PROXIES` JSON-массивом
+адресов или подсетей ближайших доверенных прокси. Флаг `--no-proxy-headers`
+оставляет проверку заголовков приложению.
+
+В `stand` задай `FINDOCS_PASSWORD_BLOCKLIST` путём к локальному UTF-8-файлу
+из минимум 100 000 паролей, по одному на строку. Файл готовится из принятого
+командой списка распространённых паролей. Также обязательны HTTPS Origin,
+Ollama, закрытая регистрация и непустой секрет курсоров.
+
+CLI восстановления записывает в аудит имя эффективной учётной записи ОС.
+Для персональной атрибуции запускай команду из учётной записи конкретного
+оператора. При общем системном аккаунте журнал идентифицирует только этот аккаунт.

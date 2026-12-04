@@ -278,3 +278,61 @@ def test_one_time_tokens_and_throttle(uow_factory: UnitOfWorkFactory) -> None:
         uow.throttle.reset(throttle_key)
         assert uow.throttle.get_state(throttle_key) is None
         uow.commit()
+
+
+def test_session_limit_revokes_oldest_created_with_deterministic_tie(uow_factory):
+    uid = uuid4()
+    current = datetime.now(UTC)
+    ids = sorted([uuid4(), uuid4(), uuid4()])
+    with uow_factory.begin() as uow:
+        uow.users.create_with_personal_workspace(
+            user_id=uid,
+            workspace_id=uuid4(),
+            email=f"order-{uid}@example.test",
+            password_hash="argon2id$demo",
+            recovery_code_hash=_sha256("code"),
+            display_name="Сессии",
+            now=current,
+        )
+        for index, sid in enumerate(reversed(ids)):
+            uow.sessions.create(
+                session_id=sid,
+                user_id=uid,
+                token_hash=_sha256(f"token-{uid}-{index}"),
+                csrf_token_hash=_sha256(f"csrf-{uid}-{index}"),
+                idle_expires_at=current + timedelta(hours=12),
+                expires_at=current + timedelta(days=7),
+                user_agent=None,
+                ip_prefix=None,
+                now=current,
+                max_active_sessions=3,
+            )
+        uow.conn.execute(
+            text("UPDATE findocs.auth_sessions SET last_seen_at=:seen WHERE id=:id"),
+            {"seen": current + timedelta(minutes=5), "id": ids[0]},
+        )
+        uow.sessions.create(
+            session_id=uuid4(),
+            user_id=uid,
+            token_hash=_sha256(f"new-{uid}"),
+            csrf_token_hash=_sha256(f"new-csrf-{uid}"),
+            idle_expires_at=current + timedelta(hours=12),
+            expires_at=current + timedelta(days=7),
+            user_agent=None,
+            ip_prefix=None,
+            now=current + timedelta(minutes=6),
+            max_active_sessions=3,
+        )
+        revoked = (
+            uow.conn.execute(
+                text(
+                    "SELECT id FROM findocs.auth_sessions WHERE user_id=:uid "
+                    "AND revoked_at IS NOT NULL"
+                ),
+                {"uid": uid},
+            )
+            .scalars()
+            .all()
+        )
+        assert revoked == [ids[0]]
+        uow.commit()

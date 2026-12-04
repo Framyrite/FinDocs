@@ -155,7 +155,12 @@ export function createAuthStore() {
     } catch (error) {
       if (!isCurrent(controller)) return;
 
-      if (error instanceof ApiRequestError && error.status === 401) {
+      // Только auth/me: 401 означает отсутствие сессии, 403 —
+      // недействительную CSRF-cookie. Обоим случаям нужен новый вход.
+      if (
+        error instanceof ApiRequestError &&
+        (error.status === 401 || error.status === 403)
+      ) {
         clearSession();
       } else {
         replaceSession(

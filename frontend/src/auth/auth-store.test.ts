@@ -261,4 +261,24 @@ describe("Состояние авторизации", () => {
     expect(signal?.aborted).toBe(true);
     expect(store.getSnapshot().status).toBe("anonymous");
   });
+
+  it("при 403 от auth/me возвращается к входу и принимает новую сессию", async () => {
+    vi.mocked(authApi.getMe).mockRejectedValue(
+      new ApiRequestError(403, "CSRF cookie invalid"),
+    );
+
+    const store = await startStore();
+
+    expect(store.getSnapshot()).toMatchObject({
+      status: "anonymous",
+      session: null,
+      error: null,
+      isSubmitting: false,
+    });
+
+    vi.mocked(authApi.login).mockResolvedValue(authFixture);
+    await store.login(credentials);
+
+    expect(store.getSnapshot().status).toBe("authenticated");
+  });
 });

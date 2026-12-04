@@ -37,11 +37,21 @@ class BlobGarbageCollector:
     """Сборщик мусора для просроченных pending и deleting записей в blob_objects."""
 
     def cleanup_batch(
-        self, uow_factory: Any, blob_storage: BlobStorage, *, batch_size: int = 100
+        self,
+        uow_factory: Any,
+        blob_storage: BlobStorage,
+        *,
+        batch_size: int = 100,
+        statement_timeout_ms: int | None = None,
     ) -> int:
         now = datetime.now(UTC)
         deleted = 0
         with uow_factory.begin_service() as uow:
+            if statement_timeout_ms is not None:
+                uow.conn.execute(
+                    text("SELECT set_config('statement_timeout', :timeout, true)"),
+                    {"timeout": f"{statement_timeout_ms}ms"},
+                )
             paused = uow.conn.execute(
                 text(
                     "SELECT 1 FROM findocs.maintenance_flags "
