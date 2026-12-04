@@ -15,6 +15,11 @@ from app.repositories.uow import UnitOfWork
 
 ERROR_MESSAGES = {
     "document_corrupted": "Файл повреждён или не читается.",
+    "pdf_encrypted": "PDF защищён паролем. Сними защиту и загрузи файл снова.",
+    "pdf_no_text_layer": "В PDF нет текстового слоя. OCR пока не поддерживается.",
+    "docx_macros": "Документы с макросами не принимаются.",
+    "archive_too_large": "Документ слишком сложный для обработки.",
+    "too_many_pages": "В PDF больше 500 страниц.",
     "txt_encoding": "Файл должен быть в кодировке UTF-8.",
     "empty_document": "В документе нет текста.",
     "content_too_large": "В документе слишком много текста.",

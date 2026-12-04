@@ -51,8 +51,24 @@ def chat_view(row):
 def source_view(row):
     fields = asdict(row)
     del fields["anchor"]
-    fields["location"] = {"kind": "txt", "start_char": row.start_char, "end_char": row.end_char}
-    fields["location_label"] = f"символы {row.start_char}–{row.end_char}"
+    anchor = row.anchor
+    table = {"table": anchor.table, "row": anchor.row} if anchor.table and anchor.row else None
+    if anchor.kind == "pdf":
+        fields["location"] = {"kind": "pdf", "page": anchor.page, "table": table}
+        fields["location_label"] = f"стр. {anchor.page}"
+    elif anchor.kind == "docx":
+        fields["location"] = {
+            "kind": "docx",
+            "paragraph": anchor.paragraph,
+            "section": anchor.section,
+            "table": table,
+        }
+        fields["location_label"] = (
+            f"таблица {anchor.table}, строка {anchor.row}" if table else f"абзац {anchor.paragraph}"
+        )
+    else:
+        fields["location"] = {"kind": "txt", "start_char": row.start_char, "end_char": row.end_char}
+        fields["location_label"] = f"символы {row.start_char}–{row.end_char}"
     return fields
 
 

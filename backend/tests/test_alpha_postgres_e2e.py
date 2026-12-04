@@ -1055,6 +1055,111 @@ def auth_test_settings(tmp_path):
     )
 
 
+def test_pdf_and_docx_through_postgres_worker(tmp_path):
+    from io import BytesIO
+
+    from docx import Document
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    pdf = PdfWriter()
+    page = pdf.add_blank_page(width=200, height=200)
+    pdf.add_blank_page(width=200, height=200)
+    page[NameObject("/Resources")] = DictionaryObject(
+        {
+            NameObject("/Font"): DictionaryObject(
+                {
+                    NameObject("/F1"): DictionaryObject(
+                        {
+                            NameObject("/Type"): NameObject("/Font"),
+                            NameObject("/Subtype"): NameObject("/Type1"),
+                            NameObject("/BaseFont"): NameObject("/Helvetica"),
+                        }
+                    )
+                }
+            )
+        }
+    )
+    content = DecodedStreamObject()
+    content.set_data(b"BT /F1 14 Tf 10 100 Td (Tax rate is seven percent.) Tj ET")
+    page[NameObject("/Contents")] = content
+    pdf_bytes = BytesIO()
+    pdf.write(pdf_bytes)
+    docx = Document()
+    docx.add_heading("Условия", level=1)
+    docx.add_paragraph("Ставка составляет семь процентов.")
+    table = docx.add_table(rows=1, cols=2)
+    table.cell(0, 0).text = "Ставка"
+    table.cell(0, 1).text = "7%"
+    docx_bytes = BytesIO()
+    docx.save(docx_bytes)
+
+    settings = auth_test_settings(tmp_path)
+    engine = create_db_engine(WORKER_DSN)
+    worker = Worker(UnitOfWorkFactory(engine, engine), LocalBlobStorage(settings.blob_dir))
+    origin = {"origin": "http://localhost:5173"}
+    try:
+        with TestClient(
+            create_postgres_app(settings),
+            base_url="https://testserver",
+            client=isolated_test_peer(),
+        ) as http:
+            registered = http.post(
+                "/api/v1/auth/register",
+                headers=origin,
+                json={
+                    "email": f"office-{uuid4()}@example.test",
+                    "display_name": "Документы",
+                    "password": "синтетический пароль 82",
+                },
+            )
+            assert registered.status_code == 201, registered.text
+            account = registered.json()
+            workspace = f"/api/v1/workspaces/{account['personal_workspace_id']}"
+            headers = origin | {"x-csrf-token": account["csrf_token"]}
+            for fmt, data in [("pdf", pdf_bytes.getvalue()), ("docx", docx_bytes.getvalue())]:
+                uploaded = http.post(
+                    workspace + "/documents",
+                    headers=headers,
+                    files={"file": (f"sample.{fmt}", data)},
+                )
+                assert uploaded.status_code == 202, uploaded.text
+                url = f"{workspace}/documents/{uploaded.json()['id']}"
+                for _ in range(50):
+                    record = http.get(url).json()
+                    if record["status"] in ("ready", "error"):
+                        break
+                    assert worker.run_one()
+                assert record["format"] == fmt and record["status"] == "ready", record
+                preview = http.get(url + "/preview")
+                assert preview.status_code == 200, preview.text
+                assert_contract_response(
+                    preview, "get", "/v1/workspaces/{workspace_id}/documents/{document_id}/preview"
+                )
+                blocks = http.get(
+                    url + "/preview/blocks", params={"page": 1} if fmt == "pdf" else {}
+                )
+                assert blocks.status_code == 200, blocks.text
+                assert_contract_response(
+                    blocks,
+                    "get",
+                    "/v1/workspaces/{workspace_id}/documents/{document_id}/preview/blocks",
+                )
+                rows = blocks.json()["items"]
+                if fmt == "pdf":
+                    assert preview.json()["page_count"] == 2
+                    assert rows[0]["location"]["page"] == 1
+                    assert record["warnings"] == [{"code": "pages_without_text", "pages": [2]}]
+                else:
+                    assert preview.json()["outline"][0]["title"] == "Условия"
+                    assert rows[-1]["text"] == "Ставка\t7%"
+                    assert rows[-1]["location"]["table"] == {"table": 1, "row": 1}
+                downloaded = http.get(url + "/original", headers={"Range": "bytes=0-7"})
+                assert downloaded.status_code == 206 and downloaded.content == data[:8]
+    finally:
+        engine.dispose()
+
+
 def test_upload_rate_limit_rejects_before_blob_write(tmp_path, monkeypatch):
     settings = auth_test_settings(tmp_path)
     origin = {"origin": "http://localhost:5173"}

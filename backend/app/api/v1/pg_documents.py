@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from typing import Annotated, Literal
 from urllib.parse import quote
 from uuid import UUID, uuid4
+from zipfile import BadZipFile, ZipFile
 
 from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
@@ -50,6 +51,18 @@ BINARY_CONTENT = {
         "schema": {"type": "string", "contentMediaType": "application/octet-stream"}
     }
 }
+
+
+def upload_too_large(max_bytes: int) -> ApiError:
+    if max_bytes == MAX_TXT_BYTES:
+        return txt_too_large()
+    limit = max_bytes // 1024**2
+    return ApiError(
+        413,
+        "file_too_large",
+        f"Размер файла превышает {limit} МиБ.",
+        details={"max_size_mb": limit},
+    )
 
 
 class WorkspaceCreate(BaseModel):
@@ -617,11 +630,25 @@ def build_pg_document_routes(
             else None,
         }
 
-    def persist_upload(user, workspace, name, file, request_id, folder_id=None):
+    def persist_upload(user, workspace, name, file, request_id, folder_id, fmt, max_bytes):
         prefix = file.read(8192)
         if not prefix:
             raise ApiError(422, "empty_file", "Файл пуст.")
-        if b"\0" in prefix:
+        if (fmt == "pdf" and b"%PDF-" not in prefix[:1024]) or (
+            fmt == "docx" and not prefix.startswith(b"PK\x03\x04")
+        ):
+            raise ApiError(415, "format_mismatch", "Содержимое не соответствует расширению файла.")
+        if fmt == "docx":
+            try:
+                with ZipFile(file) as archive:
+                    if "[Content_Types].xml" not in archive.namelist():
+                        raise ApiError(415, "format_mismatch", "Файл не является документом DOCX.")
+            except BadZipFile:
+                # A damaged file with a DOCX signature is reported by the worker.
+                pass
+            finally:
+                file.seek(len(prefix))
+        if fmt == "txt" and b"\0" in prefix:
             raise ApiError(422, "validation_error", "TXT-файл содержит двоичные данные.")
         document_id = uuid4()
         key = BlobKey(workspace, document_id, "original")
@@ -632,19 +659,19 @@ def build_pg_document_routes(
             uow.blobs.reserve(uow, key, workspace, timedelta(hours=1))
             uow.commit()
         try:
-            with storage.open_writer(key, MAX_TXT_BYTES) as writer:
+            with storage.open_writer(key, max_bytes) as writer:
                 writer.write(prefix)
                 while chunk := file.read(64 * 1024):
                     writer.write(chunk)
                 info = writer.finish()
         except BlobTooLarge as exc:
-            raise txt_too_large() from exc
+            raise upload_too_large(max_bytes) from exc
         try:
             with factory.begin(user) as uow:
                 ctx = require_workspace(uow, user, workspace, action="document.write")
                 record = uow.documents.create(
                     ctx,
-                    NewDocument(document_id, workspace, folder_id, user, name, "txt", info),
+                    NewDocument(document_id, workspace, folder_id, user, name, fmt, info),
                     limits,
                 )
                 uow.audit.add(
@@ -684,10 +711,13 @@ def build_pg_document_routes(
         name = unicodedata.normalize("NFC", (file.filename or "").strip())
         if not 1 <= len(name) <= 255 or not name.isprintable() or "/" in name or "\\" in name:
             raise ApiError(422, "validation_error", "Некорректное имя файла.")
-        if not name.casefold().endswith(".txt"):
-            raise ApiError(415, "unsupported_format", "Загрузи TXT-файл.")
-        if file.size is not None and file.size > MAX_TXT_BYTES:
-            raise txt_too_large()
+        fmt = name.rpartition(".")[2].casefold()
+        limits_by_format = {"txt": MAX_TXT_BYTES, "pdf": 50 * 1024**2, "docx": 20 * 1024**2}
+        if fmt not in limits_by_format or "." not in name:
+            raise ApiError(415, "unsupported_format", "Загрузи TXT, PDF или DOCX.")
+        max_bytes = limits_by_format[fmt]
+        if file.size is not None and file.size > max_bytes:
+            raise upload_too_large(max_bytes)
         return await run_in_threadpool(
             persist_upload,
             request.state.session.user_id,
@@ -696,6 +726,8 @@ def build_pg_document_routes(
             file.file,
             request.state.request_id,
             folder_id,
+            fmt,
+            max_bytes,
         )
 
     @router.get(
@@ -837,8 +869,11 @@ def build_pg_document_routes(
             media_type="application/octet-stream",
             headers=headers
             | {
-                "Content-Disposition": "attachment; filename=\"document.txt\"; filename*=UTF-8''"
-                + quote(row.filename, safe=""),
+                "Content-Disposition": (
+                    f'attachment; filename="document.{row.format}"; '
+                    + "filename*=UTF-8''"
+                    + quote(row.filename, safe="")
+                ),
                 "X-Content-Type-Options": "nosniff",
                 "Content-Security-Policy": "sandbox",
                 "Cache-Control": "private, no-store",

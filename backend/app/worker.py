@@ -31,6 +31,7 @@ from app.processing import (
     InvalidTxtEncodingError,
 )
 from app.processing.isolated_txt import MEMORY_LIMIT_EXIT_CODE
+from app.processing.office import OfficeDocumentError
 from app.repositories.blobs import LocalBlobStorage
 from app.repositories.db import create_db_engine
 from app.repositories.gc import BlobGarbageCollector
@@ -55,7 +56,7 @@ def require_lease(lost):
         raise LeaseLost("lease_lost")
 
 
-def parse_txt(data, document_id, lost):
+def parse_txt(data, document_id, lost, *, fmt="txt"):
     # The child receives the document bytes and the tokenizer path only.
     env = {
         "PYTHONPATH": os.pathsep.join(
@@ -73,6 +74,7 @@ def parse_txt(data, document_id, lost):
                 sys.executable,
                 str(APP_ROOT / "app" / "processing" / "isolated_txt.py"),
                 str(document_id),
+                fmt,
             ],
             cwd=directory,
             env=env,
@@ -80,7 +82,7 @@ def parse_txt(data, document_id, lost):
             stdout=output,
             stderr=subprocess.DEVNULL,
         ) as process:
-            deadline = time.monotonic() + 45
+            deadline = time.monotonic() + {"pdf": 180, "docx": 60}.get(fmt, 45)
             try:
                 pending_input = data
                 while True:
@@ -105,6 +107,8 @@ def parse_txt(data, document_id, lost):
             raise RuntimeError("TXT parser failed.")
         output.seek(0)
         data = json.load(output)
+    if "document_error" in data:
+        raise OfficeDocumentError(data["document_error"])
     if "error" in data:
         errors = {
             kind.__name__: kind
@@ -193,6 +197,8 @@ class Worker:
                 ),
                 "processing_failed",
             )
+            if isinstance(exc, OfficeDocumentError):
+                code = exc.code
             if not lost.is_set() and not lock_timeout:
                 self.mark_failed(
                     lease,
@@ -243,6 +249,12 @@ class Worker:
                 """),
                 {"doc": lease.document_id, "job": lease.job_id, "token": lease.lease_token},
             )
+            fmt = uow.conn.execute(
+                text("SELECT format FROM findocs.documents WHERE id=:doc AND deleted_at IS NULL"),
+                {"doc": lease.document_id},
+            ).scalar_one_or_none()
+            if fmt is None:
+                raise LeaseLost("document_gone")
             require_lease(lost)
             if not uow.jobs.is_active(lease):
                 raise LeaseLost("lease_lost")
@@ -250,12 +262,13 @@ class Worker:
             uow.commit()
         require_lease(lost)
         started = time.monotonic()
+        input_limit = {"txt": 10, "pdf": 50, "docx": 20}[fmt] * 1024**2
         with self.storage.open(original) as file:
-            data = file.read(10 * 1024 * 1024 + 1)
+            data = file.read(input_limit + 1)
         require_lease(lost)
-        if len(data) > 10 * 1024 * 1024:
+        if len(data) > input_limit:
             raise ContentTooLargeError
-        result = parse_txt(data, lease.document_id, lost)
+        result = parse_txt(data, lease.document_id, lost, fmt=fmt)
         encoded = result.extracted_text.encode()
         require_lease(lost)
         with self.storage.open_writer(extracted, 10 * 1024 * 1024) as writer:
@@ -268,7 +281,7 @@ class Worker:
             "blocks": len(result.blocks),
             "chunks": len(result.chunks),
             "chars": len(result.extracted_text),
-            "pages": 0,
+            "pages": result.page_count or 0,
         }
         with self.job_transaction() as uow:
             uow.processing.publish_run(
