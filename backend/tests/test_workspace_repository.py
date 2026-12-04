@@ -211,6 +211,23 @@ def test_invitation_lookup_accept_and_reuse(uow_factory: UnitOfWorkFactory) -> N
             expires_at=datetime.now(UTC) + timedelta(days=1),
         )
         uow.commit()
+    revoked_hash = hashlib.sha256(uuid4().bytes).digest()
+    with uow_factory.begin(owner) as uow:
+        revoked_id = uow.invitations.create(
+            invitation_id=uuid4(),
+            workspace_id=workspace_id,
+            token_hash=revoked_hash,
+            role="editor",
+            invited_by=owner,
+            expires_at=datetime.now(UTC) + timedelta(days=1),
+        )
+        uow.invitations.revoke(workspace_id, revoked_id)
+        listed = {row["id"]: row for row in uow.invitations.list(workspace_id)}
+        assert listed[revoked_id]["status"] == "revoked"
+        assert "token_hash" not in listed[revoked_id]
+        uow.commit()
+    with pytest.raises(NotFound), uow_factory.begin(member) as uow:
+        uow.invitations.accept(revoked_hash)
     with uow_factory.begin(member) as uow:
         assert uow.invitations.lookup(token_hash)["role"] == "viewer"
         assert uow.invitations.accept(token_hash) == workspace_id

@@ -71,6 +71,49 @@ class PgInvitationRepository:
             translate_db_error(exc)
         return invitation_id
 
+    def list(self, workspace_id: UUID):
+        rows = self._conn.execute(
+            text("""
+                SELECT i.id, i.role, i.invited_by, i.created_at, i.expires_at, i.accepted_by,
+                       i.responded_at,
+                       CASE WHEN i.status = 'pending' AND i.expires_at <= now()
+                            THEN 'expired' ELSE i.status END AS status
+                FROM findocs.workspace_invitations i
+                JOIN findocs.workspaces w ON w.id = i.workspace_id
+                WHERE i.workspace_id = :ws AND w.kind = 'shared'
+                  AND w.status IN ('active', 'archived')
+                ORDER BY i.created_at DESC, i.id DESC
+            """),
+            {"ws": workspace_id},
+        ).mappings()
+        return [dict(row) for row in rows]
+
+    def revoke(self, workspace_id: UUID, invitation_id: UUID) -> None:
+        params = {"ws": workspace_id, "id": invitation_id}
+        workspace = self._conn.execute(
+            text("""
+                SELECT id FROM findocs.workspaces
+                WHERE id = :ws AND kind = 'shared' AND status IN ('active', 'archived')
+                  AND findocs.app_is_owner(id)
+                FOR UPDATE
+            """),
+            params,
+        ).scalar_one_or_none()
+        if workspace is None:
+            raise NotFound("invitation_not_found")
+        revoked = self._conn.execute(
+            text("""
+                UPDATE findocs.workspace_invitations
+                SET status = 'revoked', responded_at = now()
+                WHERE id = :id AND workspace_id = :ws
+                  AND status = 'pending' AND expires_at > now()
+                RETURNING id
+            """),
+            params,
+        ).scalar_one_or_none()
+        if revoked is None:
+            raise NotFound("invitation_not_found")
+
     def lookup(self, token_hash: bytes):
         row = (
             self._conn.execute(
