@@ -5,6 +5,18 @@
 
 https://findocs.localhost {
     tls internal
+    log {
+        output stdout
+        format filter {
+            wrap json
+            fields {
+                request>uri delete
+                request>headers delete
+                resp_headers delete
+            }
+        }
+    }
+    log_append request_path {http.request.uri.path}
     header {
         Strict-Transport-Security "max-age=31536000"
         Content-Security-Policy "default-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'"

@@ -26,7 +26,7 @@ class Handler(BaseHTTPRequestHandler):
         status, code = {
             "/api/check/503": (503, "service_unavailable"),
             "/api/check/504": (504, "llm_timeout"),
-        }.get(self.path, (200, "ok"))
+        }.get(self.path.split("?", 1)[0], (200, "ok"))
         request_id = str(uuid4())
         body = json.dumps({
             "error": {"code": code, "message": "Test upstream", "request_id": request_id}
@@ -65,7 +65,11 @@ for status in map(int, sys.argv[1:]):
     for attempt in range(10):
         connection = ProxyConnection("findocs.localhost", context=context, timeout=5)
         try:
-            connection.request("GET", f"/api/check/{status}")
+            connection.request(
+                "GET",
+                f"/api/check/{status}?token=synthetic-query-marker",
+                headers={"Authorization": "Bearer synthetic-header-marker"},
+            )
             response = connection.getresponse()
             body = json.loads(response.read())
             if response.status == status:
@@ -107,3 +111,20 @@ client() {
 client 503 504
 docker stop "$upstream" >/dev/null
 client 502
+
+docker logs "$edge" > "$scratch/access.log" 2>&1
+python3 - "$scratch/access.log" <<'PYCODE'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as file:
+    entries = [json.loads(line) for line in file if line.startswith("{")]
+checks = [event for event in entries if event.get("request_path", "").startswith("/api/check/")]
+assert {event["status"] for event in checks} >= {502, 503, 504}, checks
+for event in checks:
+    assert "uri" not in event["request"] and "headers" not in event["request"]
+    assert "resp_headers" not in event
+    assert "synthetic-query-marker" not in json.dumps(event)
+    assert "synthetic-header-marker" not in json.dumps(event)
+print("PASS HTTPS access log: paths and statuses present, query and headers omitted")
+PYCODE

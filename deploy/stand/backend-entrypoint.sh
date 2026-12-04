@@ -17,5 +17,10 @@ case "$1" in
         export FINDOCS_CURSOR_SECRET="$(cat /run/secrets/cursor_secret)"
         exec python -m app.worker
         ;;
+    create-stand-account)
+        export FINDOCS_WORKER_DATABASE_URL="postgresql+psycopg://findocs_worker:$(cat /run/secrets/worker_password)@db/findocs"
+        export FINDOCS_CURSOR_SECRET="$(cat /run/secrets/cursor_secret)"
+        exec python -m app.alpha_pg "$@"
+        ;;
     *) exit 64 ;;
 esac

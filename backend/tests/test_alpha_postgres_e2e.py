@@ -1281,6 +1281,43 @@ def test_delete_account_removes_membership_in_pending_workspace(tmp_path):
             engine.dispose()
 
 
+def test_stand_operator_provisions_an_account_for_http_login(tmp_path, monkeypatch, capsys):
+    import getpass
+    import sys
+
+    from app.auth.provision_cli import create_stand_account_command
+
+    settings = auth_test_settings(tmp_path)
+    blocklist = tmp_path / "password_blocklist"
+    blocklist.write_text("".join(f"blocked-{index}\n" for index in range(100_000)))
+    stand = settings.model_copy(
+        update={"env": "stand", "registration_mode": "closed", "password_blocklist": blocklist}
+    )
+    email = f"stand-user-{uuid4()}@example.test"
+    password = "синтетический пароль 82"
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(getpass, "getpass", lambda _prompt: password)
+    engine = create_db_engine(WORKER_DSN)
+    try:
+        service = PgAuth(UnitOfWorkFactory(engine, engine), stand)
+        assert create_stand_account_command(["--email", email, "--name", "Тест"], service) == 0
+        assert "Код восстановления:" in capsys.readouterr().out
+    finally:
+        engine.dispose()
+
+    app = create_postgres_app(settings.model_copy(update={"registration_mode": "closed"}))
+    with TestClient(app, base_url="https://testserver", client=isolated_test_peer()) as client:
+        origin = {"origin": "http://localhost:5173"}
+        credentials = {"email": email, "password": password}
+        registration = client.post(
+            "/api/v1/auth/register", headers=origin, json=credentials | {"display_name": "Тест"}
+        )
+        assert registration.status_code == 403
+        assert registration.json()["error"]["code"] == "registration_closed"
+        login = client.post("/api/v1/auth/login", headers=origin, json=credentials)
+        assert login.status_code == 200 and login.json()["personal_workspace_id"], login.text
+
+
 def test_upload_rate_limit_rejects_before_blob_write(tmp_path, monkeypatch):
     settings = auth_test_settings(tmp_path)
     origin = {"origin": "http://localhost:5173"}

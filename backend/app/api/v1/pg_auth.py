@@ -92,6 +92,22 @@ class PgAuth:
                 raise ValueError("Для stand нужен список минимум из 100 000 паролей.")
             self.passwords.blocklist |= entries
 
+    def create_account(self, uow, email, name, password_hash, recovery_code):
+        uow.conn.execute(text("SELECT pg_advisory_xact_lock(822651)"))
+        count = uow.conn.execute(
+            text("SELECT count(*) FROM findocs.users WHERE NOT is_system AND status != 'deleted'")
+        ).scalar_one()
+        if count >= self.config.max_users:
+            raise ApiError(403, "registration_closed", "Достигнут лимит аккаунтов.")
+        return uow.users.create_with_personal_workspace(
+            user_id=uuid4(),
+            workspace_id=uuid4(),
+            email=email,
+            password_hash=password_hash,
+            recovery_code_hash=digest(recovery_code),
+            display_name=name,
+        )
+
     def audit(self, action, *, user_id=None, request_id=None, outcome="success", meta=None):
         with self.factory.begin(user_id) as uow:
             uow.audit.add(
@@ -303,22 +319,7 @@ def build_pg_auth_routes(service: PgAuth) -> APIRouter:
 
         def create():
             with factory.begin() as uow:
-                uow.conn.execute(text("SELECT pg_advisory_xact_lock(822651)"))
-                count = uow.conn.execute(
-                    text("""
-                    SELECT count(*) FROM findocs.users WHERE NOT is_system AND status != 'deleted'
-                    """)
-                ).scalar_one()
-                if count >= service.config.max_users:
-                    raise ApiError(403, "registration_closed", "Достигнут лимит аккаунтов.")
-                record = uow.users.create_with_personal_workspace(
-                    user_id=uuid4(),
-                    workspace_id=uuid4(),
-                    email=email,
-                    password_hash=hashed,
-                    recovery_code_hash=digest(code),
-                    display_name=name,
-                )
+                record = service.create_account(uow, email, name, hashed, code)
                 token, csrf, session = service.new_session(uow, record.user.id, request)
                 uow.audit.add(
                     actor_user_id=record.user.id,

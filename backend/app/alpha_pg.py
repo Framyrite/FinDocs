@@ -19,6 +19,7 @@ from app.api.v1.pg_chats import build_pg_chat_routes
 from app.api.v1.pg_documents import build_pg_document_routes
 from app.api.v1.postgres import require_workspace
 from app.api.v1.security import build_route_guard
+from app.auth.provision_cli import create_stand_account_command
 from app.auth.recovery_cli import reset_password_command
 from app.core.alpha_config import AlphaSettings
 from app.domain.chats import ScopeError
@@ -214,14 +215,19 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
 
 
 def main():
-    if len(sys.argv) < 2 or sys.argv[1] != "reset-password":
-        raise SystemExit("Использование: python -m app.alpha_pg reset-password --email EMAIL")
+    if len(sys.argv) < 2 or sys.argv[1] not in {"reset-password", "create-stand-account"}:
+        raise SystemExit(
+            "Использование: python -m app.alpha_pg reset-password --email EMAIL "
+            "или create-stand-account --email EMAIL --name ИМЯ"
+        )
     config = AlphaSettings()
     if config.worker_database_url is None:
         raise SystemExit("Требуется FINDOCS_WORKER_DATABASE_URL.")
     engine = create_db_engine(config.worker_database_url.get_secret_value())
     auth = PgAuth(UnitOfWorkFactory(engine, engine), config)
     try:
+        if sys.argv[1] == "create-stand-account":
+            return create_stand_account_command(sys.argv[2:], auth)
         return reset_password_command(
             sys.argv[2:],
             issue_recovery=auth.issue_recovery,
