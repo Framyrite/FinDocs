@@ -32,3 +32,16 @@ def test_multipart_stops_reading_when_file_exceeds_format_limit(monkeypatch, fmt
         asyncio.run(parse_document_upload(request))
     assert error.value.status == 413
     assert error.value.code == "file_too_large"
+
+
+def test_invalid_multipart_uses_documented_validation_status():
+    async def receive():
+        raise AssertionError("request without a boundary must not be read")
+
+    request = Request(
+        {"type": "http", "headers": [(b"content-type", b"multipart/form-data")]}, receive
+    )
+    with pytest.raises(ApiError) as error:
+        asyncio.run(parse_document_upload(request))
+    assert error.value.status == 422
+    assert error.value.code == "validation_error"

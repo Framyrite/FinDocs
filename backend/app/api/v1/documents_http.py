@@ -88,7 +88,12 @@ async def parse_document_upload(request: Request) -> None:
         # Keep FastAPI's native File/Form validation, schema and upload cleanup.
         request._form = await parser.parse()
     except MultiPartException as exc:
-        raise ApiError(400, "validation_error", "Некорректная multipart-форма.") from exc
+        raise ApiError(
+            422,
+            "validation_error",
+            "Некорректная multipart-форма.",
+            details={"fields": [{"path": "body.file", "reason": "invalid_multipart"}]},
+        ) from exc
 
 
 def original_range(requested: str, size: int) -> tuple[int, int]:
