@@ -9,7 +9,7 @@ on:
       - '.github/workflows/**'
       - 'tests/**'
       - 'scripts/**'
-      - 'docs/mvp2.0/sql/**'
+      - 'database/**'
       - 'docs/mvp2.0/openapi.yaml'
       - 'qa/contracts/**'
   pull_request:
@@ -20,7 +20,7 @@ on:
       - '.github/workflows/**'
       - 'tests/**'
       - 'scripts/**'
-      - 'docs/mvp2.0/sql/**'
+      - 'database/**'
       - 'docs/mvp2.0/openapi.yaml'
       - 'qa/contracts/**'
 
@@ -107,7 +107,7 @@ jobs:
           PGPORT: 5432
           PGUSER: postgres
           PGPASSWORD: sqlcheck
-        run: ./docs/mvp2.0/sql/run_tests.sh
+        run: ./database/run_tests.sh
 
       - name: Verify Alembic upgrade -> downgrade -> upgrade
         working-directory: backend
@@ -119,7 +119,7 @@ jobs:
           FINDOCS_DATABASE_URL: postgresql+psycopg://postgres:sqlcheck@127.0.0.1:5432/findocs
         run: |
           psql -v ON_ERROR_STOP=1 -d postgres -c "DROP DATABASE IF EXISTS findocs" -c "CREATE DATABASE findocs"
-          psql -v ON_ERROR_STOP=1 -d findocs -f ../docs/mvp2.0/sql/00_bootstrap.sql
+          psql -v ON_ERROR_STOP=1 -d findocs -f ../database/00_bootstrap.sql
           alembic upgrade head
           alembic current | grep -q "0004_runtime_mode"
           psql -v ON_ERROR_STOP=1 -d findocs -tAc "SELECT to_regclass('findocs.users'), to_regclass('findocs.chats')" | grep -qx "findocs.users|findocs.chats"
