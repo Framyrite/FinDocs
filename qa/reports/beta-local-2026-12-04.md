@@ -8,12 +8,15 @@ pgvector 0.8.0, Ollama 0.40.21, модель qwen3.5:4b-q4_K_M
 | --- | --- |
 | SQL-эталон на чистой базе, восстановление дампа и откат | PASS, 186 SQL-проверок |
 | Alembic upgrade → downgrade → upgrade под findocs_migrator | PASS, до 0007_deletion_journal |
-| Регрессия backend на временной PostgreSQL | 472 PASS, 1 SKIP. После прогона уточнены схемы nullable UUID и поля ответа списка участников |
+| Регрессия backend на временной PostgreSQL | 472 PASS, 1 SKIP на коммите 49e4698 |
 | OpenAPI с обязательным инкрементом Beta | PASS, 53 операции. oasdiff 1.11.7 не нашёл несовместимых изменений |
+| Schemathesis 3.39.16 на живом API с временной PostgreSQL | 53 операции прошли проверку кодов и схем ответов. Часть операций проверена только на ответах 4xx |
 | Frontend lint, сборка и Vitest | PASS, 101 тест |
 | Обработка настоящих PDF и DOCX через PostgreSQL, worker и HTTP | PASS для контрольного PDF с текстом и пустой страницей и DOCX с заголовком и строкой таблицы. Проверены координаты, метаданные и Range |
 | HTTPS, заголовки, SPA deep link, закрытые маршруты, готовность API | PASS через Caddy с проверкой доверия к локальному CA |
 | Ограничение размера тела proxy | PASS, ответ HTTP 413 в JSON |
+| Инициализация пустой БД стенда | PASS, migrator, app и worker подключились со своими паролями |
+| Закрытая регистрация через HTTPS | PASS, HTTP 403 registration_closed |
 | Порты и права контейнеров | PASS, опубликован только порт Caddy на loopback. UID API и worker — 10001 |
 | Реальный запрос к Qwen на стенде | PASS, TXT → worker → вопрос через API → точная цитата «Ставка налога составляет 7%.». Генерация 26,54 с |
 | Перезапуск DB, API, worker и Caddy | PASS, все проверки готовности снова зелёные. Журнал удалений сохранился |
