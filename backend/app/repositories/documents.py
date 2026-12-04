@@ -353,7 +353,8 @@ class PgDocumentRepository:
                 text(
                     """
                     UPDATE findocs.documents
-                    SET deleted_at = :now, folder_id = NULL, updated_at = :now
+                    SET deleted_at = :now, folder_id = NULL, updated_at = :now,
+                        version = version + 1
                     WHERE id = :id AND workspace_id = :ws AND deleted_at IS NULL
                     RETURNING size_bytes
                     """

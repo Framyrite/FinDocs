@@ -336,8 +336,8 @@ class Worker:
                 uow.conn.execute(
                     text("""
                         INSERT INTO findocs.deletion_journal
-                            (entity_type, entity_id, workspace_id, action)
-                        VALUES ('workspace', :ws, :ws, 'purged')
+                            (entity_type, entity_id, workspace_id, action, entity_version)
+                        VALUES ('workspace', :ws, :ws, 'purged', :version + 1)
                     """),
                     params,
                 )

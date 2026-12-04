@@ -13,6 +13,7 @@ from app.api.v1.postgres import document_view
 from app.domain.chats import CompleteOutcome, GenerationOutput, WorkspaceScope
 from app.domain.common import AccessContext
 from app.domain.exceptions import LeaseLost
+from app.domain.jobs import JobLease
 from app.repositories.blobs import LocalBlobStorage
 from app.repositories.chats import PgChatRepository
 from app.repositories.db import create_db_engine
@@ -581,23 +582,21 @@ def test_chat_deletion_journal_trigger_direct_member_and_rollback(uow_factory) -
 
 
 def test_mark_failed_vs_soft_delete_no_deadlock(uow_factory) -> None:
-    factory, worker_eng = uow_factory
+    factory, _ = uow_factory
     uid, ws_id = _seed_user(factory)
-    doc_id, _ = _seed_doc_and_job(factory, uid, ws_id, attempts=0, max_attempts=3)
+    doc_id, job_id = _seed_doc_and_job(factory, uid, ws_id, attempts=1, max_attempts=3)
     with factory.begin_service() as uow:
-        uow.conn.execute(
-            text(
-                "UPDATE findocs.jobs SET status = 'queued', lease_token = NULL, "
-                "lease_until = NULL, locked_by = NULL WHERE document_id = :d"
-            ),
-            {"d": doc_id},
-        )
+        row = uow.conn.execute(
+            text("""
+                UPDATE findocs.jobs SET lease_until = now() + interval '1 minute'
+                WHERE id = :job_id RETURNING lease_token, lease_until
+            """),
+            {"job_id": job_id},
+        ).one()
         uow.commit()
-
-    lease = PgJobRepository(None, worker_engine=worker_eng).claim(  # type: ignore[arg-type]
-        "w1", frozenset({"process_document"})
+    lease = JobLease(
+        job_id, "process_document", row.lease_token, 1, 3, row.lease_until, ws_id, doc_id, {}
     )
-    assert lease is not None
     ctx = AccessContext(user_id=uid, workspace_id=ws_id, role="owner", workspace_status="active")
 
     def _fail() -> str:

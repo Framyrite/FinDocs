@@ -408,6 +408,22 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                     break
                 assert worker.run_one()
             assert another.get(shared_url).status_code == 404
+            with engine.connect() as conn:
+                entries = conn.execute(
+                    text("""
+                        SELECT action, entity_version, details
+                        FROM findocs.deletion_journal
+                        WHERE entity_type='workspace' AND entity_id=:ws ORDER BY id
+                    """),
+                    {"ws": shared["id"]},
+                ).all()
+                assert [(row.action, row.entity_version) for row in entries] == [
+                    ("pending_deletion", 6),
+                    ("restored", 7),
+                    ("pending_deletion", 8),
+                    ("purged", 9),
+                ]
+                assert entries[0].details["delete_after"]
             member_session = another.cookies.get(SESSION_COOKIE)
             checked(
                 another.request(

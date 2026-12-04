@@ -49,7 +49,7 @@ from app.repositories.db import create_db_engine
 from app.repositories.uow import UnitOfWorkFactory
 
 logger = logging.getLogger(__name__)
-REVISION = "0006_account_deletion"
+REVISION = "0007_deletion_journal"
 
 
 def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
