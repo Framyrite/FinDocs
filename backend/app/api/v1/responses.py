@@ -116,6 +116,22 @@ class WorkspaceList(ApiResponse):
     items: list[Workspace]
 
 
+class Folder(ApiResponse):
+    id: UUID
+    workspace_id: UUID
+    parent_id: UUID | None
+    name: Annotated[str, Field(min_length=1, max_length=100)]
+    depth: Annotated[int, Field(ge=1, le=3)]
+    document_count: Count
+    created_at: Timestamp
+    updated_at: Timestamp
+    version: Version
+
+
+class FolderList(ApiResponse):
+    items: Annotated[list[Folder], Field(max_length=1000)]
+
+
 class UserRef(ApiResponse):
     id: UUID
     display_name: str

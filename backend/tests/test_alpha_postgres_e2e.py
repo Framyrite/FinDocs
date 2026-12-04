@@ -266,6 +266,54 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                 ).status_code
                 == 404
             )
+            folders = shared_url + "/folders"
+
+            def new_folder(name, parent=None):
+                return checked(
+                    http.post(folders, headers=headers, json={"name": name, "parent_id": parent}),
+                    "post",
+                    "/v1/workspaces/{workspace_id}/folders",
+                    201,
+                ).json()
+
+            root = new_folder("Корень")
+            branch = new_folder("Ветка")
+            child = new_folder("Дочерняя", branch["id"])
+            branch_url = f"{folders}/{branch['id']}"
+            child_url = f"{folders}/{child['id']}"
+            moved = checked(
+                http.patch(
+                    branch_url, headers=headers, json={"version": 1, "parent_id": root["id"]}
+                ),
+                "patch",
+                "/v1/workspaces/{workspace_id}/folders/{folder_id}",
+            ).json()
+            assert moved["depth"] == 2
+            tree = checked(
+                another.get(folders), "get", "/v1/workspaces/{workspace_id}/folders"
+            ).json()["items"]
+            assert [(item["depth"], item["version"]) for item in tree] == [(1, 1), (2, 2), (3, 2)]
+            cycle = http.patch(
+                f"{folders}/{root['id']}",
+                headers=headers,
+                json={"version": 1, "parent_id": child["id"]},
+            )
+            assert cycle.status_code == 409 and cycle.json()["error"]["code"] == "folder_cycle"
+            stale = http.patch(branch_url, headers=headers, json={"version": 1, "name": "Устарело"})
+            assert stale.status_code == 409 and stale.json()["error"]["code"] == "version_conflict"
+            assert http.delete(branch_url, headers=headers).status_code == 409
+            assert (
+                another.post(
+                    folders, headers=member_headers, json={"name": "Запрещено"}
+                ).status_code
+                == 403
+            )
+            checked(
+                http.delete(child_url, headers=headers),
+                "delete",
+                "/v1/workspaces/{workspace_id}/folders/{folder_id}",
+                204,
+            )
             documents = workspace + "/documents"
             doc_pattern = "/v1/workspaces/{workspace_id}/documents"
             for payload, expected in ((b"", "empty_file"), (b"text\x00", "validation_error")):
@@ -334,7 +382,28 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                 if http.get(doc_url).json()["status"] == "ready":
                     break
             checked(http.get(workspace + "/documents"), "get", doc_pattern)
-            checked(http.get(doc_url), "get", doc_pattern + "/{document_id}")
+            current = checked(http.get(doc_url), "get", doc_pattern + "/{document_id}").json()
+            personal_folder = http.post(
+                workspace + "/folders", headers=headers, json={"name": "Проверка"}
+            )
+            assert personal_folder.status_code == 201
+            folder_id = personal_folder.json()["id"]
+            relocated = checked(
+                http.patch(
+                    doc_url,
+                    headers=headers,
+                    json={"version": current["version"], "folder_id": folder_id},
+                ),
+                "patch",
+                doc_pattern + "/{document_id}",
+            ).json()
+            assert relocated["folder_id"] == folder_id
+            filtered = http.get(documents, params={"folder_id": folder_id}).json()
+            assert [item["id"] for item in filtered["items"]] == [document]
+            restored = http.patch(
+                doc_url, headers=headers, json={"version": relocated["version"], "folder_id": None}
+            )
+            assert restored.status_code == 200 and restored.json()["folder_id"] is None
             downloaded = checked(
                 http.get(doc_url + "/original"), "get", doc_pattern + "/{document_id}/original"
             )

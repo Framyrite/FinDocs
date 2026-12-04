@@ -24,6 +24,8 @@ from app.api.v1.postgres import document_view, require_workspace, workspace_rout
 from app.api.v1.responses import (
     Document,
     DocumentPage,
+    Folder,
+    FolderList,
     InvitationCreated,
     InvitationList,
     InvitationPreview,
@@ -35,6 +37,7 @@ from app.api.v1.responses import (
 )
 from app.auth.alpha import digest, now, timestamp
 from app.domain.blobs import BlobKey, BlobStorage
+from app.domain.common import UNSET
 from app.domain.documents import DocumentLimits, DocumentQuery, NewDocument
 from app.domain.exceptions import BlobTooLarge, QuotaExceeded
 from app.repositories.uow import UnitOfWorkFactory
@@ -59,6 +62,29 @@ class WorkspaceVersion(BaseModel):
 
 class WorkspacePatch(WorkspaceCreate, WorkspaceVersion):
     pass
+
+
+class DocumentPatch(WorkspaceVersion):
+    filename: Annotated[TextValue, Field(min_length=1, max_length=255)] | None = None
+    folder_id: UUID | None = None
+
+
+class FolderCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: Annotated[TextValue, Field(min_length=1, max_length=100)]
+    parent_id: UUID | None = None
+
+
+class FolderPatch(WorkspaceVersion):
+    name: Annotated[TextValue, Field(min_length=1, max_length=100)] | None = None
+    parent_id: UUID | None = None
+
+
+def folder_name(raw: str) -> str:
+    name = workspace_name(raw)
+    if not name.isprintable() or "/" in name or chr(92) in name:
+        raise ApiError(422, "validation_error", "Некорректное имя папки.")
+    return name
 
 
 class InvitationCreate(BaseModel):
@@ -316,6 +342,77 @@ def build_pg_document_routes(
             uow.commit()
             return result
 
+    folders_path = "/workspaces/{workspace_id}/folders"
+
+    def folder_view(row):
+        return {
+            key: timestamp(row[key]) if key in ("created_at", "updated_at") else row[key]
+            for key in Folder.model_fields
+        }
+
+    @router.get(
+        folders_path,
+        operation_id="listFolders",
+        response_model=FolderList,
+        responses=errors(401, 404),
+    )
+    def list_folders(request: Request, workspace_id: UUID):
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            require_workspace(uow, user, workspace_id)
+            return {"items": [folder_view(row) for row in uow.folders.list(workspace_id)]}
+
+    @router.post(
+        folders_path,
+        operation_id="createFolder",
+        status_code=201,
+        response_model=Folder,
+        responses=errors(401, 403, 404, 409, 422),
+    )
+    def create_folder(request: Request, workspace_id: UUID, body: FolderCreate):
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            ctx = require_workspace(uow, user, workspace_id, action="folder.write")
+            row = uow.folders.create(ctx, uuid4(), folder_name(body.name), body.parent_id)
+            uow.commit()
+            return folder_view(row)
+
+    @router.patch(
+        folders_path + "/{folder_id}",
+        operation_id="updateFolder",
+        response_model=Folder,
+        responses=errors(401, 403, 404, 409, 422),
+    )
+    def update_folder(request: Request, workspace_id: UUID, folder_id: UUID, body: FolderPatch):
+        fields = body.model_fields_set
+        if fields == {"version"} or ("name" in fields and body.name is None):
+            raise ApiError(422, "validation_error", "Укажи изменения папки.")
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            ctx = require_workspace(uow, user, workspace_id, action="folder.write")
+            row = uow.folders.update(
+                ctx,
+                folder_id,
+                body.version,
+                name=folder_name(body.name) if body.name else None,
+                parent=body.parent_id if "parent_id" in fields else UNSET,
+            )
+            uow.commit()
+            return folder_view(row)
+
+    @router.delete(
+        folders_path + "/{folder_id}",
+        operation_id="deleteFolder",
+        status_code=204,
+        responses=errors(401, 403, 404, 409),
+    )
+    def delete_folder(request: Request, workspace_id: UUID, folder_id: UUID):
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            ctx = require_workspace(uow, user, workspace_id, action="folder.write")
+            uow.folders.delete(ctx, folder_id)
+            uow.commit()
+
     @router.get(
         path,
         operation_id="listDocuments",
@@ -337,8 +434,6 @@ def build_pg_document_routes(
         order: Literal["asc", "desc"] = "desc",
     ):
         user = request.state.session.user_id
-        if folder_id not in (None, "root"):
-            raise ApiError(422, "validation_error", "Папки пока недоступны.")
         dates = (created_from, created_to)
         if any(value is not None and value.utcoffset() is None for value in dates):
             raise ApiError(422, "validation_error", "Укажи часовой пояс.")
@@ -350,6 +445,8 @@ def build_pg_document_routes(
         )
         with factory.begin(user) as uow:
             ctx = require_workspace(uow, user, workspace_id)
+            if isinstance(folder_id, UUID):
+                uow.folders.get(workspace_id, folder_id)
             result = uow.documents.list(ctx, query)
         return {
             "items": [document_view(row, ctx) for row in result.items],
@@ -359,7 +456,7 @@ def build_pg_document_routes(
             else None,
         }
 
-    def persist_upload(user, workspace, name, file, request_id):
+    def persist_upload(user, workspace, name, file, request_id, folder_id=None):
         prefix = file.read(8192)
         if not prefix:
             raise ApiError(422, "empty_file", "Файл пуст.")
@@ -369,6 +466,8 @@ def build_pg_document_routes(
         key = BlobKey(workspace, document_id, "original")
         with factory.begin(user) as uow:
             require_workspace(uow, user, workspace, action="document.write")
+            if folder_id is not None:
+                uow.folders.get(workspace, folder_id)
             uow.blobs.reserve(uow, key, workspace, timedelta(hours=1))
             uow.commit()
         try:
@@ -384,7 +483,7 @@ def build_pg_document_routes(
                 ctx = require_workspace(uow, user, workspace, action="document.write")
                 record = uow.documents.create(
                     ctx,
-                    NewDocument(document_id, workspace, None, user, name, "txt", info),
+                    NewDocument(document_id, workspace, folder_id, user, name, "txt", info),
                     limits,
                 )
                 uow.audit.add(
@@ -421,8 +520,6 @@ def build_pg_document_routes(
         file: Annotated[UploadFile, File()],
         folder_id: Annotated[UUID | None, Form()] = None,
     ):
-        if folder_id is not None:
-            raise ApiError(422, "validation_error", "Папки пока недоступны.")
         name = unicodedata.normalize("NFC", (file.filename or "").strip())
         if not 1 <= len(name) <= 255 or not name.isprintable() or "/" in name or "\\" in name:
             raise ApiError(422, "validation_error", "Некорректное имя файла.")
@@ -437,6 +534,7 @@ def build_pg_document_routes(
             name,
             file.file,
             request.state.request_id,
+            folder_id,
         )
 
     @router.get(
@@ -450,6 +548,36 @@ def build_pg_document_routes(
         with factory.begin(user) as uow:
             ctx = require_workspace(uow, user, workspace_id)
             return document_view(uow.documents.get(ctx, document_id), ctx)
+
+    @router.patch(
+        path + "/{document_id}",
+        operation_id="updateDocument",
+        response_model=Document,
+        responses=errors(401, 403, 404, 409, 422),
+    )
+    def update_document(
+        request: Request, workspace_id: UUID, document_id: UUID, body: DocumentPatch
+    ):
+        fields = body.model_fields_set
+        if fields == {"version"} or ("filename" in fields and body.filename is None):
+            raise ApiError(422, "validation_error", "Укажи изменения документа.")
+        filename = UNSET
+        if body.filename is not None:
+            filename = unicodedata.normalize("NFC", body.filename.strip())
+            if not 1 <= len(filename) <= 255 or not filename.isprintable():
+                raise ApiError(422, "validation_error", "Некорректное имя файла.")
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            ctx = require_workspace(uow, user, workspace_id, action="document.write")
+            row = uow.documents.update(
+                ctx,
+                document_id,
+                body.version,
+                filename=filename,
+                folder_id=body.folder_id if "folder_id" in fields else UNSET,
+            )
+            uow.commit()
+            return document_view(row, ctx)
 
     @router.delete(
         path + "/{document_id}",

@@ -53,13 +53,14 @@ def require_workspace(
         raise ApiError(404, "workspace_not_found", "Пространство не найдено.")
     row = rows[0]
     role, status = row["my_role"], row["status"]
-    if action in ("document.write", "document.delete") and role == "viewer":
+    if action in ("document.write", "document.delete", "folder.write") and role == "viewer":
         raise ApiError(403, "forbidden", "Недостаточно прав.")
     if action in ("workspace.rename", "workspace.archive", "invitation.manage") and role != "owner":
         raise ApiError(403, "forbidden", "Недостаточно прав.")
     if status == "archived" and action in (
         "document.write",
         "document.delete",
+        "folder.write",
         "workspace.rename",
         "chat.write",
         "chat.ask",
@@ -76,9 +77,14 @@ WORKSPACE_ACTIONS = {
     "updateWorkspace": "workspace.rename",
     "archiveWorkspace": "workspace.archive",
     "unarchiveWorkspace": "workspace.archive",
+    "listFolders": "folder.read",
+    "createFolder": "folder.write",
+    "updateFolder": "folder.write",
+    "deleteFolder": "folder.write",
     "listDocuments": "document.read",
     "uploadDocument": "document.write",
     "getDocument": "document.read",
+    "updateDocument": "document.write",
     "deleteDocument": "document.delete",
     "getDocumentPreview": "document.read",
     "listPreviewBlocks": "document.read",
