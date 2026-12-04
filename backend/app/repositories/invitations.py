@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import text
@@ -25,10 +25,12 @@ class PgInvitationRepository:
         token_hash: bytes,
         role: str,
         invited_by: UUID,
-        expires_at: datetime,
+        expires_at: datetime | timedelta,
     ) -> UUID:
         if len(token_hash) != 32 or role not in ("viewer", "editor"):
             raise ValueError("Invalid invitation")
+        if isinstance(expires_at, timedelta):
+            expires_at = self._conn.execute(text("SELECT now()")).scalar_one() + expires_at
         params = {
             "id": invitation_id,
             "ws": workspace_id,
@@ -42,8 +44,10 @@ class PgInvitationRepository:
         ).one_or_none()
         if workspace is None:
             raise NotFound("workspace_not_found")
-        if workspace.kind != "shared" or workspace.status != "active":
-            raise ConflictError("workspace_inactive")
+        if workspace.kind != "shared":
+            raise ConflictError("personal_workspace")
+        if workspace.status != "active":
+            raise ConflictError("workspace_archived")
         valid = self._conn.execute(
             text("SELECT :expires > now() AND :expires <= now() + interval '7 days'"), params
         ).scalar_one()
@@ -71,7 +75,10 @@ class PgInvitationRepository:
             translate_db_error(exc)
         return invitation_id
 
-    def list(self, workspace_id: UUID):
+    def list_active(self, workspace_id: UUID):
+        return self.list(workspace_id, active_only=True)
+
+    def list(self, workspace_id: UUID, *, active_only: bool = False):
         rows = self._conn.execute(
             text("""
                 SELECT i.id, i.role, i.invited_by, i.created_at, i.expires_at, i.accepted_by,
@@ -82,9 +89,10 @@ class PgInvitationRepository:
                 JOIN findocs.workspaces w ON w.id = i.workspace_id
                 WHERE i.workspace_id = :ws AND w.kind = 'shared'
                   AND w.status IN ('active', 'archived')
+                  AND (NOT :active OR (i.status = 'pending' AND i.expires_at > now()))
                 ORDER BY i.created_at DESC, i.id DESC
             """),
-            {"ws": workspace_id},
+            {"ws": workspace_id, "active": active_only},
         ).mappings()
         return [dict(row) for row in rows]
 

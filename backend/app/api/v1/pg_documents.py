@@ -2,6 +2,7 @@
 
 import hashlib
 import logging
+import secrets
 import unicodedata
 from datetime import datetime, timedelta
 from typing import Annotated, Literal
@@ -15,7 +16,7 @@ from pydantic.json_schema import SkipJsonSchema
 from starlette.concurrency import run_in_threadpool
 
 from app.api.alpha_http import ApiError
-from app.api.v1.auth import TextValue
+from app.api.v1.auth import TextValue, network
 from app.api.v1.cursors import CursorBinding, CursorKey, decode_cursor, encode_cursor
 from app.api.v1.documents_http import MAX_TXT_BYTES, original_range, txt_too_large
 from app.api.v1.memory_documents import Status
@@ -23,13 +24,16 @@ from app.api.v1.postgres import document_view, require_workspace, workspace_rout
 from app.api.v1.responses import (
     Document,
     DocumentPage,
+    InvitationCreated,
+    InvitationList,
+    InvitationPreview,
     PreviewBlockPage,
     PreviewInfo,
     Workspace,
     WorkspaceList,
     errors,
 )
-from app.auth.alpha import now, timestamp
+from app.auth.alpha import digest, now, timestamp
 from app.domain.blobs import BlobKey, BlobStorage
 from app.domain.documents import DocumentLimits, DocumentQuery, NewDocument
 from app.domain.exceptions import BlobTooLarge, QuotaExceeded
@@ -57,6 +61,17 @@ class WorkspacePatch(WorkspaceCreate, WorkspaceVersion):
     pass
 
 
+class InvitationCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    role: Literal["editor", "viewer"]
+    expires_in_days: Annotated[int, Field(ge=1, le=7)] = 7
+
+
+class InvitationToken(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    token: Annotated[str, Field(min_length=43, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")]
+
+
 def workspace_name(value: str) -> str:
     name = unicodedata.normalize("NFC", value.strip())
     if not name or len(name) > 100:
@@ -70,6 +85,9 @@ def build_pg_document_routes(
     limits: DocumentLimits,
     secret: bytes,
     upload_preflight,
+    *,
+    invitation_throttle=None,
+    allowed_origins: tuple[str, ...] = (),
 ) -> APIRouter:
     router = APIRouter(route_class=workspace_route(factory, upload_preflight))
     path = "/workspaces/{workspace_id}/documents"
@@ -180,6 +198,123 @@ def build_pg_document_routes(
     )
     def unarchive_workspace(request: Request, workspace_id: UUID, body: WorkspaceVersion):
         return change_archive(request, workspace_id, body.version, False)
+
+    invitations_path = "/workspaces/{workspace_id}/invitations"
+
+    def invitation_view(uow, row):
+        inviter = uow.users.get_by_id(row["invited_by"]) if row["invited_by"] else None
+        return {
+            "id": row["id"],
+            "role": row["role"],
+            "status": row["status"],
+            "invited_by": {
+                "id": inviter.id,
+                "display_name": inviter.display_name,
+                "deleted": inviter.status == "deleted",
+            }
+            if inviter
+            else None,
+            "created_at": timestamp(row["created_at"]),
+            "expires_at": timestamp(row["expires_at"]),
+        }
+
+    @router.get(
+        invitations_path,
+        operation_id="listInvitations",
+        response_model=InvitationList,
+        responses=errors(401, 403, 404),
+    )
+    def list_invitations(request: Request, workspace_id: UUID):
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            ctx = require_workspace(uow, user, workspace_id, action="invitation.manage")
+            if ctx.workspace_status != "active":
+                raise ApiError(404, "workspace_not_found", "Пространство не найдено.")
+            return {
+                "items": [
+                    invitation_view(uow, row) for row in uow.invitations.list_active(workspace_id)
+                ]
+            }
+
+    @router.post(
+        invitations_path,
+        operation_id="createInvitation",
+        status_code=201,
+        response_model=InvitationCreated,
+        responses=errors(401, 403, 404, 409, 422),
+    )
+    def create_invitation(request: Request, workspace_id: UUID, body: InvitationCreate):
+        user = request.state.session.user_id
+        origin = request.headers.get("origin")
+        if origin not in allowed_origins:
+            raise ApiError(403, "forbidden", "Недопустимый origin.")
+        token = secrets.token_urlsafe(32)
+        with factory.begin(user) as uow:
+            ctx = require_workspace(uow, user, workspace_id, action="invitation.manage")
+            if ctx.workspace_status != "active":
+                raise ApiError(409, "workspace_archived", "Пространство в архиве.")
+            invitation_id = uow.invitations.create(
+                invitation_id=uuid4(),
+                workspace_id=workspace_id,
+                token_hash=digest(token),
+                role=body.role,
+                invited_by=user,
+                expires_at=timedelta(days=body.expires_in_days),
+            )
+            row = next(
+                row
+                for row in uow.invitations.list_active(workspace_id)
+                if row["id"] == invitation_id
+            )
+            result = invitation_view(uow, row)
+            uow.commit()
+        return result | {"invite_url": f"{origin}/invite#token={token}"}
+
+    @router.delete(
+        invitations_path + "/{invitation_id}",
+        operation_id="revokeInvitation",
+        status_code=204,
+        responses=errors(401, 403, 404),
+    )
+    def revoke_invitation(request: Request, workspace_id: UUID, invitation_id: UUID):
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            require_workspace(uow, user, workspace_id, action="invitation.manage")
+            uow.invitations.revoke(workspace_id, invitation_id)
+            uow.commit()
+
+    def throttle_invitation(request: Request):
+        if invitation_throttle is None:
+            raise ApiError(503, "service_unavailable", "Сервис недоступен.")
+        invitation_throttle(f"token:ip:{network(request)}", 20, 3600)
+        invitation_throttle(f"invite:user:{request.state.session.user_id}", 20, 3600)
+
+    @router.post(
+        "/invitations/lookup",
+        operation_id="lookupInvitation",
+        response_model=InvitationPreview,
+        responses=errors(401, 403, 404, 429),
+    )
+    def lookup_invitation(request: Request, body: InvitationToken):
+        throttle_invitation(request)
+        with factory.begin(request.state.session.user_id) as uow:
+            row = uow.invitations.lookup(digest(body.token))
+            return row | {"expires_at": timestamp(row["expires_at"])}
+
+    @router.post(
+        "/invitations/accept",
+        operation_id="acceptInvitation",
+        response_model=Workspace,
+        responses=errors(401, 403, 404, 409, 429),
+    )
+    def accept_invitation(request: Request, body: InvitationToken):
+        throttle_invitation(request)
+        user = request.state.session.user_id
+        with factory.begin(user) as uow:
+            workspace_id = uow.invitations.accept(digest(body.token))
+            result = workspace_view(workspace_rows(uow, user, workspace_id)[0])
+            uow.commit()
+            return result
 
     @router.get(
         path,

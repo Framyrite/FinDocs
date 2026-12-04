@@ -122,6 +122,29 @@ class UserRef(ApiResponse):
     deleted: bool
 
 
+class Invitation(ApiResponse):
+    id: UUID
+    role: Literal["editor", "viewer"]
+    status: Literal["pending", "accepted", "revoked", "expired"]
+    invited_by: UserRef | None
+    created_at: Timestamp
+    expires_at: Timestamp
+
+
+class InvitationCreated(Invitation):
+    invite_url: str
+
+
+class InvitationList(ApiResponse):
+    items: Annotated[list[Invitation], Field(max_length=50)]
+
+
+class InvitationPreview(ApiResponse):
+    workspace_name: str
+    role: Literal["editor", "viewer"]
+    expires_at: Timestamp
+
+
 class UnreadablePages(ApiResponse):
     code: Literal["pages_without_text"]
     pages: Annotated[list[Positive], Field(max_length=1000)]

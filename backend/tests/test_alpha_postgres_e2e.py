@@ -221,6 +221,51 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                 "/v1/workspaces/{workspace_id}",
             ).json()
             assert renamed["name"] == "Проект" and renamed["version"] == 4
+            invite_url = shared_url + "/invitations"
+            invitation = checked(
+                http.post(invite_url, headers=headers, json={"role": "viewer"}),
+                "post",
+                "/v1/workspaces/{workspace_id}/invitations",
+                201,
+            ).json()
+            token = invitation["invite_url"].split("#token=", 1)[1]
+            listed = checked(
+                http.get(invite_url), "get", "/v1/workspaces/{workspace_id}/invitations"
+            ).json()
+            assert [item["id"] for item in listed["items"]] == [invitation["id"]]
+            assert token not in str(listed)
+            member_headers = origin | {"x-csrf-token": another.cookies.get(CSRF_COOKIE)}
+            checked(
+                another.post(
+                    "/api/v1/invitations/lookup", headers=member_headers, json={"token": token}
+                ),
+                "post",
+                "/v1/invitations/lookup",
+            )
+            accepted = checked(
+                another.post(
+                    "/api/v1/invitations/accept", headers=member_headers, json={"token": token}
+                ),
+                "post",
+                "/v1/invitations/accept",
+            ).json()
+            assert accepted["my_role"] == "viewer"
+            assert accepted["member_count"] == 2
+            assert another.get(invite_url).status_code == 403
+            assert (
+                another.post(
+                    shared_url + "/documents",
+                    headers=member_headers,
+                    files={"file": ("viewer.txt", b"test")},
+                ).status_code
+                == 403
+            )
+            assert (
+                another.post(
+                    "/api/v1/invitations/accept", headers=member_headers, json={"token": token}
+                ).status_code
+                == 404
+            )
             documents = workspace + "/documents"
             doc_pattern = "/v1/workspaces/{workspace_id}/documents"
             for payload, expected in ((b"", "empty_file"), (b"text\x00", "validation_error")):

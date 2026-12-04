@@ -55,7 +55,7 @@ def require_workspace(
     role, status = row["my_role"], row["status"]
     if action in ("document.write", "document.delete") and role == "viewer":
         raise ApiError(403, "forbidden", "Недостаточно прав.")
-    if action in ("workspace.rename", "workspace.archive") and role != "owner":
+    if action in ("workspace.rename", "workspace.archive", "invitation.manage") and role != "owner":
         raise ApiError(403, "forbidden", "Недостаточно прав.")
     if status == "archived" and action in (
         "document.write",
@@ -70,6 +70,9 @@ def require_workspace(
 
 WORKSPACE_ACTIONS = {
     "getWorkspace": "workspace.read",
+    "listInvitations": "invitation.manage",
+    "createInvitation": "invitation.manage",
+    "revokeInvitation": "invitation.manage",
     "updateWorkspace": "workspace.rename",
     "archiveWorkspace": "workspace.archive",
     "unarchiveWorkspace": "workspace.archive",

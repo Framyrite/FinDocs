@@ -131,7 +131,15 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
         local_legacy_guard=(guard if config.auth_mode == "legacy_single_user" else None),
         routes=(
             *((build_pg_auth_routes(auth),) if config.auth_mode == "accounts" else ()),
-            build_pg_document_routes(factory, storage, limits, secret, upload_preflight),
+            build_pg_document_routes(
+                factory,
+                storage,
+                limits,
+                secret,
+                upload_preflight,
+                invitation_throttle=auth.throttle,
+                allowed_origins=config.allowed_origins,
+            ),
             build_pg_chat_routes(factory, storage, llm, secret, config.llm_max_concurrency),
         ),
     )
