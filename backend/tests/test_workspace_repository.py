@@ -191,3 +191,35 @@ def test_rename_workspace_checks_version_and_visibility(uow_factory: UnitOfWorkF
     with pytest.raises(ConflictError) as error, uow_factory.begin(owner) as uow:
         uow.workspaces.rename(workspace_id=workspace_id, version=2, name="Архив")
     assert error.value.code == "workspace_archived"
+
+
+def test_invitation_lookup_accept_and_reuse(uow_factory: UnitOfWorkFactory) -> None:
+    import hashlib
+
+    owner, member, workspace_id = _user(uow_factory), _user(uow_factory), uuid4()
+    token_hash = hashlib.sha256(uuid4().bytes).digest()
+    with uow_factory.begin(owner) as uow:
+        uow.workspaces.create_shared(workspace_id=workspace_id, owner_id=owner, name="Команда")
+        uow.conn.execute(
+            text(
+                "INSERT INTO findocs.workspace_invitations "
+                "(id, workspace_id, token_hash, role, invited_by, expires_at) "
+                "VALUES (:id, :ws, :token, 'viewer', :owner, now() + interval '1 day')"
+            ),
+            {"id": uuid4(), "ws": workspace_id, "token": token_hash, "owner": owner},
+        )
+        uow.commit()
+    with uow_factory.begin(member) as uow:
+        assert uow.invitations.lookup(token_hash)["role"] == "viewer"
+        assert uow.invitations.accept(token_hash) == workspace_id
+        uow.commit()
+    with pytest.raises(NotFound), uow_factory.begin(member) as uow:
+        uow.invitations.accept(token_hash)
+    with uow_factory.begin(member) as uow:
+        role = uow.conn.execute(
+            text(
+                "SELECT role FROM findocs.workspace_members WHERE workspace_id=:ws AND user_id=:uid"
+            ),
+            {"ws": workspace_id, "uid": member},
+        ).scalar_one()
+        assert role == "viewer"

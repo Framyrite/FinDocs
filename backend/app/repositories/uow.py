@@ -17,6 +17,7 @@ from app.repositories.blobs import PgBlobRecordRepository
 from app.repositories.chats import PgChatRepository
 from app.repositories.documents import PgDocumentRepository
 from app.repositories.gc import PgAuditRepository, PgDeletionJournalRepository
+from app.repositories.invitations import PgInvitationRepository
 from app.repositories.jobs import PgJobRepository
 from app.repositories.preview import PgPreviewRepository
 from app.repositories.processing import PgProcessingRepository
@@ -31,6 +32,7 @@ class UnitOfWork:
         self.conn = conn
         self.users = PgUserRepository(conn)
         self.workspaces = PgWorkspaceRepository(conn)
+        self.invitations = PgInvitationRepository(conn)
         self.sessions = PgSessionRepository(conn)
         self.tokens = PgTokenRepository(conn)
         self.throttle = PgThrottleRepository(conn)
