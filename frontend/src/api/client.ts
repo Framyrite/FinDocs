@@ -181,11 +181,14 @@ export async function request<T>(
 
     metadata.retryAfterSeconds = readRetryAfter(response, metadata.details);
 
-    // Ошибка гостевого входа не означает потерю существующей сессии.
-    // Отменённый старый запрос также не должен очищать новую сессию.
+    // Никаких автоматических повторов: решение принимает соответствующий UI.
+    // Потерю сессии определяет код ошибки, а не любой HTTP 401.
+    // invalid_credentials остаётся ошибкой конкретной операции.
     if (
       isV1 &&
       response.status === 401 &&
+      (metadata.code === "unauthenticated" ||
+        metadata.code === "session_expired") &&
       !GUEST_POST_PATHS.has(path) &&
       !options.signal?.aborted
     ) {
