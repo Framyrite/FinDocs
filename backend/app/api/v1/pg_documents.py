@@ -387,9 +387,15 @@ def build_pg_document_routes(
 
         def transfer():
             with factory.begin(user) as uow:
+                uow.workspaces.lock_transfer_users(workspace_id, body.new_owner_id)
                 fresh = auth.lock_user(uow, user)
-                if fresh is None or fresh.password_hash != account.password_hash:
+                if (
+                    fresh is None
+                    or fresh.status != "active"
+                    or fresh.password_hash != account.password_hash
+                ):
                     raise ApiError(401, "invalid_credentials", "Подтверди пароль.")
+                require_workspace(uow, user, workspace_id, action="workspace.transfer")
                 uow.workspaces.transfer_versioned(workspace_id, body.new_owner_id, body.version)
                 result = workspace_view(workspace_rows(uow, user, workspace_id)[0])
                 uow.commit()

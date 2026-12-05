@@ -53,7 +53,7 @@ class PgWorkspaceRepository:
     def transfer_ownership(self, *, workspace_id: UUID, new_owner_id: UUID) -> None:
         """Передать владение существующему участнику через защищённую SQL-функцию."""
         try:
-            self._lock_membership_user(workspace_id, new_owner_id)
+            self.lock_transfer_users(workspace_id, new_owner_id)
             self._conn.execute(
                 text("SELECT findocs.app_transfer_ownership(:workspace_id, :new_owner_id)"),
                 {"workspace_id": workspace_id, "new_owner_id": new_owner_id},
@@ -235,6 +235,22 @@ class PgWorkspaceRepository:
             {"workspace": workspace_id, "user": user_id},
         )
 
+    def lock_transfer_users(self, workspace_id: UUID, new_owner_id: UUID) -> None:
+        """Lock both participants in a consistent order before locking the workspace."""
+        current_user = self._conn.execute(
+            text("SELECT findocs.app_current_user_id()")
+        ).scalar_one_or_none()
+        if current_user is None:
+            return
+        for user_id in sorted({current_user, new_owner_id}):
+            if user_id == current_user:
+                self._conn.execute(
+                    text("SELECT id FROM findocs.users WHERE id = :user FOR UPDATE"),
+                    {"user": user_id},
+                )
+            else:
+                self._lock_membership_user(workspace_id, user_id)
+
     def change_member_role(self, workspace_id: UUID, user_id: UUID, role: str):
         self._lock_membership_user(workspace_id, user_id)
         self.lock_shared_owner(workspace_id)
@@ -285,7 +301,7 @@ class PgWorkspaceRepository:
         )
 
     def transfer_versioned(self, workspace_id: UUID, new_owner_id: UUID, version: int):
-        self._lock_membership_user(workspace_id, new_owner_id)
+        self.lock_transfer_users(workspace_id, new_owner_id)
         row = self.lock_shared_owner(workspace_id)
         if row.version != version:
             raise VersionConflict(current_version=row.version)

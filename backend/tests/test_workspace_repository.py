@@ -458,3 +458,63 @@ def test_create_and_accept_share_workspace_limit(uow_factory: UnitOfWorkFactory)
     assert sorted(results.values()) == ["limit", "ok"]
     with uow_factory.begin(inviter) as uow:
         assert len(uow.invitations.list_active(ws)) == (results["accept"] == "limit")
+
+
+def test_concurrent_reciprocal_ownership_transfers(uow_factory: UnitOfWorkFactory) -> None:
+    from threading import Lock, get_ident
+
+    from sqlalchemy import event
+
+    first, second = _user(uow_factory), _user(uow_factory)
+    first_ws, second_ws = uuid4(), uuid4()
+    for owner, member, workspace in ((first, second, first_ws), (second, first, second_ws)):
+        with uow_factory.begin(owner) as uow:
+            uow.workspaces.create_shared(workspace_id=workspace, owner_id=owner, name="Reciprocal")
+            uow.conn.execute(
+                text(
+                    "INSERT INTO findocs.workspace_members (workspace_id, user_id, role) "
+                    "VALUES (:ws, :user, 'editor')"
+                ),
+                {"ws": workspace, "user": member},
+            )
+            uow.commit()
+    barrier = Barrier(2)
+    observed = {}
+    guard = Lock()
+
+    def record_first_lock(_conn, _cursor, statement, params, _context, _executemany):
+        if "findocs.lock_membership_user" not in statement and not (
+            "FROM findocs.users WHERE id" in statement and "FOR UPDATE" in statement
+        ):
+            return
+        with guard:
+            observed.setdefault(get_ident(), params["user"])
+
+    def transfer(args):
+        owner, target, workspace = args
+        with uow_factory.begin(owner) as uow:
+            barrier.wait(timeout=10)
+            uow.workspaces.lock_transfer_users(workspace, target)
+            uow.conn.execute(
+                text("SELECT id FROM findocs.users WHERE id = :user FOR UPDATE"), {"user": owner}
+            )
+            uow.workspaces.transfer_versioned(workspace, target, 1)
+            uow.commit()
+
+    engine = uow_factory._app_engine
+    event.listen(engine, "before_cursor_execute", record_first_lock)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [
+                pool.submit(transfer, args)
+                for args in ((first, second, first_ws), (second, first, second_ws))
+            ]
+            for future in futures:
+                future.result(timeout=15)
+    finally:
+        event.remove(engine, "before_cursor_execute", record_first_lock)
+    assert len(observed) == 2
+    assert set(observed.values()) == {min(first, second)}
+    for owner, workspace in ((second, first_ws), (first, second_ws)):
+        with uow_factory.begin(owner) as uow:
+            assert uow.workspaces.members(workspace, user_id=owner)[0]["role"] == "owner"
