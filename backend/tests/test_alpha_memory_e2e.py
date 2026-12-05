@@ -235,3 +235,21 @@ def test_memory_question_with_filler_terms_finds_source():
         assert answer["status"] == "answered"
         (source,) = answer["sources"]
         assert source["quote"] == text[source["start_char"] : source["end_char"]]
+
+
+def test_memory_registration_uses_configured_password_blocklist(tmp_path):
+    blocklist = tmp_path / "blocklist.txt"
+    blocklist.write_text("long-compromised-password\n", encoding="utf-8")
+    app = create_memory_app(AlphaSettings(_env_file=None, env="test", password_blocklist=blocklist))
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "person@example.test",
+                "display_name": "Test",
+                "password": "long-compromised-password",
+            },
+            headers={"origin": ORIGIN},
+        )
+    assert response.status_code == 422
+    assert response.json()["error"]["details"]["reason"] == "compromised"

@@ -18,6 +18,25 @@ def configure_alpha_openapi(app: FastAPI, *, accounts: bool) -> None:
             "name": SESSION_COOKIE,
         }
         spec["security"] = [{"session": []}]
+        for path, methods in spec.get("paths", {}).items():
+            if not path.startswith("/api/v1/"):
+                continue
+            for method in ("post", "put", "patch"):
+                if method not in methods:
+                    continue
+                responses = methods[method].setdefault("responses", {})
+                for status in ("413", "415"):
+                    responses.setdefault(
+                        status,
+                        {
+                            "description": "Тело запроса отклонено",
+                            "content": {
+                                "application/json": {
+                                    "schema": {"$ref": "#/components/schemas/ErrorResponse"}
+                                }
+                            },
+                        },
+                    )
         return spec
 
     app.openapi = openapi

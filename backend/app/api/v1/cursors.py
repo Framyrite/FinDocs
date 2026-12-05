@@ -10,15 +10,10 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from app.api.alpha_http import ApiError
+from app.domain.common import CursorKey
 
 CURSOR_TTL = timedelta(hours=24)
 MAX_TOKEN_LENGTH = 4096
-
-
-@dataclass(frozen=True, slots=True)
-class CursorKey:
-    sort_value: str | int | datetime
-    id: UUID
 
 
 @dataclass(frozen=True, slots=True)

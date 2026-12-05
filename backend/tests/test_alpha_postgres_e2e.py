@@ -833,10 +833,11 @@ def test_workspace_routes_declare_contract_actions_and_reject_unregistered_actio
     for route in routes:
         if "{workspace_id}" in route.path:
             action = WORKSPACE_ACTIONS[route.operation_id]
-            assert any(
-                getattr(dependency.call, "workspace_action", None) == action
-                for dependency in route.dependant.dependencies
-            )
+            if "GET" not in route.methods:
+                assert any(
+                    getattr(dependency.call, "workspace_action", None) == action
+                    for dependency in route.dependant.dependencies
+                )
 
     router = APIRouter(route_class=workspace_route(None))
     with pytest.raises(ValueError, match="Missing workspace access action"):

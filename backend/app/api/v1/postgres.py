@@ -5,13 +5,10 @@ from uuid import UUID
 
 from fastapi import Depends, Request
 from fastapi.routing import APIRoute
-from sqlalchemy import text
 
-from app.api.alpha_http import ApiError
 from app.auth.alpha import timestamp
-from app.domain.common import AccessContext
 from app.domain.documents import DocumentRecord
-from app.repositories.uow import UnitOfWork
+from app.services.workspace_access import require_workspace
 
 ERROR_MESSAGES = {
     "document_corrupted": "Файл повреждён или не читается.",
@@ -21,29 +18,6 @@ ERROR_MESSAGES = {
     "processing_timeout": "Обработка заняла слишком много времени.",
     "processing_failed": "Не удалось обработать документ. Попробуйте позже.",
 }
-
-
-def workspace_rows(uow: UnitOfWork, user: UUID, workspace_id: UUID | None = None):
-    return (
-        uow.conn.execute(
-            text("""
-            SELECT w.*, u.document_count, u.storage_bytes
-            FROM findocs.workspaces w
-            JOIN findocs.workspace_usage u ON u.workspace_id = w.id
-            WHERE w.personal_owner_id = :user AND w.kind = 'personal'
-              AND w.status = 'active' AND (CAST(:ws AS uuid) IS NULL OR w.id = :ws)
-            """),
-            {"user": user, "ws": workspace_id},
-        )
-        .mappings()
-        .all()
-    )
-
-
-def require_workspace(uow: UnitOfWork, user: UUID, workspace_id: UUID) -> AccessContext:
-    if not workspace_rows(uow, user, workspace_id):
-        raise ApiError(404, "workspace_not_found", "Пространство не найдено.")
-    return AccessContext(user, workspace_id, "owner", "active")
 
 
 WORKSPACE_ACTIONS = {
@@ -89,9 +63,21 @@ def workspace_route(factory, upload_preflight=None):
                         require_workspace(uow, request.state.session.user_id, workspace_id)
 
                 check_access.workspace_action = action
-                kwargs["dependencies"] = list(kwargs.get("dependencies") or []) + [
-                    Depends(check_access)
-                ]
+                # Read handlers check access in the same transaction as the read.
+                # Mutations retain the preflight until their service has validated its input.
+                if operation not in {
+                    "getWorkspace",
+                    "listDocuments",
+                    "getDocument",
+                    "downloadOriginal",
+                    "listChats",
+                    "getChat",
+                    "listMessages",
+                    "getSource",
+                }:
+                    kwargs["dependencies"] = list(kwargs.get("dependencies") or []) + [
+                        Depends(check_access)
+                    ]
                 kwargs["openapi_extra"] = dict(kwargs.get("openapi_extra") or {}) | {
                     "x-rbac-action": action
                 }

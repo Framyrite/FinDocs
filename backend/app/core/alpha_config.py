@@ -55,6 +55,8 @@ class AlphaSettings(Settings):
 
     @model_validator(mode="after")
     def validate_environment(self) -> "AlphaSettings":
+        if self.max_txt_size_mb != 10:
+            raise ValueError("Alpha поддерживает только FINDOCS_MAX_TXT_SIZE_MB=10.")
         if self.auth_mode == "legacy_single_user" and self.trusted_proxies:
             raise ValueError("Legacy запускается напрямую без trusted_proxies.")
         if self.env == "stand" and self.auth_mode == "legacy_single_user":

@@ -3,10 +3,10 @@
 import hashlib
 import logging
 import unicodedata
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Annotated, Literal
 from urllib.parse import quote
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
@@ -17,14 +17,16 @@ from app.api.alpha_http import ApiError
 from app.api.v1.auth import TextValue
 from app.api.v1.cursors import CursorBinding, decode_cursor, encode_cursor
 from app.api.v1.documents_http import MAX_TXT_BYTES, original_range, txt_too_large
-from app.api.v1.memory_documents import Status
-from app.api.v1.postgres import document_view, require_workspace, workspace_route, workspace_rows
+from app.api.v1.postgres import document_view, workspace_route
 from app.api.v1.responses import Document, DocumentPage, Workspace, WorkspaceList, errors
 from app.auth.alpha import now, timestamp
 from app.domain.blobs import BlobKey, BlobStorage
-from app.domain.documents import DocumentLimits, DocumentQuery, NewDocument
-from app.domain.exceptions import BlobTooLarge, QuotaExceeded
+from app.domain.common import DocumentStatus
+from app.domain.documents import DocumentLimits, DocumentQuery
 from app.repositories.uow import UnitOfWorkFactory
+from app.repositories.workspace_access import workspace_rows
+from app.services.document_upload import persist_upload
+from app.services.workspace_access import require_workspace
 
 logger = logging.getLogger(__name__)
 BINARY_CONTENT = {
@@ -102,7 +104,7 @@ def build_pg_document_routes(
         limit: int = Query(50, ge=1, le=100),
         cursor: str | None = None,
         q: Annotated[TextValue | None, Query(min_length=1, max_length=100)] = None,
-        status: Status | SkipJsonSchema[None] = None,
+        status: DocumentStatus | SkipJsonSchema[None] = None,
         format: Literal["txt", "pdf", "docx"] | SkipJsonSchema[None] = None,
         folder_id: UUID | Literal["root"] | None = None,
         created_from: datetime | None = None,
@@ -133,55 +135,6 @@ def build_pg_document_routes(
             else None,
         }
 
-    def persist_upload(user, workspace, name, file, request_id):
-        prefix = file.read(8192)
-        if not prefix:
-            raise ApiError(422, "empty_file", "Файл пуст.")
-        if b"\0" in prefix:
-            raise ApiError(422, "validation_error", "TXT-файл содержит двоичные данные.")
-        document_id = uuid4()
-        key = BlobKey(workspace, document_id, "original")
-        with factory.begin(user) as uow:
-            require_workspace(uow, user, workspace)
-            uow.blobs.reserve(uow, key, workspace, timedelta(hours=1))
-            uow.commit()
-        try:
-            with storage.open_writer(key, MAX_TXT_BYTES) as writer:
-                writer.write(prefix)
-                while chunk := file.read(64 * 1024):
-                    writer.write(chunk)
-                info = writer.finish()
-        except BlobTooLarge as exc:
-            raise txt_too_large() from exc
-        try:
-            with factory.begin(user) as uow:
-                ctx = require_workspace(uow, user, workspace)
-                record = uow.documents.create(
-                    ctx,
-                    NewDocument(document_id, workspace, None, user, name, "txt", info),
-                    limits,
-                )
-                uow.audit.add(
-                    actor_user_id=user,
-                    workspace_id=workspace,
-                    action="document.uploaded",
-                    target_type="document",
-                    target_id=record.id,
-                    request_id=request_id,
-                    meta={"format": record.format, "size_bytes": record.size_bytes},
-                )
-                uow.commit()
-        except QuotaExceeded:
-            # Finalization rolled back. The unpublished file can be collected on the next sweep.
-            try:
-                with factory.begin(user) as uow:
-                    uow.blobs.expire_pending(key)
-                    uow.commit()
-            except Exception:
-                logger.warning("Could not expedite GC for rejected upload %s", document_id)
-            raise
-        return document_view(record)
-
     @router.post(
         path,
         operation_id="uploadDocument",
@@ -206,6 +159,9 @@ def build_pg_document_routes(
             raise txt_too_large()
         return await run_in_threadpool(
             persist_upload,
+            factory,
+            storage,
+            limits,
             request.state.session.user_id,
             workspace_id,
             name,

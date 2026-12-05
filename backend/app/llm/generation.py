@@ -145,8 +145,25 @@ class GenerationResult:
     used_fragments: tuple[str, ...]
 
 
-class LLMAdapter(Protocol):
-    def generate(self, request: GenerationRequest) -> GenerationResult: ...
+class AlphaLLMAdapter(Protocol):
+    def prepare_generation(self, request: GenerationRequest) -> GenerationRequest: ...
+
+    def generate_prepared(self, request: GenerationRequest) -> GenerationResult: ...
+
+
+class AlphaAdapterBridge:
+    """Adapt legacy and test adapters once at the Alpha boundary."""
+
+    def __init__(self, adapter):
+        self.adapter = adapter
+
+    def prepare_generation(self, request: GenerationRequest) -> GenerationRequest:
+        prepare = getattr(self.adapter, "prepare_generation", None)
+        return prepare(request) if prepare is not None else request
+
+    def generate_prepared(self, request: GenerationRequest) -> GenerationResult:
+        generate = getattr(self.adapter, "generate_prepared", self.adapter.generate)
+        return generate(request)
 
 
 INSUFFICIENT = GenerationResult("none", "", ())

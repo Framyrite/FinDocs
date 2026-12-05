@@ -621,7 +621,7 @@ LIMIT 30;
 
 | Правило | Значение |
 |---|---|
-| Включение | `use_history` из запроса (обязательное поле; входит в fingerprint); `FINDOCS_CHAT_HISTORY_TURNS=0` отключает глобально |
+| Включение | `use_history` из запроса (обязательное поле; входит в fingerprint); глобального выключателя истории в Alpha нет |
 | Кандидаты | до 2 последних пар этого чата со статусом `completed` и `answered` или `partial` |
 | Отбор пары | пара допускается, только если **все** документы её контекста (`message_context_documents`) входят в текущий `ResolvedScope` и не удалены, и ответ не скрыт (`content_redacted_at IS NULL`) |
 | Что идёт в поиск | текущий вопрос; если он короче 6 значимых слов или содержит анафору, добавляется **предыдущий вопрос** допущенной пары (не ответ модели) |
@@ -840,7 +840,7 @@ flowchart LR
 | `FINDOCS_LLM_*` (есть), `FINDOCS_LLM_MAX_CONCURRENCY` (1) | backend | генерация |
 | `FINDOCS_ARGON2_MAX_CONCURRENCY` (2) | backend | семафор хеширования: вход и регистрация не блокируют пул потоков; сверх лимита — ожидание ≤ 5 с, затем `429` |
 | `FINDOCS_EMBEDDING_PROVIDER`, `FINDOCS_EMBEDDING_MODEL` | backend, worker | `mock` запрещён в `stand` |
-| `FINDOCS_RETRIEVER`, `FINDOCS_CHAT_HISTORY_TURNS`, `FINDOCS_ALLOW_PARTIAL`, `FINDOCS_SEARCH_DIAGNOSTICS` | backend | поиск и чат |
+| `FINDOCS_RETRIEVER`, `FINDOCS_ALLOW_PARTIAL`, `FINDOCS_SEARCH_DIAGNOSTICS` | backend | поиск и чат |
 | `FINDOCS_WORKSPACE_DELETE_DAYS` | worker | отсрочка удаления (7 дней, решение №4) |
 
 Сети compose: `edge` (caddy), `internal` с `internal: true` (backend, worker, db, ollama), `backup` (backup + выход к хранилищу бэкапов). Модели Ollama загружаются один раз при подготовке стенда, отдельной командой с выходом в интернет.

@@ -159,6 +159,21 @@ def test_validation_and_json_limit(client):
     assert oversized.json()["error"]["code"] == "payload_too_large"
 
 
+@pytest.mark.parametrize("content_type", ["text/plain", "application/octet-stream"])
+def test_non_json_stream_is_limited(client, content_type):
+    def chunks():
+        for _ in range(3):
+            yield b"x" * (512 * 1024)
+
+    response = client.post(
+        "/api/v1/auth/register",
+        content=chunks(),
+        headers={"origin": ORIGIN, "content-type": content_type},
+    )
+    assert response.status_code == 415
+    assert response.json()["error"]["code"] == "unsupported_media_type"
+
+
 def test_generic_500_uses_request_id_and_excludes_internal_error(client):
     client.cookies.set(SESSION_COOKIE, "valid")
     response = client.get("/api/v1/fails")
@@ -263,3 +278,59 @@ def test_readiness_checks_the_configured_ollama_model(monkeypatch, status, body,
         response = client.get("/api/ready")
     assert response.status_code == 200
     assert response.json()["status"] == expected
+
+
+def test_error_log_is_useful_and_does_not_log_exception_message(client, caplog):
+    import logging
+
+    client.cookies.set(SESSION_COOKIE, "valid")
+    with caplog.at_level(logging.ERROR, logger="uvicorn.error.findocs"):
+        response = client.get("/api/v1/fails")
+    assert response.status_code == 500
+    assert response.headers["x-request-id"] in caplog.text
+    assert "RuntimeError" in caplog.text
+    assert "sensitive SQL" not in caplog.text
+
+
+def test_alpha_rejects_misleading_txt_limit():
+    with pytest.raises(ValidationError, match="MAX_TXT_SIZE_MB=10"):
+        AlphaSettings(_env_file=None, max_txt_size_mb=1)
+
+
+def test_body_limit_counts_asgi_chunks_without_content_length():
+    import asyncio
+
+    from app.api.alpha_http import BodyLimitMiddleware
+
+    async def exercise(path, content_type, chunks):
+        received, sent = 0, []
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": path,
+            "headers": [(b"content-type", content_type.encode())],
+            "state": {"request_id": "test-request"},
+        }
+
+        async def receive():
+            nonlocal received
+            item = chunks[received] if received < len(chunks) else b""
+            received += 1
+            return {"type": "http.request", "body": item, "more_body": received < len(chunks)}
+
+        async def send(message):
+            sent.append(message)
+
+        async def consume(_scope, inner_receive, inner_send):
+            while (await inner_receive()).get("more_body"):
+                pass
+            await inner_send({"type": "http.response.start", "status": 200, "headers": []})
+            await inner_send({"type": "http.response.body", "body": b"ok"})
+
+        await BodyLimitMiddleware(consume)(scope, receive, send)
+        return received, sent[0]["status"]
+
+    path = "/api/v1/auth/register"
+    chunks = [b"x" * (600 * 1024)] * 4
+    assert asyncio.run(exercise(path, "application/json", chunks)) == (2, 413)
+    assert asyncio.run(exercise(path, "text/plain", chunks)) == (0, 415)

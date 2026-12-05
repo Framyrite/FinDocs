@@ -157,6 +157,7 @@
 | `file_too_large` | 413 | размер больше лимита формата | `max_size_mb` | нет |
 | `payload_too_large` | 413 | тело больше лимита (proxy) | — | нет |
 | `unsupported_format` | 415 | расширение не TXT/PDF/DOCX или сигнатура не распознана | — | нет |
+| `unsupported_media_type` | 415 | неподдерживаемый Content-Type тела запроса | — | нет |
 | `format_mismatch` | 415 | расширение не совпадает с сигнатурой PDF/DOCX | `detected` | нет |
 | `empty_file` | 422 | 0 байт (как v0.2) | — | нет |
 | `too_many_requests` | 429 | лимит частоты или параллельности LLM | заголовок `Retry-After` | да |

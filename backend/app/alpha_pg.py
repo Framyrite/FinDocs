@@ -17,7 +17,6 @@ from app.api.alpha_openapi import configure_alpha_openapi
 from app.api.v1.pg_auth import PgAuth, build_pg_auth_routes
 from app.api.v1.pg_chats import build_pg_chat_routes
 from app.api.v1.pg_documents import build_pg_document_routes
-from app.api.v1.postgres import require_workspace
 from app.api.v1.security import build_route_guard
 from app.auth.recovery_cli import reset_password_command
 from app.core.alpha_config import AlphaSettings
@@ -45,9 +44,10 @@ from app.llm.ollama import OllamaLLMAdapter
 from app.repositories.blobs import LocalBlobStorage
 from app.repositories.db import create_db_engine
 from app.repositories.uow import UnitOfWorkFactory
+from app.services.workspace_access import require_workspace
 
 logger = logging.getLogger(__name__)
-REVISION = "0004_runtime_mode"
+REVISION = "0005_alpha_retention"
 
 
 def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
