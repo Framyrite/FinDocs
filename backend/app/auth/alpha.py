@@ -132,11 +132,19 @@ class AuthService:
         *,
         registration_open: bool,
         max_users: int,
+        environment: str = "",
+        password_blocklist=None,
     ) -> None:
         self.blocklist = frozenset(
             {"passwordpassword", "password123456789", "123456789012345", "qwertyuiopasdfg"}
         )
-        self.environment = ""
+        self.environment = environment
+        if password_blocklist is not None:
+            lines = password_blocklist.read_text(encoding="utf-8").splitlines()
+            entries = frozenset(line.casefold() for line in lines if line)
+            if environment == "stand" and len({line for line in lines if line}) < 100_000:
+                raise ValueError("Для stand нужен список минимум из 100 000 паролей.")
+            self.blocklist |= entries
         self.repo = repo
         self.registration_open = registration_open
         self.max_users = max_users

@@ -1,6 +1,7 @@
 """PostgreSQL-backed Alpha application and administrator command."""
 
 import logging
+import re
 import sys
 from contextlib import asynccontextmanager
 from uuid import UUID
@@ -17,7 +18,6 @@ from app.api.alpha_openapi import configure_alpha_openapi
 from app.api.v1.pg_auth import PgAuth, build_pg_auth_routes
 from app.api.v1.pg_chats import build_pg_chat_routes
 from app.api.v1.pg_documents import build_pg_document_routes
-from app.api.v1.postgres import require_workspace
 from app.api.v1.security import build_route_guard
 from app.auth.provision_cli import create_stand_account_command
 from app.auth.recovery_cli import reset_password_command
@@ -48,9 +48,11 @@ from app.llm.ollama import OllamaLLMAdapter
 from app.repositories.blobs import LocalBlobStorage
 from app.repositories.db import create_db_engine
 from app.repositories.uow import UnitOfWorkFactory
+from app.services.errors import ServiceError
+from app.services.workspace_access import require_workspace
 
-logger = logging.getLogger(__name__)
-REVISION = "0009_deleted_memberships"
+logger = logging.getLogger("uvicorn.error.findocs")
+REVISION = "0010_beta_alpha_merge"
 
 
 def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
@@ -144,7 +146,14 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
                 workspace_delete_days=config.workspace_delete_days,
                 allowed_origins=config.allowed_origins,
             ),
-            build_pg_chat_routes(factory, storage, llm, secret, config.llm_max_concurrency),
+            build_pg_chat_routes(
+                factory,
+                storage,
+                llm,
+                secret,
+                config.llm_max_concurrency,
+                config.chat_history_turns,
+            ),
         ),
     )
 
@@ -170,6 +179,43 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
                     request.state.request_id,
                 )
         return _error_response(request, exc)
+
+    @app.exception_handler(ServiceError)
+    async def service_error(request: Request, exc: ServiceError):
+        status = {
+            "workspace_not_found": 404,
+            "forbidden": 403,
+            "workspace_archived": 409,
+            "format_mismatch": 415,
+            "empty_file": 422,
+            "file_too_large": 413,
+            "validation_error": 422,
+            "scope_required": 422,
+            "scope_empty": 422,
+            "question_too_long": 422,
+            "idempotency_mismatch": 422,
+            "message_in_progress": 409,
+            "chat_archived": 409,
+            "chat_busy": 409,
+            "context_changed": 409,
+            "too_many_requests": 429,
+            "llm_unavailable": 503,
+            "llm_timeout": 504,
+            "service_unavailable": 503,
+        }.get(exc.code)
+        if status is None:
+            logger.error(
+                "Unknown service error type=%s request_id=%s",
+                type(exc).__name__,
+                request.state.request_id,
+            )
+            return await application_error(
+                request, ApiError(500, "internal_error", "Внутренняя ошибка сервера.")
+            )
+        headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after is not None else None
+        return await application_error(
+            request, ApiError(status, exc.code, exc.message, details=exc.details, headers=headers)
+        )
 
     @app.exception_handler(StorageLayerError)
     async def storage_error(request: Request, exc: StorageLayerError):
@@ -202,6 +248,16 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
             status, code = 403, "forbidden"
         else:
             status, code, message = 500, "internal_error", "Внутренняя ошибка сервера."
+            cause = exc.__cause__
+            sqlstate = getattr(getattr(cause, "orig", None), "sqlstate", None)
+            if not isinstance(sqlstate, str) or re.fullmatch(r"[0-9A-Z]{5}", sqlstate) is None:
+                sqlstate = "unknown"
+            logger.error(
+                "request_id=%s error_type=%s sqlstate=%s",
+                request.state.request_id,
+                type(exc).__name__,
+                sqlstate,
+            )
         return await application_error(request, ApiError(status, code, message, details=details))
 
     @app.exception_handler(OperationalError)

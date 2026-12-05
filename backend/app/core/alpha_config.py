@@ -26,6 +26,7 @@ class AlphaSettings(Settings):
     max_users: int = Field(default=50, ge=1)
     max_storage_bytes: int = Field(default=1024**3, ge=1)
     llm_max_concurrency: int = Field(default=1, ge=1)
+    chat_history_turns: int = Field(default=2, ge=0, le=2)
 
     @field_validator("allowed_origins")
     @classmethod
@@ -56,6 +57,8 @@ class AlphaSettings(Settings):
 
     @model_validator(mode="after")
     def validate_environment(self) -> "AlphaSettings":
+        if self.max_txt_size_mb != 10:
+            raise ValueError("Alpha поддерживает только FINDOCS_MAX_TXT_SIZE_MB=10.")
         if self.auth_mode == "legacy_single_user" and self.trusted_proxies:
             raise ValueError("Legacy запускается напрямую без trusted_proxies.")
         if self.env == "stand" and self.auth_mode == "legacy_single_user":

@@ -8,7 +8,6 @@ from datetime import datetime, timedelta
 from typing import Annotated, Literal
 from urllib.parse import quote
 from uuid import UUID, uuid4
-from zipfile import BadZipFile, ZipFile
 
 from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
@@ -19,9 +18,8 @@ from starlette.concurrency import run_in_threadpool
 from app.api.alpha_http import ApiError
 from app.api.v1.auth import TextValue, network
 from app.api.v1.cursors import CursorBinding, CursorKey, decode_cursor, encode_cursor
-from app.api.v1.documents_http import original_range, upload_filename, upload_too_large
-from app.api.v1.memory_documents import Status
-from app.api.v1.postgres import document_view, require_workspace, workspace_route, workspace_rows
+from app.api.v1.documents_http import original_range, upload_filename
+from app.api.v1.postgres import document_view, workspace_route
 from app.api.v1.responses import (
     Document,
     DocumentPage,
@@ -40,10 +38,12 @@ from app.api.v1.responses import (
 )
 from app.auth.alpha import Account, digest, now, timestamp
 from app.domain.blobs import BlobKey, BlobStorage
-from app.domain.common import UNSET
-from app.domain.documents import DocumentLimits, DocumentQuery, NewDocument
-from app.domain.exceptions import BlobTooLarge, QuotaExceeded
+from app.domain.common import UNSET, DocumentStatus
+from app.domain.documents import DocumentLimits, DocumentQuery
 from app.repositories.uow import UnitOfWorkFactory
+from app.repositories.workspace_access import workspace_rows
+from app.services.document_upload import persist_upload
+from app.services.workspace_access import require_workspace
 
 logger = logging.getLogger(__name__)
 BINARY_CONTENT = {
@@ -597,7 +597,7 @@ def build_pg_document_routes(
         limit: int = Query(50, ge=1, le=100),
         cursor: str | None = None,
         q: Annotated[TextValue | None, Query(min_length=1, max_length=100)] = None,
-        status: Status | SkipJsonSchema[None] = None,
+        status: DocumentStatus | SkipJsonSchema[None] = None,
         format: Literal["txt", "pdf", "docx"] | SkipJsonSchema[None] = None,
         folder_id: UUID | Literal["root"] | None = None,
         created_from: datetime | None = None,
@@ -628,71 +628,6 @@ def build_pg_document_routes(
             else None,
         }
 
-    def persist_upload(user, workspace, name, file, request_id, folder_id, fmt, max_bytes):
-        prefix = file.read(8192)
-        if not prefix:
-            raise ApiError(422, "empty_file", "Файл пуст.")
-        if (fmt == "pdf" and b"%PDF-" not in prefix[:1024]) or (
-            fmt == "docx" and not prefix.startswith(b"PK\x03\x04")
-        ):
-            raise ApiError(415, "format_mismatch", "Содержимое не соответствует расширению файла.")
-        if fmt == "docx":
-            try:
-                with ZipFile(file) as archive:
-                    if "[Content_Types].xml" not in archive.namelist():
-                        raise ApiError(415, "format_mismatch", "Файл не является документом DOCX.")
-            except BadZipFile:
-                # A damaged file with a DOCX signature is reported by the worker.
-                pass
-            finally:
-                file.seek(len(prefix))
-        if fmt == "txt" and b"\0" in prefix:
-            raise ApiError(422, "validation_error", "TXT-файл содержит двоичные данные.")
-        document_id = uuid4()
-        key = BlobKey(workspace, document_id, "original")
-        with factory.begin(user) as uow:
-            require_workspace(uow, user, workspace, action="document.write")
-            if folder_id is not None:
-                uow.folders.get(workspace, folder_id)
-            uow.blobs.reserve(uow, key, workspace, timedelta(hours=1))
-            uow.commit()
-        try:
-            with storage.open_writer(key, max_bytes) as writer:
-                writer.write(prefix)
-                while chunk := file.read(64 * 1024):
-                    writer.write(chunk)
-                info = writer.finish()
-        except BlobTooLarge as exc:
-            raise upload_too_large(max_bytes) from exc
-        try:
-            with factory.begin(user) as uow:
-                ctx = require_workspace(uow, user, workspace, action="document.write")
-                record = uow.documents.create(
-                    ctx,
-                    NewDocument(document_id, workspace, folder_id, user, name, fmt, info),
-                    limits,
-                )
-                uow.audit.add(
-                    actor_user_id=user,
-                    workspace_id=workspace,
-                    action="document.uploaded",
-                    target_type="document",
-                    target_id=record.id,
-                    request_id=request_id,
-                    meta={"format": record.format, "size_bytes": record.size_bytes},
-                )
-                uow.commit()
-        except QuotaExceeded:
-            # Finalization rolled back. The unpublished file can be collected on the next sweep.
-            try:
-                with factory.begin(user) as uow:
-                    uow.blobs.expire_pending(key)
-                    uow.commit()
-            except Exception:
-                logger.warning("Could not expedite GC for rejected upload %s", document_id)
-            raise
-        return document_view(record, ctx)
-
     @router.post(
         path,
         operation_id="uploadDocument",
@@ -707,8 +642,11 @@ def build_pg_document_routes(
         folder_id: Annotated[UUID | None, Form()] = None,
     ):
         name, fmt, max_bytes = upload_filename(file.filename or "")
-        return await run_in_threadpool(
+        record, ctx = await run_in_threadpool(
             persist_upload,
+            factory,
+            storage,
+            limits,
             request.state.session.user_id,
             workspace_id,
             name,
@@ -718,6 +656,7 @@ def build_pg_document_routes(
             fmt,
             max_bytes,
         )
+        return document_view(record, ctx)
 
     @router.get(
         path + "/{document_id}",

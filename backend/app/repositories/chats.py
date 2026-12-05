@@ -99,6 +99,22 @@ class PgChatRepository:
             translate_db_error(exc)
         return self._row_to_chat(row)
 
+    def lock_for_replay(self, ctx: AccessContext, chat_id: UUID) -> None:
+        row = self._conn.execute(
+            text("""SELECT id FROM findocs.chats
+                    WHERE id=:id AND workspace_id=:ws AND owner_id=:owner FOR UPDATE"""),
+            {"id": chat_id, "ws": ctx.workspace_id, "owner": ctx.user_id},
+        ).one_or_none()
+        if row is None:
+            raise NotFound("chat_not_found", "Чат не найден.")
+
+    def set_auto_title(self, chat_id: UUID, title: str) -> None:
+        self._conn.execute(
+            text("""UPDATE findocs.chats SET title=:title, title_source='auto'
+                    WHERE id=:id AND title_source='default'"""),
+            {"id": chat_id, "title": title},
+        )
+
     def get_chat(self, uow: Any, ctx: AccessContext, chat_id: UUID) -> ChatRecord:
         row = self._conn.execute(
             text(

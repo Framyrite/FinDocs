@@ -123,13 +123,44 @@ jobs:
           psql -v ON_ERROR_STOP=1 -d findocs \
             -c "ALTER ROLE findocs_migrator WITH PASSWORD 'findocs_migrator_dev';"
           alembic upgrade head
-          alembic current | grep -q "0009_deleted_memberships"
+          alembic current | grep -q "0010_beta_alpha_merge"
           psql -v ON_ERROR_STOP=1 -d findocs -tAc "SELECT to_regclass('findocs.users'), to_regclass('findocs.chats')" | grep -qx "findocs.users|findocs.chats"
           alembic downgrade base
           psql -v ON_ERROR_STOP=1 -d findocs -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'findocs' AND table_name IN ('users', 'chats')" | grep -qx "0"
           alembic upgrade head
-          alembic current | grep -q "0009_deleted_memberships"
+          alembic current | grep -q "0010_beta_alpha_merge"
           psql -v ON_ERROR_STOP=1 -d findocs -tAc "SELECT to_regclass('findocs.users'), to_regclass('findocs.chats')" | grep -qx "findocs.users|findocs.chats"
+
+      - name: Verify upgrade from existing Alpha and Beta databases
+        working-directory: backend
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGUSER: postgres
+          PGPASSWORD: sqlcheck
+        run: |
+          for item in alpha:0005_alpha_retention beta:0009_deleted_memberships; do
+            name="${item%%:*}"
+            revision="${item#*:}"
+            db="findocs_upgrade_${name}"
+            psql -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE ${db}"
+            psql -v ON_ERROR_STOP=1 -d "$db" -f ../database/00_bootstrap.sql
+            export FINDOCS_DATABASE_URL="postgresql+psycopg://findocs_migrator:findocs_migrator_dev@127.0.0.1:5432/${db}"
+            alembic upgrade "$revision"
+            psql -v ON_ERROR_STOP=1 -d "$db" -c "INSERT INTO findocs.audit_events(action,outcome,meta) VALUES ('audit.probe','success','{\"marker\":\"preserved\"}');"
+            alembic upgrade head
+            alembic current | grep -q "0010_beta_alpha_merge"
+            test "$(psql -d "$db" -tAc "SELECT count(*) FROM findocs.audit_events WHERE meta->>'marker'='preserved'")" = "1"
+            if [ "$name" = beta ]; then
+              alembic downgrade 0009_deleted_memberships
+              alembic downgrade '0005_alpha_retention@-1'
+              test "$(psql -d "$db" -tAc 'SELECT count(*) FROM findocs.alembic_version')" = "1"
+              alembic current | grep -qx "0009_deleted_memberships"
+              test "$(psql -d "$db" -tAc "SELECT count(*) FROM findocs.audit_events WHERE meta->>'marker'='preserved'")" = "1"
+              alembic upgrade head
+            fi
+            psql -v ON_ERROR_STOP=1 -d postgres -c "DROP DATABASE ${db}"
+          done
 
       - name: Download tokenizer for PostgreSQL Alpha tests
         working-directory: backend
@@ -150,7 +181,7 @@ jobs:
           FINDOCS_TEST_WORKER_DATABASE_URL: postgresql+psycopg://findocs_worker:findocs_worker_dev@127.0.0.1:5432/findocs
         run: |
           psql -v ON_ERROR_STOP=1 -d findocs -c "ALTER ROLE findocs_app WITH PASSWORD 'findocs_app_dev'; ALTER ROLE findocs_worker WITH PASSWORD 'findocs_worker_dev';"
-          python -m pytest tests/test_auth_repositories.py tests/test_workspace_repository.py tests/test_auth_reset_session_regressions.py tests/test_a2_storage.py tests/test_a3_jobs_gc.py tests/test_a5_chats_scope.py tests/test_postgres_transactions.py tests/test_alpha_postgres_e2e.py tests/test_retention_postgres.py -v --strict-markers
+          python -m pytest tests/test_auth_repositories.py tests/test_workspace_repository.py tests/test_auth_reset_session_regressions.py tests/test_a2_storage.py tests/test_a3_jobs_gc.py tests/test_a5_chats_scope.py tests/test_postgres_transactions.py tests/test_alpha_postgres_e2e.py tests/test_alpha_workspace_security.py tests/test_retention_postgres.py -v --strict-markers
 
       - name: Check all Beta operations on the PostgreSQL app
         working-directory: backend

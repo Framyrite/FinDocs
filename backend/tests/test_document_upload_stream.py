@@ -45,3 +45,47 @@ def test_invalid_multipart_uses_documented_validation_status():
         asyncio.run(parse_document_upload(request))
     assert error.value.status == 422
     assert error.value.code == "validation_error"
+
+
+def test_beta_upload_body_limit_allows_pdf_and_caps_all_multipart_bytes():
+    from app.api.alpha_http import MAX_MULTIPART_BYTES, BodyLimitMiddleware
+    from app.api.v1.documents_http import MAX_UPLOAD_BODY
+
+    assert MAX_MULTIPART_BYTES == MAX_UPLOAD_BODY == 51 * 1024**2
+
+    async def exercise(count):
+        seen = 0
+        sent = []
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/v1/workspaces/id/documents",
+            "headers": [(b"content-type", b"multipart/form-data; boundary=part")],
+            "state": {"request_id": "test-request"},
+        }
+
+        async def receive():
+            nonlocal seen
+            seen += 1
+            return {"type": "http.request", "body": b"x" * (1024**2), "more_body": seen < count}
+
+        async def send(message):
+            sent.append(message)
+
+        async def app(_scope, inner_receive, inner_send):
+            from starlette.formparsers import MultiPartException
+
+            try:
+                while (await inner_receive()).get("more_body"):
+                    pass
+                status = 200
+            except MultiPartException:
+                status = 422
+            await inner_send({"type": "http.response.start", "status": status, "headers": []})
+            await inner_send({"type": "http.response.body", "body": b""})
+
+        await BodyLimitMiddleware(app)(scope, receive, send)
+        return seen, sent[0]["status"]
+
+    assert asyncio.run(exercise(12)) == (12, 200)
+    assert asyncio.run(exercise(52)) == (52, 413)

@@ -242,7 +242,7 @@ def test_password_reason_matches_contract(password, reason):
 def test_history_prioritizes_latest_turn_when_budget_is_limited():
     from types import SimpleNamespace
 
-    from app.api.v1.pg_chats import select_recent_history
+    from app.services.chat_generation import select_recent_history
 
     old = SimpleNamespace(question="old " + "x" * 800, answer="old answer", context_document_ids=())
     new = SimpleNamespace(question="new " + "y" * 800, answer="new answer", context_document_ids=())

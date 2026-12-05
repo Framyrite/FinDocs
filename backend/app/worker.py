@@ -104,7 +104,7 @@ def parse_txt(data, document_id, lost, *, fmt="txt"):
         if returncode < 0 or returncode == MEMORY_LIMIT_EXIT_CODE:
             raise TimeoutError("TXT parser exceeded its limits.")
         if returncode or output.tell() > 64 * 1024 * 1024:
-            raise RuntimeError("TXT parser failed.")
+            raise RuntimeError(f"TXT parser failed with exit code {returncode}.")
         output.seek(0)
         data = json.load(output)
     if "document_error" in data:
@@ -199,6 +199,17 @@ class Worker:
             )
             if isinstance(exc, OfficeDocumentError):
                 code = exc.code
+            frame = exc.__traceback__
+            while frame is not None and frame.tb_next is not None:
+                frame = frame.tb_next
+            logger.error(
+                "job_id=%s error_type=%s location=%s:%s code=%s",
+                lease.job_id,
+                type(exc).__name__,
+                frame.tb_frame.f_code.co_name if frame else "unknown",
+                frame.tb_lineno if frame else 0,
+                code,
+            )
             if not lost.is_set() and not lock_timeout:
                 self.mark_failed(
                     lease,
@@ -413,14 +424,38 @@ class Worker:
             uow.commit()
 
     def sweep(self, timeout_seconds):
+        # Maintenance tasks are independent: a failed transaction must not starve others.
+        for name, operation in (
+            ("reaper", self.reap),
+            ("retention", self.retention),
+            ("pending chats", lambda: self.recover_chats(timeout_seconds)),
+            (
+                "blob gc",
+                lambda: BlobGarbageCollector().cleanup_batch(
+                    self.factory, self.storage, statement_timeout_ms=2000
+                ),
+            ),
+        ):
+            try:
+                operation()
+            except Exception as exc:
+                logger.error("Worker maintenance=%s error_type=%s", name, type(exc).__name__)
+
+    def reap(self):
         with self.factory.begin_service() as uow:
-            # The cursor advances only after the reaper commits its own transaction.
             _, self.reaper_cursor = uow.jobs.reap_expired_page(
-                after=self.reaper_cursor,
-                statement_timeout_ms=2000,
+                after=self.reaper_cursor, statement_timeout_ms=2000
             )
+
+    def retention(self):
+        with self.factory.begin_service() as uow:
             uow.conn.execute(text("SET LOCAL statement_timeout = '2s'"))
             PgRetentionRepository(uow.conn).cleanup_batch()
+            uow.commit()
+
+    def recover_chats(self, timeout_seconds):
+        with self.factory.begin_service() as uow:
+            uow.conn.execute(text("SET LOCAL statement_timeout = '2s'"))
             # Serialize with begin/retry/completion in the same chat-first order.
             chat_ids = (
                 uow.conn.execute(
@@ -463,7 +498,6 @@ class Worker:
                         {"chat_ids": list(set(changed))},
                     )
             uow.commit()
-        BlobGarbageCollector().cleanup_batch(self.factory, self.storage, statement_timeout_ms=2000)
 
 
 def run_iteration(worker, timeout_seconds, next_sweep):

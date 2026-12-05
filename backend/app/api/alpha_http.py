@@ -1,6 +1,7 @@
 """Shared errors, request IDs, and logging for the Alpha HTTP API."""
 
 import logging
+import re
 import secrets
 import time
 
@@ -12,10 +13,10 @@ from starlette.formparsers import MultiPartException
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("uvicorn.error.findocs")
 ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 MAX_JSON_BYTES = 1024 * 1024
-MAX_MULTIPART_BYTES = 11 * 1024 * 1024
+MAX_MULTIPART_BYTES = 51 * 1024 * 1024
 
 
 class ApiError(Exception):
@@ -72,12 +73,23 @@ class BodyLimitMiddleware:
 
         request = Request(scope, receive)
         media_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
-        if media_type == "multipart/form-data":
-            limit = MAX_MULTIPART_BYTES
-        elif not media_type or media_type == "application/json" or media_type.endswith("+json"):
-            limit = MAX_JSON_BYTES
-        else:
-            await self.app(scope, receive, send)
+        is_upload = scope["method"] == "POST" and re.fullmatch(
+            r"/api/v1/workspaces/[^/]+/documents", scope["path"]
+        )
+        limit = (
+            MAX_MULTIPART_BYTES
+            if is_upload and media_type == "multipart/form-data"
+            else MAX_JSON_BYTES
+        )
+        supported = (
+            not media_type
+            or media_type == "application/json"
+            or media_type.endswith("+json")
+            or (is_upload and media_type == "multipart/form-data")
+        )
+        if media_type and not supported and scope["method"] in {"POST", "PUT", "PATCH"}:
+            error = ApiError(415, "unsupported_media_type", "Неподдерживаемый тип запроса.")
+            await _error_response(request, error)(scope, receive, send)
             return
 
         seen = 0
@@ -129,7 +141,17 @@ def configure_alpha_http(app: FastAPI) -> None:
         started = time.monotonic()
         try:
             response = await call_next(request)
-        except Exception:
+        except Exception as exc:
+            frame = exc.__traceback__
+            while frame is not None and frame.tb_next is not None:
+                frame = frame.tb_next
+            logger.error(
+                "request_id=%s error_type=%s location=%s:%s",
+                request.state.request_id,
+                type(exc).__name__,
+                frame.tb_frame.f_code.co_name if frame else "unknown",
+                frame.tb_lineno if frame else 0,
+            )
             response = _error_response(
                 request, ApiError(500, "internal_error", "Внутренняя ошибка сервера.")
             )
@@ -154,8 +176,13 @@ def configure_alpha_http(app: FastAPI) -> None:
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
         errors = exc.errors()
-        if len(errors) == 1 and errors[0]["type"] == "scope_empty":
-            return _error_response(request, ApiError(422, "scope_empty", errors[0]["msg"]))
+        scope_errors = [error for error in errors if error["type"] == "scope_empty"]
+        if len(scope_errors) == 1 and all(
+            error["type"] == "scope_empty"
+            or (error["type"] == "none_required" and tuple(error["loc"][:2]) == ("body", "scope"))
+            for error in errors
+        ):
+            return _error_response(request, ApiError(422, "scope_empty", scope_errors[0]["msg"]))
         fields = [
             {"path": ".".join(map(str, field["loc"])), "reason": field["type"]} for field in errors
         ]

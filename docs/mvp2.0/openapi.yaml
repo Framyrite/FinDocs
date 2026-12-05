@@ -85,6 +85,8 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/RegisterRequest'}
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '201':
           description: Создан пользователь и личное пространство; установлены cookie сессии и CSRF
           headers:
@@ -110,6 +112,8 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/LoginRequest'}
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '200':
           description: Вход выполнен
           headers:
@@ -127,6 +131,8 @@ paths:
       operationId: logout
       x-increment: alpha
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '204': {description: 'Сессия отозвана, cookie очищены'}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
@@ -136,6 +142,8 @@ paths:
       operationId: logoutAll
       x-increment: alpha
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '204': {description: Все сессии пользователя отозваны}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
@@ -184,6 +192,7 @@ paths:
       operationId: revokeSession
       x-increment: alpha
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
         '204': {description: Сессия отозвана}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
@@ -199,6 +208,8 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/PasswordChangeRequest'}
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '204': {description: Пароль изменён; все другие сессии отозваны}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
@@ -216,6 +227,8 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/PasswordConfirm'}
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '200':
           description: Новый код — показывается один раз
           content:
@@ -238,6 +251,8 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/TokenPasswordRequest'}
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '200':
           description: Пароль установлен; новый код восстановления — показывается один раз
           content:
@@ -258,6 +273,8 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/UserPatch'}
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '200':
           description: Профиль обновлён
           content:
@@ -276,6 +293,7 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/PasswordConfirm'}
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
         '204': {description: 'Аккаунт анонимизирован, личное пространство поставлено на удаление'}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
@@ -314,6 +332,8 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/WorkspaceCreate'}
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '201':
           description: Создано
           content:
@@ -355,6 +375,8 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/WorkspacePatch'}
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '200':
           description: Обновлено
           content:
@@ -379,6 +401,7 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/WorkspaceDeleteConfirm'}
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
         '202':
           description: Пространство в состоянии pending_deletion
           content:
@@ -400,6 +423,8 @@ paths:
       x-increment: beta
       requestBody: {$ref: '#/components/requestBodies/VersionOnly'}
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '200': {$ref: '#/components/responses/WorkspaceOk'}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
@@ -416,6 +441,8 @@ paths:
       x-increment: beta
       requestBody: {$ref: '#/components/requestBodies/VersionOnly'}
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '200': {$ref: '#/components/responses/WorkspaceOk'}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
@@ -433,6 +460,8 @@ paths:
       x-increment: beta
       requestBody: {$ref: '#/components/requestBodies/VersionOnly'}
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '200': {$ref: '#/components/responses/WorkspaceOk'}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '404': {$ref: '#/components/responses/NotFound'}
@@ -452,6 +481,8 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/TransferOwnershipRequest'}
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '200': {$ref: '#/components/responses/WorkspaceOk'}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
@@ -501,6 +532,8 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/MemberPatch'}
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '200':
           description: Роль изменена
           content:
@@ -520,6 +553,7 @@ paths:
       x-workspace-states: [active, archived]
       x-increment: beta
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
         '204': {description: Исключён}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
@@ -535,6 +569,8 @@ paths:
       x-workspace-states: [active, archived]
       x-increment: beta
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '204': {description: Пользователь вышел; его чаты в пространстве удалены}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
@@ -581,6 +617,8 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/InvitationCreate'}
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '201':
           description: Создано; ссылка с токеном возвращается ОДИН раз
           content:
@@ -603,6 +641,7 @@ paths:
       x-workspace-states: [active, archived]
       x-increment: beta
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
         '204': {description: Отозвано}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
@@ -616,6 +655,8 @@ paths:
       x-increment: beta
       requestBody: {$ref: '#/components/requestBodies/InvitationToken'}
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '200':
           description: Приглашение действительно
           content:
@@ -632,6 +673,8 @@ paths:
       x-increment: beta
       requestBody: {$ref: '#/components/requestBodies/InvitationToken'}
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '200':
           description: Пользователь стал участником с ролью из приглашения
           content:
@@ -682,6 +725,8 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/FolderCreate'}
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '201':
           description: Создана
           content:
@@ -710,6 +755,8 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/FolderPatch'}
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '200':
           description: Обновлена
           content:
@@ -729,6 +776,7 @@ paths:
       x-workspace-states: [active]
       x-increment: beta
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
         '204': {description: Удалена}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
@@ -841,6 +889,8 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/DocumentPatch'}
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '200':
           description: Обновлён
           content:
@@ -861,6 +911,7 @@ paths:
       x-workspace-states: [active]
       x-increment: alpha
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
         '204': {description: Удалён}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
@@ -879,6 +930,8 @@ paths:
       x-workspace-states: [active]
       x-increment: beta
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '202':
           description: Поставлено в очередь
           content:
@@ -1010,6 +1063,8 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/ChatCreate'}
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '201':
           description: Создан
           content:
@@ -1052,6 +1107,8 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/ChatPatch'}
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '200':
           description: Обновлён
           content:
@@ -1070,6 +1127,7 @@ paths:
       x-workspace-states: [active, archived]
       x-increment: alpha
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
         '204': {description: Удалён вместе с сообщениями и источниками}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
@@ -1112,6 +1170,8 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/MessageCreate'}
       responses:
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '201':
           description: Новая генерация завершена (completed)
           content:
@@ -1271,7 +1331,7 @@ components:
       description: '`file_too_large` (details.max_size_mb) или `payload_too_large` от proxy — тот же конверт'
       content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}
     UnsupportedMedia:
-      description: '`unsupported_format`, `format_mismatch`'
+      description: '`unsupported_format`, `format_mismatch` или `unsupported_media_type` для тела запроса'
       content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}
     InsufficientStorage:
       description: '`insufficient_storage` — на сервере мало свободного места'

@@ -8,10 +8,10 @@ from uuid import UUID, uuid4, uuid5
 
 from fastapi import APIRouter, Query, Request, Response
 from pydantic import Field, StrictBool
-from pydantic.json_schema import SkipJsonSchema
 
 from app.api.alpha_http import ApiError
 from app.api.v1.auth import Input, TextValue
+from app.api.v1.chat_models import ChatCreate, ChatPatch
 from app.api.v1.cursors import CursorBinding
 from app.api.v1.memory_documents import MemoryDocuments, page
 from app.auth.alpha import now, timestamp
@@ -25,19 +25,17 @@ from app.chat.alpha_requests import (
 from app.chat.alpha_sources import build_alpha_sources
 from app.domain.retrieval import RetrievedChunk
 from app.llm.errors import LLMTimeout, LLMUnavailable
-from app.llm.generation import ContextFragment, GenerationRequest, HistoryTurn, bounded_fragments
+from app.llm.generation import (
+    AlphaAdapterBridge,
+    AlphaLLMAdapter,
+    ContextFragment,
+    GenerationRequest,
+    HistoryTurn,
+    bounded_fragments,
+)
 from app.retrieval.lexical import rank_texts
 
 type ChatStatus = Literal["active", "archived"]
-
-
-class ChatCreate(Input):
-    title: TextValue | SkipJsonSchema[None] = Field(None, min_length=1, max_length=120)
-
-
-class ChatPatch(ChatCreate):
-    version: int = Field(ge=1, strict=True)
-    status: ChatStatus | SkipJsonSchema[None] = None
 
 
 class ScopeBody(Input):
@@ -107,9 +105,10 @@ class Chat:
 
 
 class MemoryChats:
-    def __init__(self, documents: MemoryDocuments, llm):
+    def __init__(self, documents: MemoryDocuments, llm, *, history_turns: int = 2):
         self.documents = documents
-        self.llm = llm
+        self.history_turns = history_turns
+        self.llm: AlphaLLMAdapter = AlphaAdapterBridge(llm)
         self.chats: dict[UUID, Chat] = {}
         self.semaphore = asyncio.Semaphore(1)
 
@@ -299,7 +298,7 @@ class MemoryChats:
         history = []
         query = request.question
         budget = 1500
-        if body.use_history:
+        if body.use_history and self.history_turns:
             for previous in reversed(tuple(chat.exchanges.values())):
                 answer = previous.assistant.payload
                 if (
@@ -314,7 +313,7 @@ class MemoryChats:
                 if size <= budget:
                     history.append((HistoryTurn(prior, answer["content"]), previous.context))
                     budget -= size
-                    if len(history) == 2:
+                    if len(history) == self.history_turns:
                         break
         expanded = bool(history and should_expand_search(query))
         if expanded:
@@ -332,16 +331,14 @@ class MemoryChats:
                     bounded_fragments(fragments, query),
                     tuple(turn for turn, _ in reversed(history)),
                 )
-                prepare = getattr(self.llm, "prepare_generation", None)
-                if prepare is not None:
-                    prompt = prepare(prompt)
+                prompt = self.llm.prepare_generation(prompt)
                 context.update(fragment.chunk.document_id for fragment in prompt.fragments)
                 if prompt.fragments:
                     context.update(
                         history_dependencies(history, prompt.history, used_for_search=False)
                     )
                 async with self.semaphore:
-                    result = await asyncio.to_thread(self.llm.generate, prompt)
+                    result = await asyncio.to_thread(self.llm.generate_prepared, prompt)
                 sources = build_alpha_sources(
                     prompt,
                     result,

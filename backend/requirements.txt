@@ -11,11 +11,11 @@ alembic==1.14.1
 psycopg[binary]==3.2.13
 pyyaml==6.0.3
 email-validator==2.2.0
+anyio==4.15.1
 
 # Transitive dependencies pinned to the versions used for verification.
 annotated-doc==0.0.5
 annotated-types==0.8.0
-anyio==4.15.1
 click==8.5.0
 h11==0.16.0
 idna==3.20

@@ -5,14 +5,14 @@ from uuid import UUID
 
 from fastapi import Depends, Request
 from fastapi.routing import APIRoute
-from sqlalchemy import text
 
 from app.api.alpha_http import ApiError
 from app.api.v1.documents_http import parse_document_upload
 from app.auth.alpha import timestamp
 from app.domain.common import AccessContext
 from app.domain.documents import DocumentRecord
-from app.repositories.uow import UnitOfWork
+from app.repositories.workspace_access import workspace_rows
+from app.services.workspace_access import require_workspace
 
 ERROR_MESSAGES = {
     "document_corrupted": "Файл повреждён или не читается.",
@@ -27,65 +27,6 @@ ERROR_MESSAGES = {
     "processing_timeout": "Обработка заняла слишком много времени.",
     "processing_failed": "Не удалось обработать документ. Попробуйте позже.",
 }
-
-
-def workspace_rows(uow: UnitOfWork, user: UUID, workspace_id: UUID | None = None):
-    return (
-        uow.conn.execute(
-            text("""
-            SELECT w.*, m.role AS my_role, COALESCE(u.document_count, 0) AS document_count,
-                   COALESCE(u.storage_bytes, 0) AS storage_bytes,
-                   (SELECT count(*) FROM findocs.workspace_members mm
-                    WHERE mm.workspace_id = w.id) AS member_count
-            FROM findocs.workspaces w
-            JOIN findocs.workspace_members m ON m.workspace_id = w.id AND m.user_id = :user
-            LEFT JOIN findocs.workspace_usage u ON u.workspace_id = w.id
-            WHERE (CAST(:ws AS uuid) IS NULL OR w.id = :ws)
-            ORDER BY w.kind, lower(w.name), w.id
-            LIMIT 100
-            """),
-            {"user": user, "ws": workspace_id},
-        )
-        .mappings()
-        .all()
-    )
-
-
-def require_workspace(
-    uow: UnitOfWork, user: UUID, workspace_id: UUID, *, action: str | None = None
-) -> AccessContext:
-    rows = workspace_rows(uow, user, workspace_id)
-    if not rows or (rows[0]["status"] == "pending_deletion" and action != "workspace.restore"):
-        raise ApiError(404, "workspace_not_found", "Пространство не найдено.")
-    row = rows[0]
-    role, status = row["my_role"], row["status"]
-    if action in ("document.write", "document.delete", "folder.write") and role == "viewer":
-        raise ApiError(403, "forbidden", "Недостаточно прав.")
-    if (
-        action
-        in (
-            "workspace.rename",
-            "workspace.archive",
-            "workspace.transfer",
-            "workspace.delete",
-            "workspace.restore",
-            "invitation.manage",
-            "member.change_role",
-            "member.remove",
-        )
-        and role != "owner"
-    ):
-        raise ApiError(403, "forbidden", "Недостаточно прав.")
-    if status == "archived" and action in (
-        "document.write",
-        "document.delete",
-        "folder.write",
-        "workspace.rename",
-        "chat.write",
-        "chat.ask",
-    ):
-        raise ApiError(409, "workspace_archived", "Пространство в архиве.")
-    return AccessContext(user, workspace_id, role, status)
 
 
 WORKSPACE_ACTIONS = {
@@ -161,9 +102,26 @@ def workspace_route(factory, upload_preflight=None):
                             require_workspace(uow, user, workspace_id, action=action)
 
                 check_access.workspace_action = action
-                kwargs["dependencies"] = list(kwargs.get("dependencies") or []) + [
-                    Depends(check_access)
-                ]
+                # Read handlers check access in the same transaction as the read.
+                # Mutations retain the preflight until their service has validated its input.
+                if operation not in {
+                    "getWorkspace",
+                    "listMembers",
+                    "listInvitations",
+                    "listFolders",
+                    "getDocumentPreview",
+                    "listPreviewBlocks",
+                    "listDocuments",
+                    "getDocument",
+                    "downloadOriginal",
+                    "listChats",
+                    "getChat",
+                    "listMessages",
+                    "getSource",
+                }:
+                    kwargs["dependencies"] = list(kwargs.get("dependencies") or []) + [
+                        Depends(check_access)
+                    ]
                 kwargs["openapi_extra"] = dict(kwargs.get("openapi_extra") or {}) | {
                     "x-rbac-action": action
                 }
