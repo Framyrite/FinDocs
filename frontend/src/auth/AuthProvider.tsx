@@ -7,8 +7,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Создание не запускает запросы: они начинаются после подключения Provider.
   const [store] = useState(createAuthStore);
 
-  // Cleanup отменяет запросы, таймер и подписку.
-  // Повторный запуск в StrictMode допустим.
+  // Cleanup отменяет запросы, закрывает канал и подписку; StrictMode допустим.
   useEffect(() => store.start(), [store]);
 
   return <AuthContext.Provider value={store}>{children}</AuthContext.Provider>;

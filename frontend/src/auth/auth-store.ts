@@ -1,10 +1,12 @@
 import { authApi } from "../api/auth";
+import { USE_MOCK } from "../api/config";
 import {
   ApiRequestError,
   ApiResponseError,
   getApiErrorMessage,
 } from "../api/errors";
 import { onSessionExpired } from "../api/session-events";
+import { connectSessionSync } from "./session-sync";
 import type {
   AuthResponse,
   LoginRequest,
@@ -34,6 +36,7 @@ export function createAuthStore() {
   let privateController = new AbortController();
   let operation: AbortController | null = null;
   let unsubscribe: (() => void) | null = null;
+  let sessionSync: ReturnType<typeof connectSessionSync> = null;
   let active = false;
 
   let snapshot: AuthSnapshot = {
@@ -74,6 +77,15 @@ export function createAuthStore() {
     operation = null;
     replaceSession("anonymous", null);
     update({ isSubmitting: false });
+  }
+
+  function handleSessionExpired() {
+    const hadSession = snapshot.status === "authenticated";
+    clearSession();
+
+    // Ответ auth/me при перепроверке не рассылаем обратно: иначе вкладки
+    // с общей истёкшей cookie запустят бесконечные проверки друг у друга.
+    if (hadSession) sessionSync?.publish();
   }
 
   function acceptSession(response: AuthResponse) {
@@ -174,6 +186,8 @@ export function createAuthStore() {
     active = false;
     unsubscribe?.();
     unsubscribe = null;
+    sessionSync?.close();
+    sessionSync = null;
     operation?.abort();
     operation = null;
     privateController.abort();
@@ -192,7 +206,16 @@ export function createAuthStore() {
     start() {
       if (!active) {
         active = true;
-        unsubscribe = onSessionExpired(clearSession);
+        unsubscribe = onSessionExpired(handleSessionExpired);
+
+        // Mock хранит аккаунты отдельно в каждой вкладке и не имитирует
+        // общий сервер. Между вкладками синхронизируем настоящий API.
+        if (!USE_MOCK) {
+          sessionSync = connectSessionSync(() => {
+            if (active) void refreshSession();
+          });
+        }
+
         void refreshSession();
       }
 
@@ -212,25 +235,40 @@ export function createAuthStore() {
     },
 
     login: (data: LoginRequest) =>
-      submit((signal) => authApi.login(data, signal), acceptSession),
+      submit(
+        (signal) => authApi.login(data, signal),
+        (response) => {
+          acceptSession(response);
+          sessionSync?.publish();
+        },
+      ),
 
     register: (data: RegisterRequest) =>
       submit(
         (signal) => authApi.register(data, signal),
         (response) => {
           acceptSession(response);
+          sessionSync?.publish();
           return response.recovery_code;
         },
       ),
 
     // При сбое logout сессия сохраняется; UI сможет предложить повторить выход.
-    logout: () => submit((signal) => authApi.logout(signal), clearSession),
+    logout: () =>
+      submit(
+        (signal) => authApi.logout(signal),
+        () => {
+          clearSession();
+          sessionSync?.publish();
+        },
+      ),
 
     setPassword: (data: TokenPasswordRequest) =>
       submit(
         (signal) => authApi.setPasswordWithToken(data, signal),
         (response) => {
           clearSession();
+          sessionSync?.publish();
           return response.recovery_code;
         },
       ),
