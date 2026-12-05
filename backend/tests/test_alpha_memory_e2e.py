@@ -235,3 +235,110 @@ def test_memory_question_with_filler_terms_finds_source():
         assert answer["status"] == "answered"
         (source,) = answer["sources"]
         assert source["quote"] == text[source["start_char"] : source["end_char"]]
+
+
+def test_memory_registration_uses_configured_password_blocklist(tmp_path):
+    blocklist = tmp_path / "blocklist.txt"
+    blocklist.write_text("long-compromised-password\n", encoding="utf-8")
+    app = create_memory_app(AlphaSettings(_env_file=None, env="test", password_blocklist=blocklist))
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "person@example.test",
+                "display_name": "Test",
+                "password": "long-compromised-password",
+            },
+            headers={"origin": ORIGIN},
+        )
+    assert response.status_code == 422
+    assert response.json()["error"]["details"]["reason"] == "compromised"
+
+
+def test_history_global_switch_and_single_preparation():
+    from app.llm.mock import MockLLM
+
+    class RecordingAdapter:
+        def __init__(self):
+            self.prepared = []
+            self.generated = []
+
+        def prepare_generation(self, request):
+            self.prepared.append(request)
+            return request
+
+        def generate_prepared(self, request):
+            self.generated.append(request)
+            return MockLLM().generate(request)
+
+    llm = RecordingAdapter()
+    app = create_memory_app(
+        AlphaSettings(_env_file=None, env="test", chat_history_turns=0), llm=llm
+    )
+    with TestClient(app, base_url="https://testserver") as client:
+        user, headers = register(client, "nohistory@example.test")
+        workspace = f"/api/v1/workspaces/{user['personal_workspace_id']}"
+        doc, _ = put_document(client, workspace, headers, "Ставка налога составляет 7%.")
+        chat = client.post(workspace + "/chats", headers=headers, json={}).json()["id"]
+        for question in ("Какова ставка налога?", "Какая ставка налога?"):
+            response = client.post(
+                f"{workspace}/chats/{chat}/messages",
+                headers=headers,
+                json={
+                    "client_message_id": str(uuid4()),
+                    "question": question,
+                    "scope": {"type": "documents", "document_ids": [doc.rsplit("/", 1)[-1]]},
+                    "use_history": True,
+                },
+            )
+            assert response.status_code == 201, response.text
+        assert len(llm.prepared) == len(llm.generated) == 2
+        assert all(a is b for a, b in zip(llm.prepared, llm.generated, strict=True))
+        assert all(not request.history for request in llm.generated)
+
+
+def test_memory_history_limit_one_keeps_only_most_recent_pair():
+    from app.llm.mock import MockLLM
+
+    class Recorder:
+        def __init__(self):
+            self.requests = []
+
+        def generate(self, request):
+            self.requests.append(request)
+            return MockLLM().generate(request)
+
+    adapter = Recorder()
+    app = create_memory_app(
+        AlphaSettings(_env_file=None, env="test", chat_history_turns=1), llm=adapter
+    )
+    with TestClient(app, base_url="https://testserver") as client:
+        user, headers = register(client, "onehistory@example.test")
+        workspace = f"/api/v1/workspaces/{user['personal_workspace_id']}"
+        doc, _ = put_document(client, workspace, headers, "Ставка налога составляет 7%.")
+        chat = client.post(workspace + "/chats", headers=headers, json={}).json()["id"]
+        questions = (
+            "Какова ставка налога?",
+            "Какова ставка налога!",
+            "Какова ставка налога?",
+        )
+        for question in questions:
+            response = client.post(
+                f"{workspace}/chats/{chat}/messages",
+                headers=headers,
+                json={
+                    "client_message_id": str(uuid4()),
+                    "question": question,
+                    "scope": {"type": "documents", "document_ids": [doc.rsplit("/", 1)[-1]]},
+                    "use_history": True,
+                },
+            )
+            assert response.status_code == 201, response.text
+            assert response.json()["assistant_message"]["status"] == "answered", (
+                question,
+                response.text,
+            )
+    assert len(adapter.requests) == 3
+    assert not adapter.requests[0].history
+    assert len(adapter.requests[1].history) == len(adapter.requests[2].history) == 1
+    assert adapter.requests[2].history[0].question == questions[1]

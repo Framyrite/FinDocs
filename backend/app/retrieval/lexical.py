@@ -88,16 +88,6 @@ def _latin_acronyms(text: str) -> set[str]:
     return acronyms
 
 
-def _missing_named_terms(question: str, corpus_text: str) -> bool:
-    """Avoid fallback when an explicitly named Latin entity is absent."""
-    corpus_lower = corpus_text.casefold()
-    return any(
-        word.casefold() not in corpus_lower
-        for word in WORD_PATTERN.findall(question)
-        if len(word) >= 3 and word.isascii() and word.isalpha() and word.istitle()
-    )
-
-
 def _is_compound(question: str) -> bool:
     """Treat coordinated questions conservatively during fallback."""
     return "&" in question or "и" in [word.casefold() for word in WORD_PATTERN.findall(question)]

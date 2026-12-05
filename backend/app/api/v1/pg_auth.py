@@ -22,7 +22,6 @@ from app.api.v1.auth import (
     SetPassword,
     network,
 )
-from app.api.v1.postgres import workspace_rows
 from app.api.v1.responses import (
     AuthResponse,
     RecoveryCodeResponse,
@@ -35,6 +34,7 @@ from app.api.v1.security import SESSION_COOKIE, ActiveSession
 from app.auth.alpha import Account, AuthService, MemoryAuthRepository, digest, now, timestamp
 from app.core.alpha_config import AlphaSettings
 from app.repositories.uow import UnitOfWorkFactory
+from app.repositories.workspace_access import workspace_rows
 
 SESSION_COOKIE_HEADERS = {"Set-Cookie": {"schema": {"type": "string"}}}
 
@@ -82,15 +82,9 @@ class PgAuth:
             config.argon2_max_concurrency,
             registration_open=False,
             max_users=0,
+            environment=config.env,
+            password_blocklist=config.password_blocklist,
         )
-
-        self.passwords.environment = config.env
-        if config.password_blocklist is not None:
-            lines = config.password_blocklist.read_text(encoding="utf-8").splitlines()
-            entries = frozenset(line.casefold() for line in lines if line)
-            if config.env == "stand" and len({line for line in lines if line}) < 100_000:
-                raise ValueError("Для stand нужен список минимум из 100 000 паролей.")
-            self.passwords.blocklist |= entries
 
     def audit(self, action, *, user_id=None, request_id=None, outcome="success", meta=None):
         with self.factory.begin(user_id) as uow:

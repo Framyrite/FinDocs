@@ -18,6 +18,7 @@ from app.api.v1.auth import TextValue
 from app.api.v1.cursors import CursorBinding, CursorKey, decode_cursor, encode_cursor
 from app.api.v1.documents_http import MAX_TXT_BYTES, original_range, txt_too_large
 from app.auth.alpha import Account, AuthService, now, timestamp
+from app.domain.common import DocumentStatus
 from app.processing import (
     ContentTooLargeError,
     EmptyDocumentError,
@@ -26,7 +27,7 @@ from app.processing import (
     process_txt_v2,
 )
 
-type Status = Literal["uploaded", "processing", "ready", "error"]
+Status = DocumentStatus
 
 
 @dataclass(slots=True)

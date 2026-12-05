@@ -25,6 +25,8 @@ def create_memory_app(settings: AlphaSettings | None = None, *, llm=None) -> Fas
         config.argon2_max_concurrency,
         registration_open=config.registration_mode == "open",
         max_users=config.max_users,
+        environment=config.env,
+        password_blocklist=config.password_blocklist,
     )
     documents = MemoryDocuments(
         auth,
@@ -36,7 +38,7 @@ def create_memory_app(settings: AlphaSettings | None = None, *, llm=None) -> Fas
     )
     if llm is None:
         llm = OllamaLLMAdapter(config) if config.llm_provider == "ollama" else MockLLM()
-    chats = MemoryChats(documents, llm)
+    chats = MemoryChats(documents, llm, history_turns=config.chat_history_turns)
 
     @asynccontextmanager
     async def lifespan(_application):
