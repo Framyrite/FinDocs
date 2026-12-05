@@ -105,8 +105,9 @@ class Chat:
 
 
 class MemoryChats:
-    def __init__(self, documents: MemoryDocuments, llm):
+    def __init__(self, documents: MemoryDocuments, llm, *, history_turns: int = 2):
         self.documents = documents
+        self.history_turns = history_turns
         self.llm: AlphaLLMAdapter = AlphaAdapterBridge(llm)
         self.chats: dict[UUID, Chat] = {}
         self.semaphore = asyncio.Semaphore(1)
@@ -297,7 +298,7 @@ class MemoryChats:
         history = []
         query = request.question
         budget = 1500
-        if body.use_history:
+        if body.use_history and self.history_turns:
             for previous in reversed(tuple(chat.exchanges.values())):
                 answer = previous.assistant.payload
                 if (
@@ -312,7 +313,7 @@ class MemoryChats:
                 if size <= budget:
                     history.append((HistoryTurn(prior, answer["content"]), previous.context))
                     budget -= size
-                    if len(history) == 2:
+                    if len(history) == self.history_turns:
                         break
         expanded = bool(history and should_expand_search(query))
         if expanded:

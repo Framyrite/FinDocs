@@ -47,6 +47,7 @@ async def ask_question(
     chat_view,
     message_view,
     select_recent_history,
+    history_turns,
 ):
     user = request.state.session.user_id
     selection = body.scope
@@ -144,9 +145,9 @@ async def ask_question(
         with factory.begin(user) as uow:
             ctx = require_workspace(uow, user, workspace_id)
             chunks = uow.processing.chunks_for_scope(ctx, resolved)
-            if body.use_history:
+            if body.use_history and history_turns:
                 candidates = uow.chats.history_candidates(uow, ctx, chat_id, ticket.seq)
-                history = select_recent_history(candidates, allowed.keys())
+                history = select_recent_history(candidates, allowed.keys())[:history_turns]
         query = normalized.question
         expanded = bool(history and should_expand_search(query))
         if expanded:

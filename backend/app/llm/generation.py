@@ -162,8 +162,10 @@ class AlphaAdapterBridge:
         return prepare(request) if prepare is not None else request
 
     def generate_prepared(self, request: GenerationRequest) -> GenerationResult:
-        generate = getattr(self.adapter, "generate_prepared", self.adapter.generate)
-        return generate(request)
+        generate = getattr(self.adapter, "generate_prepared", None)
+        if generate is not None:
+            return generate(request)
+        return self.adapter.generate(request)
 
 
 INSUFFICIENT = GenerationResult("none", "", ())

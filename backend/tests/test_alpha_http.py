@@ -334,3 +334,11 @@ def test_body_limit_counts_asgi_chunks_without_content_length():
     chunks = [b"x" * (600 * 1024)] * 4
     assert asyncio.run(exercise(path, "application/json", chunks)) == (2, 413)
     assert asyncio.run(exercise(path, "text/plain", chunks)) == (0, 415)
+
+
+def test_history_turns_environment_validation(monkeypatch):
+    monkeypatch.setenv("FINDOCS_CHAT_HISTORY_TURNS", "0")
+    assert AlphaSettings(_env_file=None).chat_history_turns == 0
+    monkeypatch.setenv("FINDOCS_CHAT_HISTORY_TURNS", "3")
+    with pytest.raises(ValidationError):
+        AlphaSettings(_env_file=None)

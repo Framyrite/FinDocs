@@ -1527,3 +1527,25 @@ def test_postgres_question_with_filler_terms_finds_source(tmp_path):
             assert source["quote"] == source_text[source["start_char"] : source["end_char"]]
     finally:
         engine.dispose()
+
+
+def test_unexpected_storage_error_logs_only_safe_sqlstate(tmp_path, caplog):
+    import logging
+
+    from starlette.requests import Request
+
+    from app.domain.exceptions import IntegrityViolation, StorageLayerError
+
+    app = create_postgres_app(auth_test_settings(tmp_path))
+    request = Request({"type": "http", "headers": [], "state": {"request_id": "test-request"}})
+    cause = RuntimeError("private SQL and document content")
+    cause.orig = SimpleNamespace(sqlstate="23505")
+    error = IntegrityViolation("private_constraint", "secret database detail")
+    error.__cause__ = cause
+    with caplog.at_level(logging.ERROR, logger="uvicorn.error.findocs"):
+        response = asyncio.run(app.exception_handlers[StorageLayerError](request, error))
+    assert response.status_code == 500
+    assert "test-request" in caplog.text and "IntegrityViolation" in caplog.text
+    assert "sqlstate=23505" in caplog.text
+    assert "private" not in caplog.text and "secret" not in caplog.text
+    assert b"private" not in response.body and b"secret" not in response.body

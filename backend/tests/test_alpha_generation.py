@@ -381,3 +381,18 @@ def test_real_tokenizer_partial_number_cannot_be_cited(generation_request):
     assert not build_alpha_sources(
         request, result, {chunk.run_id: original}, {chunk.document_id: "source.txt"}
     )
+
+
+def test_bridge_supports_adapter_implementing_only_alpha_protocol(generation_request):
+    from app.llm.generation import AlphaAdapterBridge, GenerationResult
+
+    class NewAdapter:
+        def prepare_generation(self, request):
+            return request
+
+        def generate_prepared(self, request):
+            return GenerationResult("none", "", ())
+
+    adapter = AlphaAdapterBridge(NewAdapter())
+    prepared = adapter.prepare_generation(generation_request)
+    assert adapter.generate_prepared(prepared).supported == "none"

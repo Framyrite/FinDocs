@@ -25,6 +25,7 @@ class AlphaSettings(Settings):
     max_users: int = Field(default=50, ge=1)
     max_storage_bytes: int = Field(default=1024**3, ge=1)
     llm_max_concurrency: int = Field(default=1, ge=1)
+    chat_history_turns: int = Field(default=2, ge=0, le=2)
 
     @field_validator("allowed_origins")
     @classmethod

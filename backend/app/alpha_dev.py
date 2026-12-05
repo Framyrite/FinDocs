@@ -38,7 +38,7 @@ def create_memory_app(settings: AlphaSettings | None = None, *, llm=None) -> Fas
     )
     if llm is None:
         llm = OllamaLLMAdapter(config) if config.llm_provider == "ollama" else MockLLM()
-    chats = MemoryChats(documents, llm)
+    chats = MemoryChats(documents, llm, history_turns=config.chat_history_turns)
 
     @asynccontextmanager
     async def lifespan(_application):

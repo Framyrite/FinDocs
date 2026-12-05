@@ -854,11 +854,17 @@ class GenerationResult:
     answer: str
     used_fragments: tuple[str, ...]          # ⊆ fragment_id запроса; иначе ответ трактуется как insufficient_info
 
-class LLMAdapter(Protocol):
-    def generate(self, request: GenerationRequest) -> GenerationResult: ...   # Raises: LLMUnavailable, LLMTimeout
+class AlphaLLMAdapter(Protocol):
+    def prepare_generation(self, request: GenerationRequest) -> GenerationRequest: ...
+    def generate_prepared(self, request: GenerationRequest) -> GenerationResult: ...
+    # generate_prepared: Raises LLMUnavailable, LLMTimeout
 ```
 
-`MockLLM` и `OllamaLLMAdapter` переходят на `GenerationRequest` в одном PR (M7). Существующие тесты передают `history=()` и `allow_partial=False`, поэтому их ожидания не меняются.
+Сервис вызывает `prepare_generation` один раз; именно подготовленный запрос используется
+для генерации, построения источников и фиксации контекста. `generate_prepared` не должен
+повторно изменять запрос. `AlphaAdapterBridge` поддерживает существующие адаптеры с
+`generate(request)`, а прежний интерфейс `generate(question, context)` сохраняется для legacy.
+Изменение внутреннего интерфейса требует технического ревью Влада.
 
 ### 14.11. Что замораживается для α и кем
 

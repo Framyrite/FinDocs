@@ -1,6 +1,7 @@
 """PostgreSQL-backed Alpha application and administrator command."""
 
 import logging
+import re
 import sys
 from contextlib import asynccontextmanager
 from uuid import UUID
@@ -46,7 +47,7 @@ from app.repositories.db import create_db_engine
 from app.repositories.uow import UnitOfWorkFactory
 from app.services.workspace_access import require_workspace
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("uvicorn.error.findocs")
 REVISION = "0005_alpha_retention"
 
 
@@ -129,7 +130,14 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
         routes=(
             *((build_pg_auth_routes(auth),) if config.auth_mode == "accounts" else ()),
             build_pg_document_routes(factory, storage, limits, secret, upload_preflight),
-            build_pg_chat_routes(factory, storage, llm, secret, config.llm_max_concurrency),
+            build_pg_chat_routes(
+                factory,
+                storage,
+                llm,
+                secret,
+                config.llm_max_concurrency,
+                config.chat_history_turns,
+            ),
         ),
     )
 
@@ -185,6 +193,16 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
             status, code = 403, "forbidden"
         else:
             status, code, message = 500, "internal_error", "Внутренняя ошибка сервера."
+            cause = exc.__cause__
+            sqlstate = getattr(getattr(cause, "orig", None), "sqlstate", None)
+            if not isinstance(sqlstate, str) or re.fullmatch(r"[0-9A-Z]{5}", sqlstate) is None:
+                sqlstate = "unknown"
+            logger.error(
+                "request_id=%s error_type=%s sqlstate=%s",
+                request.state.request_id,
+                type(exc).__name__,
+                sqlstate,
+            )
         return await application_error(request, ApiError(status, code, message, details=details))
 
     @app.exception_handler(OperationalError)

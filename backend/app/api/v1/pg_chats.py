@@ -77,7 +77,9 @@ def title(value):
     return value.strip()
 
 
-def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int = 1) -> APIRouter:
+def build_pg_chat_routes(
+    factory, storage, llm, secret: bytes, concurrency: int = 1, history_turns: int = 2
+) -> APIRouter:
     router = APIRouter(route_class=workspace_route(factory))
     base = "/workspaces/{workspace_id}/chats"
     path = base + "/{chat_id}"
@@ -241,6 +243,7 @@ def build_pg_chat_routes(factory, storage, llm, secret: bytes, concurrency: int 
             chat_view,
             message_view,
             select_recent_history,
+            history_turns,
         )
 
     return router
