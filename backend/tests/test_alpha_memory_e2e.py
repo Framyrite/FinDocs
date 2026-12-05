@@ -295,3 +295,50 @@ def test_history_global_switch_and_single_preparation():
         assert len(llm.prepared) == len(llm.generated) == 2
         assert all(a is b for a, b in zip(llm.prepared, llm.generated, strict=True))
         assert all(not request.history for request in llm.generated)
+
+
+def test_memory_history_limit_one_keeps_only_most_recent_pair():
+    from app.llm.mock import MockLLM
+
+    class Recorder:
+        def __init__(self):
+            self.requests = []
+
+        def generate(self, request):
+            self.requests.append(request)
+            return MockLLM().generate(request)
+
+    adapter = Recorder()
+    app = create_memory_app(
+        AlphaSettings(_env_file=None, env="test", chat_history_turns=1), llm=adapter
+    )
+    with TestClient(app, base_url="https://testserver") as client:
+        user, headers = register(client, "onehistory@example.test")
+        workspace = f"/api/v1/workspaces/{user['personal_workspace_id']}"
+        doc, _ = put_document(client, workspace, headers, "Ставка налога составляет 7%.")
+        chat = client.post(workspace + "/chats", headers=headers, json={}).json()["id"]
+        questions = (
+            "Какова ставка налога?",
+            "Какова ставка налога!",
+            "Какова ставка налога?",
+        )
+        for question in questions:
+            response = client.post(
+                f"{workspace}/chats/{chat}/messages",
+                headers=headers,
+                json={
+                    "client_message_id": str(uuid4()),
+                    "question": question,
+                    "scope": {"type": "documents", "document_ids": [doc.rsplit("/", 1)[-1]]},
+                    "use_history": True,
+                },
+            )
+            assert response.status_code == 201, response.text
+            assert response.json()["assistant_message"]["status"] == "answered", (
+                question,
+                response.text,
+            )
+    assert len(adapter.requests) == 3
+    assert not adapter.requests[0].history
+    assert len(adapter.requests[1].history) == len(adapter.requests[2].history) == 1
+    assert adapter.requests[2].history[0].question == questions[1]

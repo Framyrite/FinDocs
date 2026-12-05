@@ -240,3 +240,51 @@ def test_sec13_public_openapi_operations_match_guard_allowlist(resources):
         ("POST", path) for path in GUEST_POST_PATHS
     }
     assert public == expected
+
+
+def test_pg_history_limit_one_keeps_only_most_recent_pair(resources):
+    from app.api.v1.auth import CSRF_COOKIE
+    from app.llm.mock import MockLLM
+
+    class Recorder:
+        def __init__(self):
+            self.requests = []
+
+        def generate(self, request):
+            self.requests.append(request)
+            return MockLLM().generate(request)
+
+    _, owner, _, _, paths, settings, _ = resources
+    adapter = Recorder()
+    configured = settings.model_copy(update={"chat_history_turns": 1})
+    with TestClient(
+        create_postgres_app(configured, llm=adapter), base_url="https://testserver"
+    ) as client:
+        client.cookies.update(owner.cookies)
+        headers = {"origin": "http://localhost:5173", "x-csrf-token": client.cookies[CSRF_COOKIE]}
+        workspace = paths["getWorkspace"]
+        created = client.post(workspace + "/chats", headers=headers, json={})
+        assert created.status_code == 201, created.text
+        messages = workspace + "/chats/" + created.json()["id"] + "/messages"
+        questions = (
+            "Какова ставка налога?",
+            "Какова ставка налога!",
+            "Какова ставка налога?",
+        )
+        for question in questions:
+            response = client.post(
+                messages,
+                headers=headers,
+                json={
+                    "client_message_id": str(uuid4()),
+                    "question": question,
+                    "scope": {"type": "workspace"},
+                    "use_history": True,
+                },
+            )
+            assert response.status_code == 201, response.text
+            assert response.json()["assistant_message"]["status"] == "answered"
+    assert len(adapter.requests) == 3
+    assert not adapter.requests[0].history
+    assert len(adapter.requests[1].history) == len(adapter.requests[2].history) == 1
+    assert adapter.requests[2].history[0].question == questions[1]
