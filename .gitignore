@@ -5,3 +5,5 @@ __pycache__/
 .venv/
 venv/
 .vscode/
+# Local Docker Compose settings
+/.env
