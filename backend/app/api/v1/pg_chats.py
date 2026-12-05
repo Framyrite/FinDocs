@@ -15,9 +15,10 @@ from app.api.v1.pg_chat_inputs import Question
 from app.api.v1.postgres import workspace_route
 from app.api.v1.responses import Chat, ChatPage, MessageExchange, MessagePage, SourceDetail, errors
 from app.auth.alpha import now, timestamp
+from app.chat.alpha_requests import Scope
 from app.domain.common import UNSET
-from app.llm.generation import AlphaAdapterBridge, AlphaLLMAdapter, HistoryTurn
-from app.services.chat_generation import ask_question
+from app.llm.generation import AlphaAdapterBridge, AlphaLLMAdapter
+from app.services.chat_generation import AskCommand, ask_question
 from app.services.workspace_access import require_workspace
 
 
@@ -58,17 +59,6 @@ def message_view(row):
         if row.error_code
         else None,
     }
-
-
-def select_recent_history(candidates, allowed):
-    history, budget = [], 1500
-    # The repository returns chronological order; prioritize the newest turn.
-    for turn in reversed(candidates):
-        size = len(turn.question) + len(turn.answer)
-        if size <= budget and set(turn.context_document_ids) <= allowed:
-            history.append((HistoryTurn(turn.question, turn.answer), turn.context_document_ids))
-            budget -= size
-    return history
 
 
 def title(value):
@@ -230,20 +220,36 @@ def build_pg_chat_routes(
     async def ask(
         request: Request, response: Response, workspace_id: UUID, chat_id: UUID, body: Question
     ):
-        return await ask_question(
+        selection = body.scope
+        if selection is None:
+            scope = None
+        elif selection.type == "folders":
+            raise ApiError(422, "validation_error", "Недопустимая область поиска.")
+        elif selection.type == "documents":
+            scope = Scope("documents", tuple(selection.document_ids))
+        else:
+            scope = Scope("workspace")
+        result = await ask_question(
             factory,
             storage,
             alpha_llm,
             semaphore,
-            request,
-            response,
-            workspace_id,
-            chat_id,
-            body,
-            chat_view,
-            message_view,
-            select_recent_history,
+            AskCommand(
+                request.state.session.user_id,
+                workspace_id,
+                chat_id,
+                body.client_message_id,
+                body.question,
+                scope,
+                body.use_history,
+            ),
             history_turns,
         )
+        response.status_code = 200 if result.replayed else 201
+        return {
+            "chat": chat_view(result.chat),
+            "user_message": message_view(result.exchange.user_message),
+            "assistant_message": message_view(result.exchange.assistant_message),
+        }
 
     return router

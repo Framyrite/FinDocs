@@ -4,23 +4,23 @@ import logging
 from datetime import timedelta
 from uuid import uuid4
 
-from app.api.alpha_http import ApiError
-from app.api.v1.documents_http import MAX_TXT_BYTES, txt_too_large
-from app.api.v1.postgres import document_view
 from app.domain.blobs import BlobKey
 from app.domain.documents import NewDocument
 from app.domain.exceptions import BlobTooLarge, QuotaExceeded
+from app.services.errors import ServiceError
 from app.services.workspace_access import require_workspace
 
 logger = logging.getLogger(__name__)
 
 
-def persist_upload(factory, storage, limits, user, workspace, name, file, request_id):
+def persist_upload(
+    factory, storage, limits, user, workspace, name, file, request_id, max_txt_bytes
+):
     prefix = file.read(8192)
     if not prefix:
-        raise ApiError(422, "empty_file", "Файл пуст.")
+        raise ServiceError("empty_file", "Файл пуст.")
     if b"\0" in prefix:
-        raise ApiError(422, "validation_error", "TXT-файл содержит двоичные данные.")
+        raise ServiceError("validation_error", "TXT-файл содержит двоичные данные.")
     document_id = uuid4()
     key = BlobKey(workspace, document_id, "original")
     with factory.begin(user) as uow:
@@ -28,13 +28,17 @@ def persist_upload(factory, storage, limits, user, workspace, name, file, reques
         uow.blobs.reserve(uow, key, workspace, timedelta(hours=1))
         uow.commit()
     try:
-        with storage.open_writer(key, MAX_TXT_BYTES) as writer:
+        with storage.open_writer(key, max_txt_bytes) as writer:
             writer.write(prefix)
             while chunk := file.read(64 * 1024):
                 writer.write(chunk)
             info = writer.finish()
     except BlobTooLarge as exc:
-        raise txt_too_large() from exc
+        raise ServiceError(
+            "file_too_large",
+            f"Размер файла превышает {max_txt_bytes // 1024**2} МиБ.",
+            details={"max_size_mb": max_txt_bytes // 1024**2},
+        ) from exc
     try:
         with factory.begin(user) as uow:
             ctx = require_workspace(uow, user, workspace)
@@ -62,4 +66,4 @@ def persist_upload(factory, storage, limits, user, workspace, name, file, reques
         except Exception:
             logger.warning("Could not expedite GC for rejected upload %s", document_id)
         raise
-    return document_view(record)
+    return record

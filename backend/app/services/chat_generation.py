@@ -1,11 +1,11 @@
 """Application service for an Alpha chat generation."""
 
 import asyncio
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from uuid import UUID
 
-from starlette.concurrency import run_in_threadpool
+from anyio.to_thread import run_sync
 
-from app.api.alpha_http import ApiError
 from app.chat.alpha_requests import (
     Scope,
     ScopeInputError,
@@ -16,10 +16,12 @@ from app.chat.alpha_requests import (
 from app.chat.alpha_sources import build_alpha_sources
 from app.domain.blobs import BlobKey
 from app.domain.chats import (
+    ChatRecord,
     CompleteOutcome,
     DocumentsScope,
     GenerationOutput,
     NewSource,
+    StoredExchange,
     WorkspaceScope,
 )
 from app.domain.exceptions import NotFound, StorageUnavailable
@@ -28,42 +30,50 @@ from app.llm.generation import (
     AlphaLLMAdapter,
     ContextFragment,
     GenerationRequest,
+    HistoryTurn,
     bounded_fragments,
 )
 from app.retrieval.lexical import rank_texts
+from app.services.errors import ServiceError
 from app.services.workspace_access import require_workspace
 
 
+@dataclass(frozen=True, slots=True)
+class AskCommand:
+    user_id: UUID
+    workspace_id: UUID
+    chat_id: UUID
+    client_message_id: UUID
+    question: str
+    scope: Scope | None
+    use_history: bool
+
+
+@dataclass(frozen=True, slots=True)
+class AskResult:
+    chat: ChatRecord
+    exchange: StoredExchange
+    replayed: bool
+
+
+def select_recent_history(candidates, allowed):
+    history, budget = [], 1500
+    for turn in reversed(candidates):
+        size = len(turn.question) + len(turn.answer)
+        if size <= budget and set(turn.context_document_ids) <= allowed:
+            history.append((HistoryTurn(turn.question, turn.answer), turn.context_document_ids))
+            budget -= size
+    return history
+
+
 async def ask_question(
-    factory,
-    storage,
-    llm: AlphaLLMAdapter,
-    semaphore,
-    request,
-    response,
-    workspace_id,
-    chat_id,
-    body,
-    chat_view,
-    message_view,
-    select_recent_history,
-    history_turns,
-):
-    user = request.state.session.user_id
-    selection = body.scope
-    if selection is None:
-        scope = None
-    elif selection.type == "folders":
-        raise ApiError(422, "validation_error", "Недопустимая область поиска.")
-    elif selection.type == "documents":
-        scope = Scope("documents", tuple(selection.document_ids or ()))
-    else:
-        scope = Scope("workspace")
+    factory, storage, llm: AlphaLLMAdapter, semaphore, command: AskCommand, history_turns: int
+) -> AskResult:
+    user, workspace_id, chat_id = command.user_id, command.workspace_id, command.chat_id
     try:
-        normalized = normalize_question(body.question, scope, body.use_history)
+        normalized = normalize_question(command.question, command.scope, command.use_history)
     except ScopeInputError as exc:
-        raise ApiError(
-            422,
+        raise ServiceError(
             exc.code,
             str(exc),
             details={"max_length": 2000} if exc.code == "question_too_long" else None,
@@ -74,14 +84,10 @@ async def ask_question(
         if normalized.scope.type == "workspace"
         else DocumentsScope(normalized.scope.document_ids)
     )
-    key, fingerprint = body.client_message_id, normalized.fingerprint()
+    key, fingerprint = command.client_message_id, normalized.fingerprint()
 
-    def serialize(uow, ctx, exchange):
-        return {
-            "chat": chat_view(uow.chats.get_chat(uow, ctx, chat_id)),
-            "user_message": message_view(exchange.user_message),
-            "assistant_message": message_view(exchange.assistant_message),
-        }
+    def package(uow, ctx, exchange, replayed):
+        return AskResult(uow.chats.get_chat(uow, ctx, chat_id), exchange, replayed)
 
     def begin():
         with factory.begin(user) as uow:
@@ -91,22 +97,20 @@ async def ask_question(
             previous = uow.chats.find_by_client_id(uow, ctx, chat_id, key)
             if previous:
                 if previous.request_fingerprint != fingerprint:
-                    raise ApiError(422, "idempotency_mismatch", "Параметры повтора изменились.")
+                    raise ServiceError("idempotency_mismatch", "Параметры повтора изменились.")
                 status = previous.assistant_message.generation_status
                 if status == "completed":
-                    return serialize(uow, ctx, previous), None, None
+                    return package(uow, ctx, previous, True), None, None
                 if status == "pending":
-                    raise ApiError(
-                        409,
+                    raise ServiceError(
                         "message_in_progress",
                         "Ответ готовится.",
                         details={"retry_after_seconds": 1},
                     )
             if chat.status != "active":
-                raise ApiError(409, "chat_archived", "Чат в архиве.")
+                raise ServiceError("chat_archived", "Чат в архиве.")
             if chat.generating:
-                raise ApiError(
-                    409,
+                raise ServiceError(
                     "chat_busy",
                     "Чат уже готовит ответ.",
                     details={"retry_after_seconds": 1},
@@ -122,7 +126,7 @@ async def ask_question(
                     key,
                     normalized.question,
                     repo_scope,
-                    body.use_history,
+                    command.use_history,
                     fingerprint,
                 )
             if ticket.seq == 1 and chat.title_source == "default":
@@ -134,9 +138,8 @@ async def ask_question(
             uow.commit()
             return None, ticket, resolved
 
-    replay, ticket, resolved = await run_in_threadpool(begin)
+    replay, ticket, resolved = await run_sync(begin)
     if replay is not None:
-        response.status_code = 200
         return replay
 
     def generate():
@@ -145,7 +148,7 @@ async def ask_question(
         with factory.begin(user) as uow:
             ctx = require_workspace(uow, user, workspace_id)
             chunks = uow.processing.chunks_for_scope(ctx, resolved)
-            if body.use_history and history_turns:
+            if command.use_history and history_turns:
                 candidates = uow.chats.history_candidates(uow, ctx, chat_id, ticket.seq)
                 history = select_recent_history(candidates, allowed.keys())[:history_turns]
         query = normalized.question
@@ -245,9 +248,7 @@ async def ask_question(
     details = {"assistant_message_id": str(ticket.assistant_message_id)}
 
     def model_error(code):
-        return ApiError(
-            504 if code == "llm_timeout" else 503, code, "Модель недоступна.", details=details
-        )
+        return ServiceError(code, "Модель недоступна.", details=details)
 
     def finish(output=None, error=None):
         with factory.begin(user) as uow:
@@ -258,8 +259,8 @@ async def ask_question(
                 outcome = uow.chats.complete_generation(uow, ctx, ticket, output)
             uow.commit()
         if outcome == CompleteOutcome.CONTEXT_CHANGED:
-            raise ApiError(
-                409, "context_changed", "Документы контекста изменились.", details=details
+            raise ServiceError(
+                "context_changed", "Документы контекста изменились.", details=details
             )
         if error is not None and outcome == CompleteOutcome.STORED:
             return None
@@ -271,19 +272,16 @@ async def ask_question(
                 raise NotFound("message_not_found", "Сообщение не найдено.")
             message = exchange.assistant_message
             if message.generation_status == "completed":
-                status = 200 if outcome == CompleteOutcome.STALE else 201
-                return serialize(uow, ctx, exchange), status
+                return package(uow, ctx, exchange, outcome == CompleteOutcome.STALE)
             if message.generation_status == "pending":
-                raise ApiError(
-                    409,
+                raise ServiceError(
                     "message_in_progress",
                     "Ответ готовится.",
                     details={"retry_after_seconds": 1},
                 )
             if message.error_code in ("llm_unavailable", "llm_timeout"):
                 raise model_error(message.error_code)
-            raise ApiError(
-                503,
+            raise ServiceError(
                 "service_unavailable",
                 "Генерация прервана. Повтори запрос с тем же client_message_id.",
                 details=details,
@@ -293,26 +291,24 @@ async def ask_question(
         try:
             await asyncio.wait_for(semaphore.acquire(), timeout=5)
         except TimeoutError as exc:
-            raise ApiError(
-                429,
+            raise ServiceError(
                 "too_many_requests",
                 "Очередь генерации занята.",
-                headers={"Retry-After": "5"},
+                retry_after=5,
             ) from exc
         try:
-            output = await run_in_threadpool(generate)
+            output = await run_sync(generate)
         finally:
             semaphore.release()
     except LLMUnavailable as exc:
         code = "llm_timeout" if isinstance(exc, LLMTimeout) else "llm_unavailable"
-        result = await run_in_threadpool(finish, None, code)
+        result = await run_sync(finish, None, code)
         if result is None:
             raise model_error(code) from exc
     except Exception:
-        result = await run_in_threadpool(finish, None, "generation_interrupted")
+        result = await run_sync(finish, None, "generation_interrupted")
         if result is None:
             raise
     else:
-        result = await run_in_threadpool(finish, output)
-    exchange, response.status_code = result
-    return exchange
+        result = await run_sync(finish, output)
+    return result

@@ -45,6 +45,7 @@ from app.llm.ollama import OllamaLLMAdapter
 from app.repositories.blobs import LocalBlobStorage
 from app.repositories.db import create_db_engine
 from app.repositories.uow import UnitOfWorkFactory
+from app.services.errors import ServiceError
 from app.services.workspace_access import require_workspace
 
 logger = logging.getLogger("uvicorn.error.findocs")
@@ -163,6 +164,40 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
                     request.state.request_id,
                 )
         return _error_response(request, exc)
+
+    @app.exception_handler(ServiceError)
+    async def service_error(request: Request, exc: ServiceError):
+        status = {
+            "workspace_not_found": 404,
+            "empty_file": 422,
+            "file_too_large": 413,
+            "validation_error": 422,
+            "scope_required": 422,
+            "scope_empty": 422,
+            "question_too_long": 422,
+            "idempotency_mismatch": 422,
+            "message_in_progress": 409,
+            "chat_archived": 409,
+            "chat_busy": 409,
+            "context_changed": 409,
+            "too_many_requests": 429,
+            "llm_unavailable": 503,
+            "llm_timeout": 504,
+            "service_unavailable": 503,
+        }.get(exc.code)
+        if status is None:
+            logger.error(
+                "Unknown service error type=%s request_id=%s",
+                type(exc).__name__,
+                request.state.request_id,
+            )
+            return await application_error(
+                request, ApiError(500, "internal_error", "Внутренняя ошибка сервера.")
+            )
+        headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after is not None else None
+        return await application_error(
+            request, ApiError(status, exc.code, exc.message, details=exc.details, headers=headers)
+        )
 
     @app.exception_handler(StorageLayerError)
     async def storage_error(request: Request, exc: StorageLayerError):

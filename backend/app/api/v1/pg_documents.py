@@ -157,7 +157,7 @@ def build_pg_document_routes(
             raise ApiError(415, "unsupported_format", "Загрузи TXT-файл.")
         if file.size is not None and file.size > MAX_TXT_BYTES:
             raise txt_too_large()
-        return await run_in_threadpool(
+        record = await run_in_threadpool(
             persist_upload,
             factory,
             storage,
@@ -167,7 +167,9 @@ def build_pg_document_routes(
             name,
             file.file,
             request.state.request_id,
+            MAX_TXT_BYTES,
         )
+        return document_view(record)
 
     @router.get(
         path + "/{document_id}",
