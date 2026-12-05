@@ -50,3 +50,43 @@ it("при отказе Clipboard оставляет код для ручног�
   );
   expect(screen.getByText(recoveryFixture.recovery_code)).toBeInTheDocument();
 });
+
+it("предупреждает до подтверждения, включая состояние после копирования", async () => {
+  const user = userEvent.setup();
+
+  vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+
+  render(
+    <RecoveryCode code={recoveryFixture.recovery_code} onConfirm={vi.fn()} />,
+  );
+
+  const unload = () => {
+    const event = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+
+  expect(unload()).toBe(true);
+
+  await user.click(screen.getByRole("button", { name: "Скопировать код" }));
+  expect(unload()).toBe(true);
+
+  await user.click(screen.getByLabelText("Код восстановления сохранён"));
+  expect(unload()).toBe(false);
+
+  await user.click(screen.getByLabelText("Код восстановления сохранён"));
+  expect(unload()).toBe(true);
+});
+
+it("удаляет предупреждение при размонтировании", () => {
+  const { unmount } = render(
+    <RecoveryCode code={recoveryFixture.recovery_code} onConfirm={vi.fn()} />,
+  );
+
+  unmount();
+
+  const event = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(event);
+
+  expect(event.defaultPrevented).toBe(false);
+});

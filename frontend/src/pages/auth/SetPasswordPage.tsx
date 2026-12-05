@@ -77,7 +77,11 @@ export function SetPasswordPage() {
 
     if (busy.current || remaining > 0 || step.kind !== "form") return;
 
-    const length = Array.from(password).length;
+    // Менеджер паролей может изменить DOM без события onChange.
+    const currentPassword = input.current?.value ?? password;
+    setValue(currentPassword);
+
+    const length = Array.from(currentPassword).length;
     const message =
       length < 15
         ? passwordErrors.too_short
@@ -99,7 +103,7 @@ export function SetPasswordPage() {
     try {
       const code = await setPassword({
         token: step.token,
-        new_password: password,
+        new_password: currentPassword,
       });
 
       if (!alive.current) return;
@@ -246,7 +250,11 @@ export function SetPasswordPage() {
                 className="fd-auth-password-toggle"
                 aria-label={visible ? "Скрыть пароль" : "Показать пароль"}
                 aria-pressed={visible}
-                onClick={() => setVisible(!visible)}
+                onClick={() => {
+                  // Сохраняем автозаполнение перед перерисовкой поля.
+                  setValue(input.current?.value ?? password);
+                  setVisible(!visible);
+                }}
               >
                 {visible ? "Скрыть" : "Показать"}
               </button>

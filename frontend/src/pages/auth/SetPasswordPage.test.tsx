@@ -290,3 +290,74 @@ it("блокирует повторную отправку и игнорируе
     screen.queryByText(recoveryFixture.recovery_code),
   ).not.toBeInTheDocument();
 });
+
+it("отправляет новый пароль, автозаполненный без onChange", async () => {
+  mount();
+
+  // Дожидаемся первоначальной проверки сессии перед автозаполнением.
+  await act(async () => {});
+
+  const input = screen.getByLabelText<HTMLInputElement>("Новый пароль", {
+    exact: true,
+  });
+
+  input.value = password;
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Сохранить пароль" }),
+  );
+
+  expect(
+    await screen.findByText(recoveryFixture.recovery_code),
+  ).toBeInTheDocument();
+
+  expect(authApi.setPasswordWithToken).toHaveBeenCalledWith(
+    { token, new_password: password },
+    expect.any(AbortSignal),
+  );
+});
+
+it("проверяет длину автозаполненного пароля и сохраняет его при ошибке", async () => {
+  mount();
+  await act(async () => {});
+
+  const input = screen.getByLabelText<HTMLInputElement>("Новый пароль", {
+    exact: true,
+  });
+
+  input.value = "short";
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Сохранить пароль" }),
+  );
+
+  expect(
+    screen.getByText("Пароль должен содержать не менее 15 символов."),
+  ).toBeInTheDocument();
+
+  expect(input).toHaveValue("short");
+  expect(authApi.setPasswordWithToken).not.toHaveBeenCalled();
+});
+
+it("сохраняет автозаполнение при показе и скрытии пароля", async () => {
+  mount();
+  await act(async () => {});
+
+  const input = screen.getByLabelText<HTMLInputElement>("Новый пароль", {
+    exact: true,
+  });
+
+  input.value = password;
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Показать пароль" }),
+  );
+
+  expect(input).toHaveAttribute("type", "text");
+  expect(input).toHaveValue(password);
+
+  await userEvent.click(screen.getByRole("button", { name: "Скрыть пароль" }));
+
+  expect(input).toHaveAttribute("type", "password");
+  expect(input).toHaveValue(password);
+});

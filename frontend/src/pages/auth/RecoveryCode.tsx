@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 
 interface RecoveryCodeProps {
   code: string;
@@ -11,6 +11,23 @@ export function RecoveryCode({ code, onConfirm }: RecoveryCodeProps) {
   const id = useId();
   const [saved, setSaved] = useState(false);
   const [copyMessage, setCopyMessage] = useState("");
+
+  // Браузер предупреждает при обновлении или закрытии страницы,
+  // пока пользователь не подтвердил сохранение кода.
+  useEffect(() => {
+    if (saved) return;
+
+    const warnBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+
+    window.addEventListener("beforeunload", warnBeforeUnload);
+
+    return () => {
+      window.removeEventListener("beforeunload", warnBeforeUnload);
+    };
+  }, [saved]);
 
   async function copyCode() {
     try {
