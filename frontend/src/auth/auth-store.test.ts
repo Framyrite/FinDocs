@@ -226,19 +226,33 @@ describe("Состояние авторизации", () => {
     await result;
   });
 
-  it("очищает сессию по времени её истечения", async () => {
+  it("не завершает сессию по первоначальному сроку и не опрашивает auth/me в фоне", async () => {
     vi.mocked(authApi.getMe).mockResolvedValue({
       ...authFixture,
       session_expires_at: new Date(Date.now() + 1000).toISOString(),
     });
 
     const store = await startStore();
-    const signal = store.getSnapshot().sessionSignal;
+    const previous = store.getSnapshot();
 
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(13 * 60 * 60 * 1000);
 
-    expect(store.getSnapshot().status).toBe("anonymous");
-    expect(signal.aborted).toBe(true);
+    expect(store.getSnapshot()).toBe(previous);
+    expect(store.getSnapshot().status).toBe("authenticated");
+    expect(previous.sessionSignal.aborted).toBe(false);
+    expect(authApi.getMe).toHaveBeenCalledTimes(1);
+  });
+
+  it("доверяет успешной проверке backend при расхождении часов браузера", async () => {
+    vi.mocked(authApi.getMe).mockResolvedValue({
+      ...authFixture,
+      session_expires_at: new Date(Date.now() - 60_000).toISOString(),
+    });
+
+    const store = await startStore();
+
+    expect(store.getSnapshot().status).toBe("authenticated");
+    expect(store.getSnapshot().sessionSignal.aborted).toBe(false);
   });
 
   it("после cleanup не принимает старый ответ и допускает повторный запуск", async () => {

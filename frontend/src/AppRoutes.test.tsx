@@ -8,6 +8,7 @@ import { ApiNetworkError, ApiRequestError } from "./api/errors";
 import { notifySessionExpired } from "./api/session-events";
 import { AuthProvider } from "./auth/AuthProvider";
 import { AppRoutes } from "./AppRoutes";
+import { request } from "./api/client";
 
 vi.mock("./api/auth", () => ({
   authApi: {
@@ -15,6 +16,11 @@ vi.mock("./api/auth", () => ({
     login: vi.fn(),
     logout: vi.fn(),
   },
+}));
+
+vi.mock("./api/config", () => ({
+  API_BASE_URL: "/api",
+  USE_MOCK: false,
 }));
 
 const library = `/w/${authFixture.personal_workspace_id}/library`;
@@ -208,3 +214,51 @@ it("при 403 от auth/me открывает вход и позволяет в
   expect(authApi.getMe).toHaveBeenCalledTimes(1);
   expect(authApi.login).toHaveBeenCalledTimes(1);
 });
+
+it.each(["unauthenticated", "session_expired"])(
+  "HTTP 401 %s очищает авторизацию и возвращает со страницы библиотеки на вход",
+  async (code) => {
+    vi.mocked(authApi.getMe).mockResolvedValue(response());
+
+    mount(library);
+
+    await screen.findByRole("heading", {
+      name: "Вы вошли в FinDocs",
+    });
+
+    vi.mocked(fetch).mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: {
+            code,
+            message: "Требуется вход в систему.",
+          },
+        }),
+        {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        },
+      ),
+    );
+
+    await act(async () => {
+      await expect(
+        request(
+          `/v1/workspaces/${authFixture.personal_workspace_id}/documents`,
+        ),
+      ).rejects.toMatchObject({
+        status: 401,
+        code,
+      });
+    });
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "Добро пожаловать!",
+      }),
+    ).toBeInTheDocument();
+
+    expect(screen.getByTestId("pathname")).toHaveTextContent("/login");
+    expect(screen.queryByText(authFixture.user.email)).not.toBeInTheDocument();
+  },
+);

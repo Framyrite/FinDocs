@@ -34,7 +34,6 @@ export function createAuthStore() {
   let privateController = new AbortController();
   let operation: AbortController | null = null;
   let unsubscribe: (() => void) | null = null;
-  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   let active = false;
 
   let snapshot: AuthSnapshot = {
@@ -48,7 +47,6 @@ export function createAuthStore() {
 
   function update(patch: Partial<AuthSnapshot>) {
     snapshot = { ...snapshot, ...patch };
-
     for (const listener of listeners) listener();
   }
 
@@ -59,7 +57,6 @@ export function createAuthStore() {
     session: AuthSession | null,
     error: string | null = null,
   ) {
-    clearTimeout(expiryTimer);
     privateController.abort();
     privateController = new AbortController();
 
@@ -75,42 +72,15 @@ export function createAuthStore() {
   function clearSession() {
     operation?.abort();
     operation = null;
-
     replaceSession("anonymous", null);
     update({ isSubmitting: false });
   }
 
-  // Длинные сроки разбиваем на интервалы: браузер ограничивает setTimeout.
-  function watchExpiry(expiresAt: number) {
-    const remaining = expiresAt - Date.now();
-
-    if (remaining <= 0) {
-      clearSession();
-      return;
-    }
-
-    expiryTimer = setTimeout(
-      () => watchExpiry(expiresAt),
-      Math.min(remaining, 2_147_483_647),
-    );
-  }
-
   function acceptSession(response: AuthResponse) {
-    const expiresAt = Date.parse(response.session_expires_at);
-
-    if (!Number.isFinite(expiresAt)) {
+    // Backend продлевает idle-срок при активности. Первоначальное время
+    // не используем как локальный дедлайн и не сравниваем с часами браузера.
+    if (!Number.isFinite(Date.parse(response.session_expires_at))) {
       throw new ApiResponseError(200);
-    }
-
-    if (expiresAt <= Date.now()) {
-      clearSession();
-
-      throw new ApiRequestError(
-        401,
-        "session_expired",
-        "Сессия истекла. Войдите снова.",
-        { code: "session_expired" },
-      );
     }
 
     // Явно выбираем поля: RegisterResponse не сохранит здесь recovery_code.
@@ -119,20 +89,15 @@ export function createAuthStore() {
       personal_workspace_id: response.personal_workspace_id,
       session_expires_at: response.session_expires_at,
     });
-
-    watchExpiry(expiresAt);
   }
 
   function begin() {
-    if (!active) {
-      throw new DOMException("AuthProvider отключён", "AbortError");
-    }
+    if (!active) throw new DOMException("AuthProvider отключён", "AbortError");
 
     operation?.abort();
 
     const controller = new AbortController();
     operation = controller;
-
     return controller;
   }
 
@@ -142,16 +107,12 @@ export function createAuthStore() {
 
   async function refreshSession() {
     const controller = begin();
-
     replaceSession("checking", null);
     update({ isSubmitting: false });
 
     try {
       const response = await authApi.getMe(controller.signal);
-
-      if (isCurrent(controller)) {
-        acceptSession(response);
-      }
+      if (isCurrent(controller)) acceptSession(response);
     } catch (error) {
       if (!isCurrent(controller)) return;
 
@@ -173,9 +134,7 @@ export function createAuthStore() {
         );
       }
     } finally {
-      if (operation === controller) {
-        operation = null;
-      }
+      if (operation === controller) operation = null;
     }
   }
 
@@ -183,9 +142,8 @@ export function createAuthStore() {
     request: (signal: AbortSignal) => Promise<T>,
     accept: (result: T) => R,
   ): Promise<R> {
-    if (snapshot.isSubmitting) {
+    if (snapshot.isSubmitting)
       throw new Error("Дождитесь завершения предыдущего действия.");
-    }
 
     const controller = begin();
 
@@ -200,9 +158,8 @@ export function createAuthStore() {
       const result = await request(controller.signal);
 
       // Даже если transport проигнорировал abort, старый ответ не принимаем.
-      if (!isCurrent(controller)) {
+      if (!isCurrent(controller))
         throw new DOMException("Запрос отменён", "AbortError");
-      }
 
       return accept(result);
     } finally {
@@ -217,8 +174,6 @@ export function createAuthStore() {
     active = false;
     unsubscribe?.();
     unsubscribe = null;
-
-    clearTimeout(expiryTimer);
     operation?.abort();
     operation = null;
     privateController.abort();
@@ -229,7 +184,6 @@ export function createAuthStore() {
 
     subscribe(listener: () => void) {
       listeners.add(listener);
-
       return () => {
         listeners.delete(listener);
       };
@@ -251,6 +205,7 @@ export function createAuthStore() {
     // Первоначальную проверку auth/me этот метод не прерывает.
     cancelPendingAction() {
       if (!snapshot.isSubmitting) return;
+
       operation?.abort();
       operation = null;
       update({ isSubmitting: false });
