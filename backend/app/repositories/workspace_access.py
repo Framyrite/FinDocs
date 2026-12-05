@@ -20,7 +20,6 @@ def workspace_rows(uow: UnitOfWork, user: UUID, workspace_id: UUID | None = None
             LEFT JOIN findocs.workspace_usage u ON u.workspace_id = w.id
             WHERE (CAST(:ws AS uuid) IS NULL OR w.id = :ws)
             ORDER BY w.kind, lower(w.name), w.id
-            LIMIT 100
             """),
             {"user": user, "ws": workspace_id},
         )

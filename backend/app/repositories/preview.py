@@ -21,17 +21,12 @@ class PgPreviewRepository:
         if doc.status != "ready":
             raise ConflictError("document_not_ready")
         params = {"ws": ctx.workspace_id, "doc": document_id, "run": run_id or doc.active_run_id}
-        run = self._conn.execute(
-            text("""
-                SELECT status FROM findocs.processing_runs
-                WHERE workspace_id = :ws AND document_id = :doc AND id = :run
-                  AND (superseded_at IS NULL OR superseded_at > now() - interval '30 days')
-            """),
-            params,
-        ).one_or_none()
-        if run is None:
+        status = self._conn.execute(
+            text("SELECT findocs.lock_preview_run(:ws, :doc, :run)"), params
+        ).scalar_one()
+        if status is None:
             raise NotFound("preview_run_expired")
-        return doc, run.status, params
+        return doc, status, params
 
     def metadata(self, ctx, document_id: UUID, *, run_id: UUID | None = None):
         doc, status, params = self._resolve(ctx, document_id, run_id)

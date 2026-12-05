@@ -2,6 +2,8 @@
 
 from uuid import UUID
 
+from sqlalchemy import text
+
 from app.domain.common import AccessContext
 from app.repositories.uow import UnitOfWork
 from app.repositories.workspace_access import workspace_rows
@@ -11,6 +13,10 @@ from app.services.errors import ServiceError
 def require_workspace(
     uow: UnitOfWork, user: UUID, workspace_id: UUID, *, action: str | None = None
 ) -> AccessContext:
+    if action in ("document.write", "document.delete", "folder.write"):
+        uow.conn.execute(
+            text("SELECT findocs.lock_workspace_content_access(:ws)"), {"ws": workspace_id}
+        )
     rows = workspace_rows(uow, user, workspace_id)
     if not rows or (rows[0]["status"] == "pending_deletion" and action != "workspace.restore"):
         raise ServiceError("workspace_not_found", "Пространство не найдено.")

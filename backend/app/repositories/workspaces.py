@@ -24,6 +24,9 @@ class PgWorkspaceRepository:
         """
         params = {"workspace_id": workspace_id, "owner_id": owner_id, "name": name}
         try:
+            self._conn.execute(
+                text("SELECT id FROM findocs.users WHERE id = :owner_id FOR UPDATE"), params
+            )
             # INSERT RETURNING невозможен, пока не создано членство и RLS скрывает строку.
             self._conn.execute(
                 text("""
@@ -50,6 +53,7 @@ class PgWorkspaceRepository:
     def transfer_ownership(self, *, workspace_id: UUID, new_owner_id: UUID) -> None:
         """Передать владение существующему участнику через защищённую SQL-функцию."""
         try:
+            self._lock_membership_user(workspace_id, new_owner_id)
             self._conn.execute(
                 text("SELECT findocs.app_transfer_ownership(:workspace_id, :new_owner_id)"),
                 {"workspace_id": workspace_id, "new_owner_id": new_owner_id},
@@ -225,7 +229,14 @@ class PgWorkspaceRepository:
             raise ConflictError("personal_workspace")
         return row
 
+    def _lock_membership_user(self, workspace_id: UUID, user_id: UUID):
+        self._conn.execute(
+            text("SELECT findocs.lock_membership_user(:workspace, :user)"),
+            {"workspace": workspace_id, "user": user_id},
+        )
+
     def change_member_role(self, workspace_id: UUID, user_id: UUID, role: str):
+        self._lock_membership_user(workspace_id, user_id)
         self.lock_shared_owner(workspace_id)
         if role not in ("viewer", "editor"):
             raise ValueError("Invalid member role")
@@ -240,11 +251,12 @@ class PgWorkspaceRepository:
         ).scalar_one_or_none()
         if updated is None:
             if self.members(workspace_id, user_id=user_id):
-                raise ConflictError("ownership_transfer_required")
+                raise ConflictError("cannot_change_owner_role")
             raise NotFound("member_not_found")
         return self.members(workspace_id, user_id=user_id)[0]
 
     def remove_member(self, workspace_id: UUID, user_id: UUID, *, leave: bool = False):
+        self._lock_membership_user(workspace_id, user_id)
         if not leave:
             self.lock_shared_owner(workspace_id)
         params = {"workspace": workspace_id, "user": user_id}
@@ -260,7 +272,9 @@ class PgWorkspaceRepository:
         ).scalar_one_or_none()
         if removed is None:
             if self.members(workspace_id, user_id=user_id):
-                raise ConflictError("ownership_transfer_required")
+                raise ConflictError(
+                    "ownership_transfer_required" if leave else "cannot_remove_owner"
+                )
             raise NotFound("member_not_found")
         self._conn.execute(
             text("""
@@ -271,6 +285,7 @@ class PgWorkspaceRepository:
         )
 
     def transfer_versioned(self, workspace_id: UUID, new_owner_id: UUID, version: int):
+        self._lock_membership_user(workspace_id, new_owner_id)
         row = self.lock_shared_owner(workspace_id)
         if row.version != version:
             raise VersionConflict(current_version=row.version)

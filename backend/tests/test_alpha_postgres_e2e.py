@@ -319,6 +319,18 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                 http.get(members), "get", "/v1/workspaces/{workspace_id}/members"
             ).json()["items"]
             invited_user = roster[1]["user"]["id"]
+            owner_id = account["user"]["id"]
+            owner_role = http.patch(
+                f"{members}/{owner_id}", headers=headers, json={"role": "viewer"}
+            )
+            assert owner_role.status_code == 409
+            assert owner_role.json()["error"]["code"] == "cannot_change_owner_role"
+            owner_removal = http.delete(f"{members}/{owner_id}", headers=headers)
+            assert owner_removal.status_code == 409
+            assert owner_removal.json()["error"]["code"] == "cannot_remove_owner"
+            owner_leave = http.post(shared_url + "/leave", headers=headers)
+            assert owner_leave.status_code == 409
+            assert owner_leave.json()["error"]["code"] == "ownership_transfer_required"
             promoted = checked(
                 http.patch(f"{members}/{invited_user}", headers=headers, json={"role": "editor"}),
                 "patch",
@@ -587,9 +599,49 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
             assert http.get(doc_url + "/preview").json()["run_id"] != old_run
             superseded = http.get(doc_url + "/preview", params={"run_id": old_run})
             assert superseded.status_code == 200 and superseded.json()["run_status"] == "superseded"
-            with engine.begin() as conn:
-                from app.repositories.retention import PgRetentionRepository
+            from app.domain.common import AccessContext
+            from app.repositories.retention import PgRetentionRepository
 
+            app_engine = create_db_engine(APP_DSN)
+            try:
+                user_id = UUID(account["user"]["id"])
+                ws_id = UUID(account["personal_workspace_id"])
+                ctx = AccessContext(user_id, ws_id, "owner", "active")
+                with UnitOfWorkFactory(app_engine).begin(user_id) as preview_uow:
+                    assert (
+                        preview_uow.preview.metadata(ctx, UUID(document), run_id=UUID(old_run))[
+                            "block_count"
+                        ]
+                        > 0
+                    )
+                    with engine.begin() as conn:
+                        conn.execute(
+                            text(
+                                "UPDATE findocs.processing_runs SET superseded_at = "
+                                "now() - interval '31 days' WHERE id = :id"
+                            ),
+                            {"id": old_run},
+                        )
+                        PgRetentionRepository(conn).cleanup_batch()
+                        assert (
+                            conn.execute(
+                                text("SELECT id FROM findocs.processing_runs WHERE id = :id"),
+                                {"id": old_run},
+                            ).first()
+                            is not None
+                        )
+                    assert (
+                        preview_uow.conn.execute(
+                            text(
+                                "SELECT count(*) FROM findocs.document_blocks WHERE run_id = :run"
+                            ),
+                            {"run": old_run},
+                        ).scalar_one()
+                        > 0
+                    )
+            finally:
+                app_engine.dispose()
+            with engine.begin() as conn:
                 conn.execute(
                     text(
                         "UPDATE findocs.processing_runs "

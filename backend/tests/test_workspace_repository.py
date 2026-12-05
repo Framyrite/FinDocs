@@ -301,3 +301,160 @@ def test_concurrent_invitations_cannot_exceed_member_limit(uow_factory: UnitOfWo
     with uow_factory.begin(owner) as uow:
         assert len(uow.workspaces.members(workspace_id)) == 200
         assert len(uow.invitations.list_active(workspace_id)) == 1
+
+
+def test_workspace_limit_is_atomic(uow_factory: UnitOfWorkFactory) -> None:
+    owner = _user(uow_factory)
+    with uow_factory.begin(owner) as uow:
+        for _ in range(98):
+            uow.workspaces.create_shared(workspace_id=uuid4(), owner_id=owner, name="Quota")
+        uow.commit()
+    barrier = Barrier(2)
+
+    def create(_):
+        try:
+            with uow_factory.begin(owner) as uow:
+                barrier.wait(timeout=10)
+                uow.workspaces.create_shared(workspace_id=uuid4(), owner_id=owner, name="Last")
+                uow.commit()
+            return "ok"
+        except QuotaExceeded as exc:
+            assert (exc.code, exc.limit) == ("workspace_limit_reached", 100)
+            return "limit"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(create, range(2))) == ["limit", "ok"]
+    with uow_factory.begin(owner) as uow:
+        from app.repositories.workspace_access import workspace_rows
+
+        assert len(workspace_rows(uow, owner)) == 100
+
+
+def test_owner_role_errors_match_contract(uow_factory: UnitOfWorkFactory) -> None:
+    owner, ws = _user(uow_factory), uuid4()
+    with uow_factory.begin(owner) as uow:
+        uow.workspaces.create_shared(workspace_id=ws, owner_id=owner, name="Owner")
+        uow.commit()
+    for operation, code in (
+        (lambda repo: repo.change_member_role(ws, owner, "viewer"), "cannot_change_owner_role"),
+        (lambda repo: repo.remove_member(ws, owner), "cannot_remove_owner"),
+        (lambda repo: repo.remove_member(ws, owner, leave=True), "ownership_transfer_required"),
+    ):
+        with pytest.raises(ConflictError) as err, uow_factory.begin(owner) as uow:
+            operation(uow.workspaces)
+        assert err.value.code == code
+
+
+def test_role_change_waits_for_content_transaction(uow_factory: UnitOfWorkFactory) -> None:
+    from concurrent.futures import TimeoutError
+
+    from app.services.errors import ServiceError
+    from app.services.workspace_access import require_workspace
+
+    owner, editor, ws = _user(uow_factory), _user(uow_factory), uuid4()
+    with uow_factory.begin(owner) as uow:
+        uow.workspaces.create_shared(workspace_id=ws, owner_id=owner, name="Role")
+        uow.conn.execute(
+            text(
+                "INSERT INTO findocs.workspace_members (workspace_id, user_id, role) "
+                "VALUES (:ws, :user, 'editor')"
+            ),
+            {"ws": ws, "user": editor},
+        )
+        uow.commit()
+
+    def downgrade():
+        with uow_factory.begin(owner) as uow:
+            uow.workspaces.change_member_role(ws, editor, "viewer")
+            uow.commit()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with uow_factory.begin(editor) as uow:
+            require_workspace(uow, editor, ws, action="document.write")
+            future = pool.submit(downgrade)
+            with pytest.raises(TimeoutError):
+                future.result(timeout=0.3)
+            uow.commit()
+        future.result(timeout=10)
+    with uow_factory.begin(editor) as uow:
+        with pytest.raises(ServiceError) as err:
+            require_workspace(uow, editor, ws, action="document.write")
+        assert err.value.code == "forbidden"
+
+
+def test_account_deletion_and_role_change_do_not_deadlock(uow_factory: UnitOfWorkFactory) -> None:
+    from concurrent.futures import TimeoutError
+
+    owner, member, ws = _user(uow_factory), _user(uow_factory), uuid4()
+    with uow_factory.begin(owner) as uow:
+        uow.workspaces.create_shared(workspace_id=ws, owner_id=owner, name="Deletion")
+        uow.conn.execute(
+            text(
+                "INSERT INTO findocs.workspace_members (workspace_id, user_id, role) "
+                "VALUES (:ws, :user, 'editor')"
+            ),
+            {"ws": ws, "user": member},
+        )
+        uow.commit()
+
+    def change():
+        try:
+            with uow_factory.begin(owner) as uow:
+                uow.workspaces.change_member_role(ws, member, "viewer")
+                uow.commit()
+            return "changed"
+        except NotFound:
+            return "removed"
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with uow_factory.begin(member) as uow:
+            uow.conn.execute(
+                text("SELECT id FROM findocs.users WHERE id=:id FOR UPDATE"), {"id": member}
+            )
+            future = pool.submit(change)
+            with pytest.raises(TimeoutError):
+                future.result(timeout=0.3)
+            uow.users.delete_account(uow, member)
+            uow.commit()
+        assert future.result(timeout=10) == "removed"
+
+
+def test_create_and_accept_share_workspace_limit(uow_factory: UnitOfWorkFactory) -> None:
+    member, inviter, ws = _user(uow_factory), _user(uow_factory), uuid4()
+    token = hashlib.sha256(uuid4().bytes).digest()
+    with uow_factory.begin(member) as uow:
+        for _ in range(98):
+            uow.workspaces.create_shared(workspace_id=uuid4(), owner_id=member, name="Quota")
+        uow.commit()
+    with uow_factory.begin(inviter) as uow:
+        uow.workspaces.create_shared(workspace_id=ws, owner_id=inviter, name="Invited")
+        uow.invitations.create(
+            invitation_id=uuid4(),
+            workspace_id=ws,
+            token_hash=token,
+            role="viewer",
+            invited_by=inviter,
+            expires_at=datetime.now(UTC) + timedelta(days=1),
+        )
+        uow.commit()
+    barrier = Barrier(2)
+
+    def run(kind):
+        try:
+            with uow_factory.begin(member) as uow:
+                barrier.wait(timeout=10)
+                if kind == "create":
+                    uow.workspaces.create_shared(workspace_id=uuid4(), owner_id=member, name="Last")
+                else:
+                    uow.invitations.accept(token)
+                uow.commit()
+            return kind, "ok"
+        except QuotaExceeded as exc:
+            assert (exc.code, exc.limit) == ("workspace_limit_reached", 100)
+            return kind, "limit"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = dict(pool.map(run, ("create", "accept")))
+    assert sorted(results.values()) == ["limit", "ok"]
+    with uow_factory.begin(inviter) as uow:
+        assert len(uow.invitations.list_active(ws)) == (results["accept"] == "limit")
