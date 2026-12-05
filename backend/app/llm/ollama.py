@@ -324,7 +324,9 @@ class OllamaLLMAdapter(LLMAdapter):
     def _generate_alpha(self, request: GenerationRequest) -> GenerationResult:
         if not request.question.strip():
             raise ValueError("Вопрос не может быть пустым.")
-        request = self.prepare_generation(request)
+        return self.generate_prepared(self.prepare_generation(request))
+
+    def generate_prepared(self, request: GenerationRequest) -> GenerationResult:
         if not request.fragments:
             return INSUFFICIENT
         context = self._alpha_context(request)
