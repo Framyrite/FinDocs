@@ -599,3 +599,46 @@ def test_filename_case_insensitive_sort_and_delete_vs_publish_race(
         f_pub = pool.submit(_do_publish)
         assert f_del.result() == "deleted"
         assert f_pub.result() in ("published", "document_gone")
+
+
+def test_failed_directory_sync_leaves_recoverable_pending_blob(
+    uow_factory: UnitOfWorkFactory, tmp_path: Path, monkeypatch
+) -> None:
+    import errno
+
+    from app.repositories.gc import BlobGarbageCollector
+
+    storage = LocalBlobStorage(tmp_path)
+    workspace, document = uuid4(), uuid4()
+    key = BlobKey(workspace, document, "original")
+    with uow_factory.begin_service() as uow:
+        uow.blobs.reserve(uow, key, workspace, timedelta(hours=1))
+        uow.commit()
+
+    def fail(_directory):
+        raise PermissionError(errno.EACCES, "test")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "_fsync_dir", fail)
+        with pytest.raises(StorageUnavailable), storage.open_writer(key, 1024) as writer:
+            writer.write(b"test")
+            writer.finish()
+    assert (tmp_path / key.path()).exists()
+    with uow_factory.begin_service() as uow:
+        assert (
+            uow.conn.execute(
+                text("SELECT state FROM findocs.blob_objects WHERE storage_key=:key"),
+                {"key": key.path()},
+            ).scalar_one()
+            == "pending"
+        )
+        uow.conn.execute(
+            text(
+                "UPDATE findocs.blob_objects SET not_before=now()-interval '1 second' "
+                "WHERE storage_key=:key"
+            ),
+            {"key": key.path()},
+        )
+        uow.commit()
+    BlobGarbageCollector().cleanup_batch(uow_factory, storage)
+    assert not (tmp_path / key.path()).exists()

@@ -223,6 +223,15 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
         elif isinstance(exc, InsufficientStorage):
             status, code, message = 507, exc.code, str(exc)
         elif isinstance(exc, StorageUnavailable):
+            cause = exc.__cause__
+            number = getattr(cause, "errno", None)
+            logger.error(
+                "Storage unavailable: request_id=%s code=%s error_type=%s errno=%s",
+                request.state.request_id,
+                exc.code,
+                type(cause).__name__ if cause is not None else "unknown",
+                number if isinstance(number, int) else None,
+            )
             status, code = 503, "service_unavailable"
         elif isinstance(exc, DeleteForbidden):
             status, code = 403, "forbidden"

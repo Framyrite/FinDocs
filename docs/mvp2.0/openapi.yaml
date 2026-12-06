@@ -1750,8 +1750,9 @@ components:
     UserMessage:
       type: object
       additionalProperties: false
-      required: [id, seq, role, content, scope, use_history, created_at]
+      required: [id, client_message_id, seq, role, content, scope, use_history, created_at]
       properties:
+        client_message_id: {$ref: '#/components/schemas/Uuid'}
         id: {$ref: '#/components/schemas/Uuid'}
         seq: {type: integer, minimum: 1}
         role: {const: user}

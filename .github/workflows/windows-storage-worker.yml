@@ -1,0 +1,37 @@
+name: Windows Storage and Worker
+
+on:
+  push:
+    branches: [main]
+    paths: ['backend/**', '.github/workflows/windows-storage-worker.yml']
+  pull_request:
+    branches: [main]
+    paths: ['backend/**', '.github/workflows/windows-storage-worker.yml']
+
+jobs:
+
+  windows-storage-worker:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Download tokenizer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force models/multilingual-e5-small | Out-Null
+          Invoke-WebRequest -Uri 'https://huggingface.co/intfloat/multilingual-e5-small/resolve/ada7b62be30f82b0bc5da131b0477721c8fc14e9/tokenizer.json' -OutFile models/multilingual-e5-small/tokenizer.json
+      - name: Exercise native Windows storage and worker
+        env:
+          PYTHONPATH: .
+        run: >-
+          python -m pytest -q tests/test_windows_storage_worker.py
+          tests/test_alpha_memory_e2e.py::test_full_memory_vertical_and_isolation
+          tests/test_alpha_memory_e2e.py::test_failed_message_retries_from_server_history
