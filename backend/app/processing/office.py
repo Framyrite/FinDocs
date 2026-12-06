@@ -228,9 +228,10 @@ def _docx_cell_text(cell) -> str:
     pieces = []
     for item in cell.iter_inner_content():
         if isinstance(item, Table):
-            pieces.extend(
-                " | ".join(_docx_cell_text(child) for child in row.cells) for row in item.rows
-            )
+            for row in item.rows:
+                cells = [_docx_cell_text(child) for child in row.cells]
+                if any(cell.strip() for cell in cells):
+                    pieces.append(" | ".join(cells))
         elif item.text.strip():
             pieces.append(item.text.strip())
     return " ".join(piece for piece in pieces if piece)
@@ -268,6 +269,8 @@ def process_docx(data: bytes, document_id: UUID) -> ProcessingResult:
                 labels = bool(headers) and all(headers) and len(set(headers)) == len(headers)
                 for index, row in enumerate(element.rows, 1):
                     cells = [_docx_cell_text(cell) for cell in row.cells]
+                    if not any(cell.strip() for cell in cells):
+                        continue
                     content = (
                         " | ".join(
                             f"{key}: {value}" for key, value in zip(headers, cells, strict=True)

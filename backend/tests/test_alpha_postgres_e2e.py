@@ -963,19 +963,81 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
 
                     with monkeypatch.context() as failed_purge:
                         failed_purge.setattr(worker, "purge", fail_purge)
-                        assert worker.run_one()
+                        for attempt in range(1, 6):
+                            assert worker.run_one()
+                            with engine.begin() as conn:
+                                retried = conn.execute(
+                                    text("""
+                                        UPDATE findocs.jobs SET run_after=now()
+                                        WHERE document_id=:doc AND kind='purge_document'
+                                        RETURNING attempts, last_error_code, status
+                                    """),
+                                    {"doc": UUID(document)},
+                                ).one()
+                            assert (retried.attempts, retried.last_error_code) == (
+                                attempt,
+                                "purge_failed",
+                            )
+                        assert retried.status == "failed"
+                    worker.recover_document_purges()
                     with engine.begin() as conn:
-                        retried = conn.execute(
-                            text("""
-                                UPDATE findocs.jobs SET run_after=now()
-                                WHERE document_id=:doc AND kind='purge_document'
-                                  AND status='queued' AND run_after > now()
-                                RETURNING attempts, last_error_code
-                                """),
+                        assert (
+                            conn.execute(
+                                text(
+                                    "SELECT count(*) FROM findocs.jobs WHERE document_id=:doc "
+                                    "AND kind='purge_document' AND status IN ('queued','running')"
+                                ),
+                                {"doc": UUID(document)},
+                            ).scalar_one()
+                            == 0
+                        )
+                        conn.execute(
+                            text(
+                                "UPDATE findocs.jobs SET finished_at=now()-interval '9 minutes' "
+                                "WHERE document_id=:doc AND kind='purge_document' "
+                                "AND status='failed'"
+                            ),
                             {"doc": UUID(document)},
-                        ).one()
-                    assert (retried.attempts, retried.last_error_code) == (1, "purge_failed")
+                        )
+                    worker.recover_document_purges()
+                    worker.recover_document_purges()
+                    with engine.connect() as conn:
+                        assert (
+                            conn.execute(
+                                text(
+                                    "SELECT count(*) FROM findocs.jobs WHERE document_id=:doc "
+                                    "AND kind='purge_document' AND status='queued'"
+                                ),
+                                {"doc": UUID(document)},
+                            ).scalar_one()
+                            == 1
+                        )
                     assert worker.run_one()
+                    with engine.connect() as conn:
+                        assert (
+                            conn.execute(
+                                text("SELECT count(*) FROM findocs.documents WHERE id=:doc"),
+                                {"doc": UUID(document)},
+                            ).scalar_one()
+                            == 0
+                        )
+                        assert (
+                            conn.execute(
+                                text("SELECT count(*) FROM findocs.chunks WHERE document_id=:doc"),
+                                {"doc": UUID(document)},
+                            ).scalar_one()
+                            == 0
+                        )
+                        assert (
+                            conn.execute(
+                                text(
+                                    "SELECT bool_and(quote='' AND redacted_at IS NOT NULL) "
+                                    "FROM findocs.message_sources WHERE document_id=:doc"
+                                ),
+                                {"doc": UUID(document)},
+                            ).scalar_one()
+                            is True
+                        )
                     worker.sweep(90)
                     ws_id, doc_id = UUID(account["personal_workspace_id"]), UUID(document)
                     blob_keys = (
@@ -1278,6 +1340,23 @@ def test_pdf_and_docx_through_postgres_worker(tmp_path):
                     assert rows[-1]["location"]["table"] == {"table": 1, "row": 1}
                 downloaded = http.get(url + "/original", headers={"Range": "bytes=0-7"})
                 assert downloaded.status_code == 206 and downloaded.content == data[:8]
+            empty_docx = Document()
+            empty_docx.add_table(rows=2, cols=2)
+            empty_bytes = BytesIO()
+            empty_docx.save(empty_bytes)
+            uploaded = http.post(
+                workspace + "/documents",
+                headers=headers,
+                files={"file": ("empty.docx", empty_bytes.getvalue())},
+            )
+            assert uploaded.status_code == 202
+            empty_url = f"{workspace}/documents/{uploaded.json()['id']}"
+            for _ in range(50):
+                document = http.get(empty_url).json()
+                if document["status"] in ("ready", "error"):
+                    break
+                assert worker.run_one()
+            assert (document["status"], document["error_code"]) == ("error", "empty_document")
     finally:
         engine.dispose()
 

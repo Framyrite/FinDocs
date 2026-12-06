@@ -455,6 +455,7 @@ class Worker:
         for name, operation in (
             ("reaper", self.reap),
             ("workspace purge recovery", self.recover_workspace_purges),
+            ("document purge recovery", self.recover_document_purges),
             ("retention", self.retention),
             ("pending chats", lambda: self.recover_chats(timeout_seconds)),
             (
@@ -506,6 +507,37 @@ class Worker:
             uow.commit()
             if workspaces:
                 logger.warning("Requeued %s overdue workspace purge(s)", len(workspaces))
+
+    def recover_document_purges(self):
+        # Lock tombstones before inspecting jobs, matching delete/publish/purge lock order.
+        with self.job_transaction() as uow:
+            documents = uow.conn.execute(
+                text("""
+                SELECT d.id, d.workspace_id FROM findocs.documents d
+                WHERE d.deleted_at IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM findocs.jobs j WHERE j.document_id = d.id
+                      AND j.kind = 'purge_document' AND j.status IN ('queued', 'running')
+                  ) AND NOT EXISTS (
+                      SELECT 1 FROM findocs.jobs j WHERE j.document_id = d.id
+                      AND j.kind = 'purge_document' AND j.status = 'failed'
+                      AND j.finished_at > clock_timestamp() - interval '8 minutes'
+                  )
+                ORDER BY d.deleted_at, d.id LIMIT 100 FOR UPDATE SKIP LOCKED
+                """)
+            ).all()
+            for document in documents:
+                uow.jobs.enqueue(
+                    uow,
+                    "purge_document",
+                    f"purge_doc:{document.id}",
+                    workspace_id=document.workspace_id,
+                    document_id=document.id,
+                    max_attempts=5,
+                )
+            uow.commit()
+            if documents:
+                logger.warning("Requeued %s overdue document purge(s)", len(documents))
 
     def retention(self):
         with self.factory.begin_service() as uow:

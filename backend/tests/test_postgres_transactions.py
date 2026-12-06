@@ -847,3 +847,43 @@ def test_publish_and_workspace_purge_share_lock_order(uow_factory, tmp_path):
             conn.execute(text("SELECT id FROM findocs.workspaces WHERE id=:id"), {"id": ws}).first()
             is None
         )
+
+
+def test_concurrent_document_purge_recovery_is_idempotent(uow_factory, tmp_path):
+    from threading import Barrier
+
+    factory, engine = uow_factory
+    user, workspace = _seed_user(factory)
+    document, _ = _seed_doc_and_job(factory, user, workspace, attempts=1)
+    ctx = AccessContext(user, workspace, "owner", "active")
+    with factory.begin(user) as uow:
+        uow.documents.soft_delete(ctx, document)
+        uow.commit()
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE findocs.jobs SET status='failed', attempts=5, "
+                "finished_at=now()-interval '9 minutes' "
+                "WHERE document_id=:doc AND kind='purge_document'"
+            ),
+            {"doc": document},
+        )
+    barrier = Barrier(2)
+
+    def recover():
+        barrier.wait(timeout=5)
+        Worker(factory, LocalBlobStorage(tmp_path)).recover_document_purges()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        tasks = [pool.submit(recover) for _ in range(2)]
+        for task in tasks:
+            task.result(timeout=10)
+    with engine.connect() as conn:
+        jobs = conn.execute(
+            text(
+                "SELECT max_attempts FROM findocs.jobs WHERE document_id=:doc "
+                "AND kind='purge_document' AND status='queued'"
+            ),
+            {"doc": document},
+        ).all()
+    assert len(jobs) == 1 and jobs[0].max_attempts == 5
