@@ -596,3 +596,113 @@ it("смена размера страницы сохраняет действи
   act(() => redact("answer-6"));
   hidden(result);
 });
+
+it("принимает серверную пару без дублей и сохраняет порядок seq", async () => {
+  const { result } = mount();
+  await loaded(result);
+  act(() => {
+    result.current.receive([user(7), answer(8)]);
+    result.current.receive([user(7), answer(8)]);
+  });
+  expect(result.current.messages.map((message) => message.seq)).toEqual([
+    5, 6, 7, 8,
+  ]);
+});
+it("GET, начатый до POST, не заменяет completed на pending", async () => {
+  const pending = deferred<MessagePage>();
+  vi.mocked(messagesApi.listMessages).mockReturnValueOnce(pending.promise);
+  const { result } = mount();
+  act(() => {
+    result.current.receive([user(), answer()]);
+  });
+  expect(result.current.isLoading).toBe(false);
+  await act(async () =>
+    pending.resolve(
+      page([
+        user(),
+        {
+          ...answer(),
+          generation_status: "pending",
+          status: null,
+          content: "",
+          sources: [],
+        },
+      ]),
+    ),
+  );
+  expect(result.current.messages[1]).toEqual(answer());
+});
+it("redacted из GET имеет приоритет над уже полученным POST", async () => {
+  const pending = deferred<MessagePage>();
+  vi.mocked(messagesApi.listMessages).mockReturnValueOnce(pending.promise);
+  const { result } = mount();
+  act(() => {
+    result.current.receive([user(), answer()]);
+  });
+  await act(async () =>
+    pending.resolve(
+      page([user(), { ...answer(), redacted: true, content: "", sources: [] }]),
+    ),
+  );
+  hidden(result);
+});
+it("пара, полученная между reload и новым GET, не теряется", async () => {
+  const pending = deferred<MessagePage>();
+  vi.mocked(messagesApi.listMessages)
+    .mockResolvedValueOnce(page())
+    .mockReturnValueOnce(pending.promise);
+  const { result } = mount();
+  await loaded(result);
+  act(() => {
+    result.current.reload();
+    result.current.receive([user(7), answer(8)]);
+  });
+  expect(result.current.messages.map((message) => message.seq)).toEqual([7, 8]);
+  await act(async () => pending.resolve(page([user(7), answer(8)])));
+  expect(result.current.messages).toHaveLength(2);
+});
+it("410 до POST не позволяет вернуть скрытые текст и источники", async () => {
+  const { result } = mount();
+  await loaded(result);
+  act(() => {
+    result.current.redact("answer-6");
+    result.current.receive([user(), answer()]);
+  });
+  hidden(result);
+});
+it("после потери доступа поздняя пара не восстанавливает историю", async () => {
+  vi.mocked(messagesApi.listMessages).mockRejectedValueOnce(
+    new ApiRequestError(403, "Нет доступа"),
+  );
+  const { result } = mount();
+  await loaded(result);
+  act(() => {
+    expect(result.current.receive([user(), answer()])).toBe(false);
+  });
+  expect(result.current.messages).toEqual([]);
+});
+it("ошибка GET после POST сохраняет полученную пару", async () => {
+  let reject!: (error: unknown) => void;
+  vi.mocked(messagesApi.listMessages).mockReturnValueOnce(
+    new Promise((_resolve, fail) => {
+      reject = fail;
+    }),
+  );
+  const { result } = mount();
+  act(() => {
+    result.current.receive([user(), answer()]);
+  });
+  await act(async () => reject(new ApiNetworkError(new TypeError())));
+  expect(result.current.messages).toEqual([user(), answer()]);
+  expect(result.current.error).toBeNull();
+  expect(result.current.olderError).toBeTruthy();
+});
+it("поздний обработчик при смене чата не добавляет прежнюю пару", async () => {
+  const { result, rerender, initialProps } = mount();
+  await loaded(result);
+  const receive = result.current.receive;
+  rerender({ ...initialProps, chatId: "other" });
+  act(() => {
+    expect(receive([user(7), answer(8)])).toBe(false);
+  });
+});

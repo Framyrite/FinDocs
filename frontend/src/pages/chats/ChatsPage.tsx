@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { chatsApi } from "../../api/chats";
-import { ApiRequestError, getApiErrorMessage } from "../../api/errors";
+import {
+  ApiRequestError,
+  ApiResponseError,
+  getApiErrorMessage,
+} from "../../api/errors";
 import { useAuth } from "../../auth/auth-context";
 import { getPersonalLibraryPath } from "../../auth/auth-navigation";
 import { WorkspaceHeader } from "../../components/WorkspaceHeader";
 import { usePersonalWorkspace } from "../../hooks/usePersonalWorkspace";
+import { useChatMessages } from "../../hooks/useChatMessages";
+import { useMessageSender } from "../../hooks/useMessageSender";
+import { MessageComposer } from "./MessageComposer";
 import type { Chat, ChatPatch } from "../../types/api-v1";
 import { ChatHistory } from "./ChatHistory";
 import { ChatScopeSelector } from "./ChatScopeSelector";
@@ -170,6 +177,9 @@ function ChatWorkspace({
 }
 
 interface Runtime {
+  epoch: number;
+  blocked: boolean;
+  loaded: boolean;
   controller: AbortController;
   busy: boolean;
   reading: boolean;
@@ -195,6 +205,7 @@ function ChatDetails({
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [metadataWarning, setMetadataWarning] = useState("");
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<{
     kind: "rename" | "delete";
@@ -203,8 +214,50 @@ function ChatDetails({
 
   const active = useRef<Runtime | null>(null);
 
+  const history = useChatMessages(
+    chat ? workspaceId : null,
+    chat?.id ?? null,
+    sessionSignal,
+  );
+  const generating =
+    Boolean(chat?.generating) ||
+    history.messages.some(
+      (message) =>
+        message.role === "assistant" && message.generation_status === "pending",
+    );
+  const sender = useMessageSender({
+    workspaceId,
+    chatId,
+    sessionSignal,
+    canSend: writable && chat?.status === "active",
+    generating,
+    onExchange: (exchange) => {
+      const context = active.current;
+      if (!context || context.blocked || context.controller.signal.aborted)
+        return;
+      context.epoch++;
+      context.loaded = true;
+      setMetadataWarning("");
+      setError("");
+      setChat((previous) =>
+        previous && previous.version > exchange.chat.version
+          ? previous
+          : exchange.chat,
+      );
+      if (!history.receive([exchange.user_message, exchange.assistant_message]))
+        history.reload();
+    },
+    onRefresh: (received) => {
+      if (!received) history.reload();
+      void active.current?.reload();
+    },
+  });
+
   useEffect(() => {
     const context: Runtime = {
+      epoch: 0,
+      blocked: false,
+      loaded: false,
       controller: new AbortController(),
       busy: false,
       reading: false,
@@ -243,6 +296,7 @@ function ChatDetails({
           context.refreshRequested = false;
 
           try {
+            const started = context.epoch;
             const value = await chatsApi.getChat(
               workspaceId,
               chatId,
@@ -250,19 +304,38 @@ function ChatDetails({
             );
 
             if (!current()) return;
-            setChat(value);
+            if (started !== context.epoch) {
+              context.refreshRequested = true;
+              continue;
+            }
+            context.blocked = false;
+            context.loaded = true;
+            setMetadataWarning("");
+            setChat((previous) =>
+              previous && previous.version > value.version ? previous : value,
+            );
             setError("");
           } catch (failure) {
             if (!current()) return;
 
-            setChat(null);
-            setDialog(null);
-            setError(
-              getApiErrorMessage(
-                failure,
-                "Не удалось открыть чат. Попробуйте снова.",
-              ),
+            const inaccessible =
+              failure instanceof ApiResponseError ||
+              (failure instanceof ApiRequestError &&
+                [401, 403, 404].includes(failure.status));
+            const message = getApiErrorMessage(
+              failure,
+              "Не удалось открыть чат. Попробуйте снова.",
             );
+            if (inaccessible || !context.loaded) {
+              context.blocked = inaccessible;
+              context.loaded = false;
+              setChat(null);
+              setDialog(null);
+              setError(message);
+            } else {
+              // Временный сбой обновления не отменяет сохранённый запрос и возможность повтора.
+              setMetadataWarning(message);
+            }
           }
         }
       } finally {
@@ -303,6 +376,7 @@ function ChatDetails({
     )
       return;
 
+    if (sender.hasAttempt) return;
     context.busy = true;
     setBusy(true);
     setNotice("");
@@ -403,7 +477,11 @@ function ChatDetails({
               value={scope}
               onChange={setScope}
               disabled={
-                !writable || busy || refreshing || chat.status === "archived"
+                !writable ||
+                busy ||
+                refreshing ||
+                sender.hasAttempt ||
+                chat.status === "archived"
               }
             />
             <div className="chats-actions">
@@ -411,7 +489,11 @@ function ChatDetails({
                 type="button"
                 className="upload-cancel-button"
                 disabled={
-                  !writable || busy || refreshing || chat.status === "archived"
+                  !writable ||
+                  busy ||
+                  refreshing ||
+                  sender.hasAttempt ||
+                  chat.status === "archived"
                 }
                 onClick={() => {
                   setNotice("");
@@ -424,7 +506,7 @@ function ChatDetails({
               <button
                 type="button"
                 className="upload-cancel-button"
-                disabled={!writable || busy || refreshing}
+                disabled={!writable || busy || refreshing || sender.hasAttempt}
                 onClick={() =>
                   void mutate(chat, {
                     version: chat.version,
@@ -438,7 +520,7 @@ function ChatDetails({
               <button
                 type="button"
                 className="upload-cancel-button"
-                disabled={!writable || busy || refreshing}
+                disabled={!writable || busy || refreshing || sender.hasAttempt}
                 onClick={() => {
                   setNotice("");
                   setDialog({ kind: "delete", chat });
@@ -449,9 +531,9 @@ function ChatDetails({
             </div>
           </div>
 
-          {!dialog && notice && (
+          {!dialog && (notice || metadataWarning) && (
             <p role="alert" className="chats-message">
-              {notice}
+              {notice || metadataWarning}
             </p>
           )}
 
@@ -463,16 +545,20 @@ function ChatDetails({
             </p>
           )}
 
-          {chat.generating && (
-            <p className="chats-message" role="status">
-              В чате готовится ответ.
-            </p>
-          )}
-
           <ChatHistory
             workspaceId={workspaceId}
             chatId={chat.id}
             sessionSignal={sessionSignal}
+            history={history}
+          />
+          <MessageComposer
+            sender={sender}
+            scope={scope}
+            generating={generating}
+            historyReady={!history.isLoading && !history.error}
+            disabled={
+              !writable || busy || refreshing || chat.status === "archived"
+            }
           />
 
           {dialog &&

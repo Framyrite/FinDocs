@@ -361,3 +361,63 @@ it("подгрузка старых сообщений сохраняет пол
 
   expect(container.scrollTop).toBe(200);
 });
+it("новые сообщения прокручиваются вниз только если пользователь оставался внизу", () => {
+  const props = {
+    workspaceId: exchange.chat.workspace_id,
+    chatId: exchange.chat.id,
+    sessionSignal: new AbortController().signal,
+  };
+  const control = {
+    messages: [question, answer],
+    nextCursor: null,
+    hasOlder: false,
+    isLoading: true,
+    isLoadingOlder: false,
+    error: null,
+    olderError: null,
+    loadOlder: vi.fn(),
+    reload: vi.fn(),
+    redact: vi.fn(),
+    receive: vi.fn(),
+  };
+  const { rerender } = render(<ChatHistory {...props} history={control} />);
+  const thread = screen.getByLabelText("Сообщения");
+  let height = 500;
+  Object.defineProperty(thread, "scrollHeight", {
+    configurable: true,
+    get: () => height,
+  });
+  Object.defineProperty(thread, "clientHeight", {
+    configurable: true,
+    value: 200,
+  });
+  rerender(
+    <ChatHistory {...props} history={{ ...control, isLoading: false }} />,
+  );
+  thread.scrollTop = 300;
+  fireEvent.scroll(thread);
+  height = 700;
+  const next = [...control.messages, { ...question, id: "next-user", seq: 3 }];
+  rerender(
+    <ChatHistory
+      {...props}
+      history={{ ...control, messages: next, isLoading: false }}
+    />,
+  );
+  expect(thread.scrollTop).toBe(700);
+  thread.scrollTop = 0;
+  fireEvent.scroll(thread);
+  height = 900;
+  rerender(
+    <ChatHistory
+      {...props}
+      history={{
+        ...control,
+        messages: [...next, { ...answer, id: "next-answer", seq: 4 }],
+        isLoading: false,
+      }}
+    />,
+  );
+  expect(thread.scrollTop).toBe(0);
+  expect(messagesApi.listMessages).not.toHaveBeenCalled();
+});

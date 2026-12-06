@@ -122,9 +122,13 @@ export function useChatMessages(
     [identity, limit],
   );
 
-  const privacy = useRef<{ identity: Identity; hiddenIds: Set<string> } | null>(
-    null,
-  );
+  const privacy = useRef<{
+    identity: Identity;
+    hiddenIds: Set<string>;
+    receipts: Map<string, { epoch: number; message: Message }>;
+    epoch: number;
+    unavailable: boolean;
+  } | null>(null);
   const owner = useRef(scope);
   const alive = useRef(false);
 
@@ -134,7 +138,13 @@ export function useChatMessages(
 
     // Скрытие сохраняется при reload и смене размера страницы в том же чате.
     if (privacy.current?.identity !== identity) {
-      privacy.current = { identity, hiddenIds: new Set() };
+      privacy.current = {
+        identity,
+        hiddenIds: new Set(),
+        receipts: new Map(),
+        epoch: 0,
+        unavailable: false,
+      };
     }
 
     return () => {
@@ -191,6 +201,7 @@ export function useChatMessages(
       controller.abort();
       hiddenIds.clear();
 
+      protection.receipts.clear();
       if (active.current === context) {
         active.current = null;
         setState(emptyState(scope, revision, false));
@@ -206,8 +217,16 @@ export function useChatMessages(
       const older = cursor !== undefined;
 
       if (older) publish({ isLoadingOlder: true, olderError: null });
-      else publish(emptyState(scope, revision, true));
-
+      else {
+        const received = [...protection.receipts.values()].map(
+          (item) => item.message,
+        );
+        publish({
+          ...emptyState(scope, revision, received.length === 0),
+          messages: mergeMessages([], received, hiddenIds),
+        });
+      }
+      const started = protection.epoch;
       try {
         const page = await messagesApi.listMessages(
           workspace,
@@ -218,12 +237,30 @@ export function useChatMessages(
 
         if (!isCurrent()) return;
 
-        const messages = mergeMessages(
+        let messages = mergeMessages(
           older ? context.state.messages : [],
           page.items,
           hiddenIds,
         );
 
+        // POST мог завершиться после начала GET. Более старое чтение не отменяет его результат.
+        const received = [...protection.receipts.values()];
+        messages = mergeMessages(
+          messages,
+          received
+            .filter((item) => item.epoch > started)
+            .map((item) => item.message),
+          hiddenIds,
+        );
+        for (const [id, item] of protection.receipts) {
+          if (item.epoch <= started) protection.receipts.delete(id);
+          else
+            protection.receipts.set(id, {
+              ...item,
+              message: protect(item.message, hiddenIds),
+            });
+        }
+        protection.unavailable = false;
         publish({
           messages,
           nextCursor: page.next_cursor,
@@ -259,12 +296,16 @@ export function useChatMessages(
           (error instanceof ApiRequestError &&
             [401, 403, 404].includes(error.status))
         ) {
+          protection.receipts.clear();
+          protection.unavailable = true;
           publish({ ...emptyState(scope, revision, false), error: message });
         } else {
           publish({
             isLoading: false,
             isLoadingOlder: false,
-            ...(older ? { olderError: message } : { error: message }),
+            ...(older || context.state.messages.length
+              ? { olderError: message }
+              : { error: message }),
           });
         }
       } finally {
@@ -281,6 +322,50 @@ export function useChatMessages(
       if (active.current === context) active.current = null;
     };
   }, [scope, revision, identity]);
+
+  const receive = useCallback(
+    (incoming: Message[]): boolean => {
+      const protection = privacy.current;
+      if (
+        !alive.current ||
+        !identity.workspaceId ||
+        !identity.chatId ||
+        identity.sessionSignal.aborted ||
+        protection?.identity !== identity ||
+        protection.unavailable
+      )
+        return false;
+      const context = active.current;
+      const previous =
+        context &&
+        context.scope === owner.current &&
+        !context.controller.signal.aborted
+          ? context.state.messages
+          : [...protection.receipts.values()].map((item) => item.message);
+      const messages = mergeMessages(previous, incoming, protection.hiddenIds);
+      const epoch = ++protection.epoch;
+      for (const message of incoming)
+        protection.receipts.set(message.id, {
+          epoch,
+          message: protect(message, protection.hiddenIds),
+        });
+      if (
+        context &&
+        context.scope === owner.current &&
+        !context.controller.signal.aborted
+      ) {
+        context.state = {
+          ...context.state,
+          messages,
+          isLoading: false,
+          error: null,
+        };
+        setState(context.state);
+      }
+      return true;
+    },
+    [identity],
+  );
 
   const loadOlder = useCallback(async () => {
     const context = active.current;
@@ -326,6 +411,12 @@ export function useChatMessages(
       // 410 остаётся значимым во время reload и после него. Вопрос не скрываем.
       protection.hiddenIds.add(messageId);
 
+      for (const [id, item] of protection.receipts) {
+        protection.receipts.set(id, {
+          ...item,
+          message: protect(item.message, protection.hiddenIds),
+        });
+      }
       const context = active.current;
 
       if (
@@ -366,6 +457,7 @@ export function useChatMessages(
     error: visible.error,
     olderError: visible.olderError,
     loadOlder,
+    receive,
     reload,
     redact,
   };

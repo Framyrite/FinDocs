@@ -35,7 +35,7 @@ interface Options extends Owner {
   canSend: boolean;
   generating: boolean;
   onExchange: (exchange: MessageExchange) => void;
-  onRefresh: () => void;
+  onRefresh: (received: boolean) => void;
 }
 
 interface Context {
@@ -151,6 +151,7 @@ export function useMessageSender(options: Options) {
       const request = copy(context.state.request);
       publish({ phase: "sending", error: null, retryAt: null });
 
+      let received = false;
       try {
         const exchange = await messagesApi.createMessage(
           workspaceId,
@@ -162,6 +163,7 @@ export function useMessageSender(options: Options) {
         if (!current()) return;
 
         latest.current.options.onExchange(exchange);
+        received = true;
         const answer = exchange.assistant_message;
 
         if (answer.redacted || answer.generation_status === "completed") {
@@ -213,7 +215,7 @@ export function useMessageSender(options: Options) {
           publish({ phase: "retryable", error, retryAt: null });
         }
       } finally {
-        if (current()) latest.current.options.onRefresh();
+        if (current()) latest.current.options.onRefresh(received);
       }
     };
 

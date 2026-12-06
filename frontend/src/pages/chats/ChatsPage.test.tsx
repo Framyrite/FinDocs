@@ -40,7 +40,11 @@ vi.mock("../../api/chats", () => ({
   },
 }));
 vi.mock("../../api/messages", () => ({
-  messagesApi: { listMessages: vi.fn(), getSource: vi.fn() },
+  messagesApi: {
+    createMessage: vi.fn(),
+    listMessages: vi.fn(),
+    getSource: vi.fn(),
+  },
 }));
 vi.mock("../../api/workspaces", () => ({
   workspacesApi: { listWorkspaces: vi.fn(), getWorkspace: vi.fn() },
@@ -560,4 +564,267 @@ it("переход в другой чат сбрасывает явный выб
       name: "Область поиска: Документы не выбраны",
     }),
   ).toBeInTheDocument();
+});
+
+it("отправляет вопрос, сразу очищает поле и показывает серверные сообщения без дублей", async () => {
+  const pending = deferred<import("../../types/api-v1").MessageExchange>();
+  vi.mocked(messagesApi.createMessage).mockReturnValueOnce(pending.promise);
+  vi.mocked(messagesApi.listMessages).mockResolvedValue({
+    items: [],
+    next_cursor: null,
+  });
+  mount();
+  await loaded();
+  await screen.findByText("В этом чате пока нет сообщений.");
+  await userEvent.click(
+    screen.getByRole("button", { name: /^Область поиска:/ }),
+  );
+  await userEvent.click(
+    await screen.findByRole("button", {
+      name: "Все документы пространства",
+      exact: true,
+    }),
+  );
+  await userEvent.keyboard("{Escape}");
+  const input = screen.getByRole("textbox", { name: "Вопрос" });
+  await userEvent.type(input, exchange.user_message.content);
+  await userEvent.click(
+    screen.getByRole("button", { name: "Отправить вопрос" }),
+  );
+  expect(input).toHaveValue("");
+  expect(input).toBeDisabled();
+  await act(async () =>
+    pending.resolve({
+      ...exchange,
+      chat,
+    } as import("../../types/api-v1").MessageExchange),
+  );
+  await screen.findByText(exchange.assistant_message.content);
+  expect(screen.getAllByLabelText("Ваш вопрос")).toHaveLength(1);
+  expect(screen.getAllByLabelText("Ответ FinDocs")).toHaveLength(1);
+  expect(messagesApi.createMessage).toHaveBeenCalledWith(
+    chat.workspace_id,
+    chat.id,
+    expect.objectContaining({
+      scope: { type: "workspace" },
+      use_history: true,
+    }),
+    expect.any(AbortSignal),
+  );
+});
+
+it("запоздавший GET не возвращает generating=true после завершения POST", async () => {
+  const posted = deferred<import("../../types/api-v1").MessageExchange>();
+  const old = deferred<Chat>();
+  vi.mocked(messagesApi.createMessage).mockReturnValueOnce(posted.promise);
+  vi.mocked(messagesApi.listMessages).mockResolvedValue({
+    items: [],
+    next_cursor: null,
+  });
+  mount();
+  await loaded();
+  await screen.findByText("В этом чате пока нет сообщений.");
+  await userEvent.click(
+    screen.getByRole("button", { name: /^Область поиска:/ }),
+  );
+  await userEvent.click(
+    await screen.findByRole("button", {
+      name: "Все документы пространства",
+      exact: true,
+    }),
+  );
+  await userEvent.keyboard("{Escape}");
+  await userEvent.type(
+    screen.getByRole("textbox", { name: "Вопрос" }),
+    exchange.user_message.content,
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Отправить вопрос" }),
+  );
+  vi.mocked(chatsApi.getChat).mockReturnValueOnce(old.promise);
+  fireEvent.focus(window);
+  await act(async () =>
+    posted.resolve({
+      ...exchange,
+      chat,
+    } as import("../../types/api-v1").MessageExchange),
+  );
+  await act(async () => old.resolve({ ...chat, generating: true }));
+  await waitFor(() => expect(chatsApi.getChat).toHaveBeenCalledTimes(3));
+  await waitFor(() =>
+    expect(screen.getByRole("textbox", { name: "Вопрос" })).toBeEnabled(),
+  );
+  expect(screen.queryByText("В чате готовится ответ.")).not.toBeInTheDocument();
+});
+it("отказ в доступе во время POST не позволяет позднему ответу открыть чат заново", async () => {
+  const posted = deferred<import("../../types/api-v1").MessageExchange>();
+  vi.mocked(messagesApi.createMessage).mockReturnValueOnce(posted.promise);
+  vi.mocked(messagesApi.listMessages).mockResolvedValue({
+    items: [],
+    next_cursor: null,
+  });
+  mount();
+  await loaded();
+  await screen.findByText("В этом чате пока нет сообщений.");
+  await userEvent.click(
+    screen.getByRole("button", { name: /^Область поиска:/ }),
+  );
+  await userEvent.click(
+    await screen.findByRole("button", {
+      name: "Все документы пространства",
+      exact: true,
+    }),
+  );
+  await userEvent.keyboard("{Escape}");
+  await userEvent.type(
+    screen.getByRole("textbox", { name: "Вопрос" }),
+    exchange.user_message.content,
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Отправить вопрос" }),
+  );
+  vi.mocked(chatsApi.getChat).mockRejectedValue(
+    new ApiRequestError(403, "Нет доступа"),
+  );
+  fireEvent.focus(window);
+  await screen.findByRole("heading", { name: "Чат недоступен" });
+  await act(async () =>
+    posted.resolve({
+      ...exchange,
+      chat,
+    } as import("../../types/api-v1").MessageExchange),
+  );
+  expect(
+    screen.getByRole("heading", { name: "Чат недоступен" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByText(exchange.assistant_message.content),
+  ).not.toBeInTheDocument();
+});
+
+it("после сбоя POST перечитывает pending с сервера и повторяет прежний ключ", async () => {
+  vi.mocked(messagesApi.listMessages)
+    .mockResolvedValueOnce({ items: [], next_cursor: null })
+    .mockResolvedValue({
+      items: [
+        exchange.user_message,
+        {
+          ...exchange.assistant_message,
+          generation_status: "pending",
+          status: null,
+          content: "",
+          sources: [],
+        },
+      ],
+      next_cursor: null,
+    } as import("../../types/api-v1").MessagePage);
+  vi.mocked(messagesApi.createMessage)
+    .mockRejectedValueOnce(new ApiNetworkError(new TypeError()))
+    .mockResolvedValueOnce({
+      ...exchange,
+      chat,
+    } as import("../../types/api-v1").MessageExchange);
+  mount();
+  await loaded();
+  await screen.findByText("В этом чате пока нет сообщений.");
+  await userEvent.click(
+    screen.getByRole("button", { name: /^Область поиска:/ }),
+  );
+  await userEvent.click(
+    await screen.findByRole("button", {
+      name: "Все документы пространства",
+      exact: true,
+    }),
+  );
+  await userEvent.keyboard("{Escape}");
+  await userEvent.type(
+    screen.getByRole("textbox", { name: "Вопрос" }),
+    exchange.user_message.content,
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Отправить вопрос" }),
+  );
+  await screen.findByText("Готовим ответ…");
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Повторить отправку" }),
+    ).toBeEnabled(),
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Повторить отправку" }),
+  );
+  await screen.findByText(exchange.assistant_message.content);
+  expect(vi.mocked(messagesApi.createMessage).mock.calls[1][2]).toEqual(
+    vi.mocked(messagesApi.createMessage).mock.calls[0][2],
+  );
+  expect(screen.getAllByLabelText("Ваш вопрос")).toHaveLength(1);
+});
+
+it("pending в истории блокирует новый вопрос даже при устаревшем generating=false", async () => {
+  vi.mocked(messagesApi.listMessages).mockResolvedValue({
+    items: [
+      exchange.user_message,
+      {
+        ...exchange.assistant_message,
+        generation_status: "pending",
+        status: null,
+        content: "",
+        sources: [],
+      },
+    ],
+    next_cursor: null,
+  } as import("../../types/api-v1").MessagePage);
+  mount();
+  await loaded();
+  await screen.findByText("Готовим ответ…");
+  expect(screen.getByRole("textbox", { name: "Вопрос" })).toBeDisabled();
+  expect(messagesApi.createMessage).not.toHaveBeenCalled();
+});
+
+it("сбой обновления после сетевой ошибки не прячет кнопку безопасного повтора", async () => {
+  vi.mocked(messagesApi.listMessages)
+    .mockResolvedValueOnce({ items: [], next_cursor: null })
+    .mockRejectedValue(new ApiNetworkError(new TypeError()));
+  vi.mocked(messagesApi.createMessage)
+    .mockRejectedValueOnce(new ApiNetworkError(new TypeError()))
+    .mockResolvedValueOnce({
+      ...exchange,
+      chat,
+    } as import("../../types/api-v1").MessageExchange);
+  mount();
+  await loaded();
+  await screen.findByText("В этом чате пока нет сообщений.");
+  await userEvent.click(
+    screen.getByRole("button", { name: /^Область поиска:/ }),
+  );
+  await userEvent.click(
+    await screen.findByRole("button", {
+      name: "Все документы пространства",
+      exact: true,
+    }),
+  );
+  await userEvent.keyboard("{Escape}");
+  vi.mocked(chatsApi.getChat).mockRejectedValue(
+    new ApiNetworkError(new TypeError()),
+  );
+  await userEvent.type(
+    screen.getByRole("textbox", { name: "Вопрос" }),
+    exchange.user_message.content,
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Отправить вопрос" }),
+  );
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Повторить отправку" }),
+    ).toBeEnabled(),
+  );
+  expect(screen.getByRole("heading", { name: chat.title })).toBeInTheDocument();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Повторить отправку" }),
+  );
+  await screen.findByText(exchange.assistant_message.content);
+  expect(vi.mocked(messagesApi.createMessage).mock.calls[1][2]).toEqual(
+    vi.mocked(messagesApi.createMessage).mock.calls[0][2],
+  );
 });

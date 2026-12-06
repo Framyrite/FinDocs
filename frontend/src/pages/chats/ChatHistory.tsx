@@ -17,6 +17,7 @@ interface Props {
   workspaceId: string;
   chatId: string;
   sessionSignal: AbortSignal;
+  history?: ReturnType<typeof useChatMessages>;
 }
 
 interface Selection {
@@ -233,28 +234,48 @@ function Answer({
 
 export function ChatHistory(props: Props) {
   // Смена чата сбрасывает карточку и положение прокрутки.
-  return <History key={`${props.workspaceId}:${props.chatId}`} {...props} />;
+  const key = `${props.workspaceId}:${props.chatId}`;
+  return props.history ? (
+    <History key={key} {...props} history={props.history} />
+  ) : (
+    <LoadedHistory key={key} {...props} />
+  );
 }
 
-function History({ workspaceId, chatId, sessionSignal }: Props) {
-  const history = useChatMessages(workspaceId, chatId, sessionSignal);
+function LoadedHistory(props: Props) {
+  const history = useChatMessages(
+    props.workspaceId,
+    props.chatId,
+    props.sessionSignal,
+  );
+  return <History {...props} history={history} />;
+}
+
+function History({
+  workspaceId,
+  chatId,
+  sessionSignal,
+  history,
+}: Props & { history: ReturnType<typeof useChatMessages> }) {
   const { reload, redact } = history;
   const [selection, setSelection] = useState<Selection | null>(null);
   const [notice, setNotice] = useState("");
   const thread = useRef<HTMLDivElement>(null);
   const initial = useRef(true);
+  const following = useRef(true);
   const anchor = useRef<{ id: string; top: number } | null>(null);
 
   useLayoutEffect(() => {
     initial.current = true;
     anchor.current = null;
+    following.current = true;
   }, [sessionSignal]);
 
   useLayoutEffect(() => {
     const container = thread.current;
     if (!container || history.isLoading) return;
 
-    if (initial.current) {
+    if (initial.current || (!anchor.current && following.current)) {
       container.scrollTop = container.scrollHeight;
       initial.current = false;
     }
@@ -350,6 +371,12 @@ function History({ workspaceId, chatId, sessionSignal }: Props) {
         <div
           className="chat-thread"
           ref={thread}
+          onScroll={(event) => {
+            const element = event.currentTarget;
+            following.current =
+              element.scrollHeight - element.scrollTop - element.clientHeight <
+              48;
+          }}
           tabIndex={0}
           aria-label="Сообщения"
         >
