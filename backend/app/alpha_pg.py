@@ -19,6 +19,7 @@ from app.api.v1.pg_auth import PgAuth, build_pg_auth_routes
 from app.api.v1.pg_chats import build_pg_chat_routes
 from app.api.v1.pg_documents import build_pg_document_routes
 from app.api.v1.security import build_route_guard
+from app.auth.provision_cli import create_stand_account_command
 from app.auth.recovery_cli import reset_password_command
 from app.core.alpha_config import AlphaSettings
 from app.domain.chats import ScopeError
@@ -27,8 +28,10 @@ from app.domain.exceptions import (
     BlobTooLarge,
     ConflictError,
     DeleteForbidden,
+    Forbidden,
     InsufficientStorage,
     NotFound,
+    OwnershipTransferRequired,
     QuotaExceeded,
     StorageLayerError,
     StorageUnavailable,
@@ -49,7 +52,7 @@ from app.services.errors import ServiceError
 from app.services.workspace_access import require_workspace
 
 logger = logging.getLogger("uvicorn.error.findocs")
-REVISION = "0005_alpha_retention"
+REVISION = "0012_workspace_purge_attempts"
 
 
 def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
@@ -116,7 +119,9 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
 
         def check():
             with factory.begin(request.state.session.user_id) as uow:
-                require_workspace(uow, request.state.session.user_id, workspace_id)
+                require_workspace(
+                    uow, request.state.session.user_id, workspace_id, action="document.write"
+                )
             auth.throttle(f"upload:{request.state.session.user_id}", 30, 60)
 
         await run_in_threadpool(check)
@@ -130,7 +135,17 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
         local_legacy_guard=(guard if config.auth_mode == "legacy_single_user" else None),
         routes=(
             *((build_pg_auth_routes(auth),) if config.auth_mode == "accounts" else ()),
-            build_pg_document_routes(factory, storage, limits, secret, upload_preflight),
+            build_pg_document_routes(
+                factory,
+                storage,
+                limits,
+                secret,
+                upload_preflight,
+                invitation_throttle=auth.throttle,
+                auth=auth,
+                workspace_delete_days=config.workspace_delete_days,
+                allowed_origins=config.allowed_origins,
+            ),
             build_pg_chat_routes(
                 factory,
                 storage,
@@ -169,6 +184,9 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
     async def service_error(request: Request, exc: ServiceError):
         status = {
             "workspace_not_found": 404,
+            "forbidden": 403,
+            "workspace_archived": 409,
+            "format_mismatch": 415,
             "empty_file": 422,
             "file_too_large": 413,
             "validation_error": 422,
@@ -201,7 +219,7 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
 
     @app.exception_handler(StorageLayerError)
     async def storage_error(request: Request, exc: StorageLayerError):
-        code, details = exc.code, {}
+        code, details = exc.code, dict(exc.details)
         message = "Не удалось выполнить запрос."
         if isinstance(exc, ScopeError):
             status = 409 if code in ("document_not_ready", "no_ready_documents") else 422
@@ -216,6 +234,8 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
                 details["current_version"] = exc.current_version
             elif isinstance(exc, QuotaExceeded):
                 details.update(limit=exc.limit, used=exc.used)
+            elif isinstance(exc, OwnershipTransferRequired):
+                details["workspace_ids"] = [str(identifier) for identifier in exc.workspace_ids]
             elif code == "chat_busy":
                 details["retry_after_seconds"] = 1
         elif isinstance(exc, BlobTooLarge):
@@ -233,8 +253,10 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
                 number if isinstance(number, int) else None,
             )
             status, code = 503, "service_unavailable"
-        elif isinstance(exc, DeleteForbidden):
+        elif isinstance(exc, (DeleteForbidden, Forbidden)):
             status, code = 403, "forbidden"
+            if isinstance(exc, DeleteForbidden):
+                details["reason"] = "not_uploader"
         else:
             status, code, message = 500, "internal_error", "Внутренняя ошибка сервера."
             cause = exc.__cause__
@@ -260,14 +282,19 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
 
 
 def main():
-    if len(sys.argv) < 2 or sys.argv[1] != "reset-password":
-        raise SystemExit("Использование: python -m app.alpha_pg reset-password --email EMAIL")
+    if len(sys.argv) < 2 or sys.argv[1] not in {"reset-password", "create-stand-account"}:
+        raise SystemExit(
+            "Использование: python -m app.alpha_pg reset-password --email EMAIL "
+            "или create-stand-account --email EMAIL --name ИМЯ"
+        )
     config = AlphaSettings()
     if config.worker_database_url is None:
         raise SystemExit("Требуется FINDOCS_WORKER_DATABASE_URL.")
     engine = create_db_engine(config.worker_database_url.get_secret_value())
     auth = PgAuth(UnitOfWorkFactory(engine, engine), config)
     try:
+        if sys.argv[1] == "create-stand-account":
+            return create_stand_account_command(sys.argv[2:], auth)
         return reset_password_command(
             sys.argv[2:],
             issue_recovery=auth.issue_recovery,

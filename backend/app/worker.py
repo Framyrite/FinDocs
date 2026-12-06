@@ -31,6 +31,7 @@ from app.processing import (
     InvalidTxtEncodingError,
 )
 from app.processing.isolated_txt import MEMORY_LIMIT_EXIT_CODE
+from app.processing.office import OfficeDocumentError
 from app.repositories.blobs import LocalBlobStorage
 from app.repositories.db import create_db_engine
 from app.repositories.gc import BlobGarbageCollector
@@ -55,7 +56,7 @@ def require_lease(lost):
         raise LeaseLost("lease_lost")
 
 
-def parse_txt(data, document_id, lost):
+def parse_txt(data, document_id, lost, *, fmt="txt"):
     # The child receives the document bytes and the tokenizer path only.
     env = {
         "PYTHONIOENCODING": "utf-8",
@@ -76,6 +77,7 @@ def parse_txt(data, document_id, lost):
                 sys.executable,
                 str(APP_ROOT / "app" / "processing" / "isolated_txt.py"),
                 str(document_id),
+                fmt,
             ],
             cwd=directory,
             env=env,
@@ -83,7 +85,7 @@ def parse_txt(data, document_id, lost):
             stdout=output,
             stderr=subprocess.DEVNULL,
         ) as process:
-            deadline = time.monotonic() + 45
+            deadline = time.monotonic() + {"pdf": 180, "docx": 60}.get(fmt, 45)
             try:
                 pending_input = data
                 while True:
@@ -108,6 +110,8 @@ def parse_txt(data, document_id, lost):
             raise RuntimeError(f"TXT parser failed with exit code {returncode}.")
         output.seek(0)
         data = json.load(output)
+    if "document_error" in data:
+        raise OfficeDocumentError(data["document_error"])
     if "error" in data:
         errors = {
             kind.__name__: kind
@@ -141,14 +145,17 @@ class Worker:
         with self.factory.begin_service() as uow:
             lease = uow.jobs.claim(
                 self.id,
-                frozenset({"process_document", "purge_document"}),
+                frozenset({"process_document", "purge_document", "purge_workspace"}),
                 statement_timeout_ms=2000,
             )
         if lease is None:
             return False
-        if lease.kind == "purge_document":
+        if lease.kind in ("purge_document", "purge_workspace"):
             try:
-                self.purge(lease)
+                if lease.kind == "purge_workspace":
+                    self.purge_workspace(lease)
+                else:
+                    self.purge(lease)
             except Exception as exc:
                 logger.warning("Purge failed for job %s", lease.job_id)
                 if lock_timed_out(exc):
@@ -193,6 +200,8 @@ class Worker:
                 ),
                 "processing_failed",
             )
+            if isinstance(exc, OfficeDocumentError):
+                code = exc.code
             frame = exc.__traceback__
             while frame is not None and frame.tb_next is not None:
                 frame = frame.tb_next
@@ -242,15 +251,24 @@ class Worker:
         with self.job_transaction() as uow:
             uow.conn.execute(
                 text("""
-                UPDATE findocs.documents SET status='processing',
+                UPDATE findocs.documents
+                SET status=CASE WHEN status='uploaded' THEN 'processing' ELSE status END,
+                    reprocess_state=CASE WHEN status='ready' THEN 'running' END,
                     updated_at=now(), version=version+1
-                WHERE id=:doc AND status='uploaded' AND deleted_at IS NULL
+                WHERE id=:doc AND deleted_at IS NULL
+                AND (status='uploaded' OR (status='ready' AND reprocess_state='queued'))
                 AND EXISTS (SELECT 1 FROM findocs.jobs WHERE id=:job AND lease_token=:token
                             AND status='running' AND lease_until>clock_timestamp()
                             AND NOT cancel_requested)
                 """),
                 {"doc": lease.document_id, "job": lease.job_id, "token": lease.lease_token},
             )
+            fmt = uow.conn.execute(
+                text("SELECT format FROM findocs.documents WHERE id=:doc AND deleted_at IS NULL"),
+                {"doc": lease.document_id},
+            ).scalar_one_or_none()
+            if fmt is None:
+                raise LeaseLost("document_gone")
             require_lease(lost)
             if not uow.jobs.is_active(lease):
                 raise LeaseLost("lease_lost")
@@ -258,12 +276,13 @@ class Worker:
             uow.commit()
         require_lease(lost)
         started = time.monotonic()
+        input_limit = {"txt": 10, "pdf": 50, "docx": 20}[fmt] * 1024**2
         with self.storage.open(original) as file:
-            data = file.read(10 * 1024 * 1024 + 1)
+            data = file.read(input_limit + 1)
         require_lease(lost)
-        if len(data) > 10 * 1024 * 1024:
+        if len(data) > input_limit:
             raise ContentTooLargeError
-        result = parse_txt(data, lease.document_id, lost)
+        result = parse_txt(data, lease.document_id, lost, fmt=fmt)
         encoded = result.extracted_text.encode()
         require_lease(lost)
         with self.storage.open_writer(extracted, 10 * 1024 * 1024) as writer:
@@ -276,11 +295,101 @@ class Worker:
             "blocks": len(result.blocks),
             "chunks": len(result.chunks),
             "chars": len(result.extracted_text),
-            "pages": 0,
+            "pages": result.page_count or 0,
         }
         with self.job_transaction() as uow:
             uow.processing.publish_run(
                 uow, lease, ProcessingRunResult(run_id, result, blob, {}, stats)
+            )
+            uow.commit()
+
+    def purge_workspace(self, lease):
+        params = {
+            "ws": lease.workspace_id,
+            "job": lease.job_id,
+            "lease": lease.lease_token,
+            "version": lease.payload.get("version"),
+        }
+        with self.job_transaction() as uow:
+            current = uow.conn.execute(
+                text("""
+                    SELECT status, version, delete_after FROM findocs.workspaces
+                    WHERE id = :ws FOR NO KEY UPDATE
+                """),
+                params,
+            ).one_or_none()
+            # Match publish/soft-delete: lock documents, then jobs, then blobs.
+            uow.conn.execute(
+                text(
+                    "SELECT id FROM findocs.documents WHERE workspace_id = :ws "
+                    "ORDER BY id FOR UPDATE"
+                ),
+                params,
+            ).all()
+            uow.conn.execute(
+                text(
+                    "SELECT id FROM findocs.jobs WHERE workspace_id = :ws AND status IN "
+                    "('queued', 'running') ORDER BY id FOR UPDATE"
+                ),
+                params,
+            ).all()
+            locked = uow.conn.execute(
+                text("""
+                    SELECT id FROM findocs.jobs WHERE id = :job AND lease_token = :lease
+                    AND status = 'running' AND NOT cancel_requested
+                    AND lease_until > clock_timestamp() FOR UPDATE
+                """),
+                params,
+            ).scalar_one_or_none()
+            if locked is None:
+                return
+            if (
+                current
+                and current.status == "pending_deletion"
+                and current.version == params["version"]
+                and current.delete_after <= datetime.now(UTC)
+            ):
+                uow.conn.execute(
+                    text("""
+                        UPDATE findocs.jobs SET
+                            status = CASE WHEN status = 'queued' THEN 'cancelled' ELSE status END,
+                            cancel_requested = true,
+                            finished_at = CASE WHEN status = 'queued' THEN now()
+                                               ELSE finished_at END,
+                            updated_at = now()
+                        WHERE workspace_id = :ws AND id <> :job AND status IN ('queued', 'running')
+                    """),
+                    params,
+                )
+                uow.conn.execute(
+                    text("""
+                        UPDATE findocs.blob_objects SET state = 'deleting',
+                            not_before = now() + interval '24 hours', updated_at = now()
+                        WHERE workspace_id = :ws
+                    """),
+                    params,
+                )
+                uow.conn.execute(
+                    text("UPDATE findocs.documents SET folder_id = NULL WHERE workspace_id = :ws"),
+                    params,
+                )
+                uow.conn.execute(text("DELETE FROM findocs.workspaces WHERE id = :ws"), params)
+                uow.conn.execute(
+                    text("""
+                        INSERT INTO findocs.deletion_journal
+                            (entity_type, entity_id, workspace_id, action, entity_version)
+                        VALUES ('workspace', :ws, :ws, 'purged', :version + 1)
+                    """),
+                    params,
+                )
+            uow.conn.execute(
+                text("""
+                    UPDATE findocs.jobs SET status = 'succeeded', lease_token = NULL,
+                        lease_until = NULL, locked_by = NULL,
+                        finished_at = now(), updated_at = now()
+                    WHERE id = :job
+                """),
+                params,
             )
             uow.commit()
 
@@ -348,6 +457,8 @@ class Worker:
         # Maintenance tasks are independent: a failed transaction must not starve others.
         for name, operation in (
             ("reaper", self.reap),
+            ("workspace purge recovery", self.recover_workspace_purges),
+            ("document purge recovery", self.recover_document_purges),
             ("retention", self.retention),
             ("pending chats", lambda: self.recover_chats(timeout_seconds)),
             (
@@ -367,6 +478,69 @@ class Worker:
             _, self.reaper_cursor = uow.jobs.reap_expired_page(
                 after=self.reaper_cursor, statement_timeout_ms=2000
             )
+
+    def recover_workspace_purges(self):
+        # Bounded retries after exhausted attempts; lock the workspace to serialize sweepers.
+        with self.job_transaction() as uow:
+            workspaces = uow.conn.execute(
+                text("""
+                SELECT w.id, w.version FROM findocs.workspaces w
+                WHERE w.status = 'pending_deletion' AND w.delete_after <= clock_timestamp()
+                  AND NOT EXISTS (
+                      SELECT 1 FROM findocs.jobs j WHERE j.workspace_id = w.id
+                      AND j.kind = 'purge_workspace' AND j.status IN ('queued', 'running')
+                  ) AND NOT EXISTS (
+                      SELECT 1 FROM findocs.jobs j WHERE j.workspace_id = w.id
+                      AND j.kind = 'purge_workspace' AND j.status = 'failed'
+                      AND j.finished_at > clock_timestamp() - interval '8 minutes'
+                  )
+                ORDER BY w.delete_after, w.id LIMIT 100 FOR UPDATE SKIP LOCKED
+            """)
+            ).all()
+            for workspace in workspaces:
+                uow.jobs.enqueue(
+                    uow,
+                    "purge_workspace",
+                    f"purge_ws:{workspace.id}:{workspace.version}",
+                    workspace_id=workspace.id,
+                    document_id=None,
+                    payload={"version": workspace.version},
+                    max_attempts=5,
+                )
+            uow.commit()
+            if workspaces:
+                logger.warning("Requeued %s overdue workspace purge(s)", len(workspaces))
+
+    def recover_document_purges(self):
+        # Lock tombstones before inspecting jobs, matching delete/publish/purge lock order.
+        with self.job_transaction() as uow:
+            documents = uow.conn.execute(
+                text("""
+                SELECT d.id, d.workspace_id FROM findocs.documents d
+                WHERE d.deleted_at IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM findocs.jobs j WHERE j.document_id = d.id
+                      AND j.kind = 'purge_document' AND j.status IN ('queued', 'running')
+                  ) AND NOT EXISTS (
+                      SELECT 1 FROM findocs.jobs j WHERE j.document_id = d.id
+                      AND j.kind = 'purge_document' AND j.status = 'failed'
+                      AND j.finished_at > clock_timestamp() - interval '8 minutes'
+                  )
+                ORDER BY d.deleted_at, d.id LIMIT 100 FOR UPDATE SKIP LOCKED
+                """)
+            ).all()
+            for document in documents:
+                uow.jobs.enqueue(
+                    uow,
+                    "purge_document",
+                    f"purge_doc:{document.id}",
+                    workspace_id=document.workspace_id,
+                    document_id=document.id,
+                    max_attempts=5,
+                )
+            uow.commit()
+            if documents:
+                logger.warning("Requeued %s overdue document purge(s)", len(documents))
 
     def retention(self):
         with self.factory.begin_service() as uow:

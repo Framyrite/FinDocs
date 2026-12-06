@@ -75,3 +75,19 @@ def test_history_dependencies_drop_unused_turns_but_keep_the_search_turn():
     items = [(search, (old,)), (retained, (used,)), (excluded, (omitted,))]
     assert history_dependencies(items, (retained,), used_for_search=True) == {old, used}
     assert history_dependencies(items, (retained,), used_for_search=False) == {used}
+
+
+def test_folder_scope_normalizes_and_binds_fingerprint_to_recursion():
+    first, second = uuid4(), uuid4()
+    unordered = Scope("folders", folder_ids=(second, first, second), include_subfolders=True)
+    ordered = Scope("folders", folder_ids=tuple(sorted((first, second))), include_subfolders=True)
+    no_children = Scope(
+        "folders", folder_ids=tuple(sorted((first, second))), include_subfolders=False
+    )
+    request = normalize_question("Вопрос?", unordered, True)
+    assert request.scope == ordered
+    assert request.fingerprint() == normalize_question("Вопрос?", ordered, True).fingerprint()
+    assert request.fingerprint() != normalize_question("Вопрос?", no_children, True).fingerprint()
+    with pytest.raises(ScopeInputError) as error:
+        normalize_question("Вопрос?", Scope("folders"), True)
+    assert error.value.code == "scope_empty"

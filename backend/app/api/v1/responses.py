@@ -116,10 +116,60 @@ class WorkspaceList(ApiResponse):
     items: list[Workspace]
 
 
+class Folder(ApiResponse):
+    id: UUID
+    workspace_id: UUID
+    parent_id: UUID | None
+    name: Annotated[str, Field(min_length=1, max_length=100)]
+    depth: Annotated[int, Field(ge=1, le=3)]
+    document_count: Count
+    created_at: Timestamp
+    updated_at: Timestamp
+    version: Version
+
+
+class FolderList(ApiResponse):
+    items: Annotated[list[Folder], Field(max_length=1000)]
+
+
 class UserRef(ApiResponse):
     id: UUID
     display_name: str
     deleted: bool
+
+
+class Member(ApiResponse):
+    user: UserRef
+    email: Email
+    role: Literal["owner", "editor", "viewer"]
+    joined_at: Timestamp
+
+
+class MemberList(ApiResponse):
+    items: Annotated[list[Member], Field(max_length=200)]
+
+
+class Invitation(ApiResponse):
+    id: UUID
+    role: Literal["editor", "viewer"]
+    status: Literal["pending", "accepted", "revoked", "expired"]
+    invited_by: UserRef | None
+    created_at: Timestamp
+    expires_at: Timestamp
+
+
+class InvitationCreated(Invitation):
+    invite_url: str
+
+
+class InvitationList(ApiResponse):
+    items: Annotated[list[Invitation], Field(max_length=50)]
+
+
+class InvitationPreview(ApiResponse):
+    workspace_name: str
+    role: Literal["editor", "viewer"]
+    expires_at: Timestamp
 
 
 class UnreadablePages(ApiResponse):
@@ -207,6 +257,40 @@ class DocxLocation(ApiResponse):
 
 
 Location = Annotated[TxtLocation | PdfLocation | DocxLocation, Field(discriminator="kind")]
+
+
+class PreviewHeading(ApiResponse):
+    block_id: UUID
+    title: Annotated[str, Field(max_length=200)]
+    level: Annotated[int, Field(ge=1, le=9)]
+    location: Location
+
+
+class PreviewInfo(ApiResponse):
+    document_id: UUID
+    format: Literal["txt", "pdf", "docx"]
+    run_id: UUID
+    run_status: Literal["active", "superseded"]
+    modes: Annotated[list[Literal["pdf_original", "text"]], Field(min_length=1)]
+    page_count: NullablePositive
+    block_count: Positive
+    outline: Annotated[list[PreviewHeading], Field(max_length=500)]
+
+
+class PreviewBlock(ApiResponse):
+    block_id: UUID
+    position: Annotated[int, Field(ge=0)]
+    block_type: Literal["text", "paragraph", "heading", "list_item", "table_row"]
+    text: str
+    start_char: Annotated[int, Field(ge=0)]
+    end_char: Positive
+    location: Location
+
+
+class PreviewBlockPage(ApiResponse):
+    run_id: UUID
+    items: Annotated[list[PreviewBlock], Field(max_length=100)]
+    next_cursor: Cursor
 
 
 class Source(ApiResponse):

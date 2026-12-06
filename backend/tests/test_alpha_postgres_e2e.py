@@ -189,6 +189,311 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                 foreign.headers["X-Request-ID"]: {"action": "getWorkspace", "status": 404},
                 missing_csrf.headers["X-Request-ID"]: {"action": "getMe", "status": 403},
             }
+            shared = checked(
+                http.post("/api/v1/workspaces", headers=headers, json={"name": "Команда"}),
+                "post",
+                "/v1/workspaces",
+                201,
+            ).json()
+            shared_url = f"/api/v1/workspaces/{shared['id']}"
+            assert shared["kind"] == "shared" and shared["my_role"] == "owner"
+            assert another.get(shared_url).status_code == 404
+            assert shared["id"] in {
+                item["id"] for item in http.get("/api/v1/workspaces").json()["items"]
+            }
+            archived = checked(
+                http.post(shared_url + "/archive", headers=headers, json={"version": 1}),
+                "post",
+                "/v1/workspaces/{workspace_id}/archive",
+            ).json()
+            assert archived["status"] == "archived"
+            assert http.get(shared_url + "/documents").status_code == 200
+            assert http.post(shared_url + "/chats", headers=headers, json={}).status_code == 409
+            opened = checked(
+                http.post(shared_url + "/unarchive", headers=headers, json={"version": 2}),
+                "post",
+                "/v1/workspaces/{workspace_id}/unarchive",
+            ).json()
+            assert opened["status"] == "active" and opened["version"] == 3
+            renamed = checked(
+                http.patch(shared_url, headers=headers, json={"version": 3, "name": "Проект"}),
+                "patch",
+                "/v1/workspaces/{workspace_id}",
+            ).json()
+            assert renamed["name"] == "Проект" and renamed["version"] == 4
+            invite_url = shared_url + "/invitations"
+            invitation = checked(
+                http.post(invite_url, headers=headers, json={"role": "viewer"}),
+                "post",
+                "/v1/workspaces/{workspace_id}/invitations",
+                201,
+            ).json()
+            token = invitation["invite_url"].split("#token=", 1)[1]
+            listed = checked(
+                http.get(invite_url), "get", "/v1/workspaces/{workspace_id}/invitations"
+            ).json()
+            assert [item["id"] for item in listed["items"]] == [invitation["id"]]
+            assert token not in str(listed)
+            member_headers = origin | {"x-csrf-token": another.cookies.get(CSRF_COOKIE)}
+            checked(
+                another.post(
+                    "/api/v1/invitations/lookup", headers=member_headers, json={"token": token}
+                ),
+                "post",
+                "/v1/invitations/lookup",
+            )
+            accepted = checked(
+                another.post(
+                    "/api/v1/invitations/accept", headers=member_headers, json={"token": token}
+                ),
+                "post",
+                "/v1/invitations/accept",
+            ).json()
+            assert accepted["my_role"] == "viewer"
+            assert accepted["member_count"] == 2
+            assert another.get(invite_url).status_code == 403
+            assert (
+                another.post(
+                    shared_url + "/documents",
+                    headers=member_headers,
+                    files={"file": ("viewer.txt", b"test")},
+                ).status_code
+                == 403
+            )
+            assert (
+                another.post(
+                    "/api/v1/invitations/accept", headers=member_headers, json={"token": token}
+                ).status_code
+                == 404
+            )
+            folders = shared_url + "/folders"
+
+            def new_folder(name, parent=None):
+                return checked(
+                    http.post(folders, headers=headers, json={"name": name, "parent_id": parent}),
+                    "post",
+                    "/v1/workspaces/{workspace_id}/folders",
+                    201,
+                ).json()
+
+            root = new_folder("Корень")
+            branch = new_folder("Ветка")
+            child = new_folder("Дочерняя", branch["id"])
+            branch_url = f"{folders}/{branch['id']}"
+            child_url = f"{folders}/{child['id']}"
+            moved = checked(
+                http.patch(
+                    branch_url, headers=headers, json={"version": 1, "parent_id": root["id"]}
+                ),
+                "patch",
+                "/v1/workspaces/{workspace_id}/folders/{folder_id}",
+            ).json()
+            assert moved["depth"] == 2
+            tree = checked(
+                another.get(folders), "get", "/v1/workspaces/{workspace_id}/folders"
+            ).json()["items"]
+            assert [(item["depth"], item["version"]) for item in tree] == [(1, 1), (2, 2), (3, 2)]
+            cycle = http.patch(
+                f"{folders}/{root['id']}",
+                headers=headers,
+                json={"version": 1, "parent_id": child["id"]},
+            )
+            assert cycle.status_code == 409 and cycle.json()["error"]["code"] == "folder_cycle"
+            stale = http.patch(branch_url, headers=headers, json={"version": 1, "name": "Устарело"})
+            assert stale.status_code == 409 and stale.json()["error"]["code"] == "version_conflict"
+            nonempty = http.delete(branch_url, headers=headers)
+            assert nonempty.status_code == 409
+            assert nonempty.json()["error"]["details"] == {"subfolders": 1, "documents": 0}
+            denied_folder = another.post(
+                folders, headers=member_headers, json={"name": "Запрещено"}
+            )
+            assert denied_folder.status_code == 403
+            assert denied_folder.json()["error"]["details"] == {"required_role": "editor"}
+            too_deep = http.post(
+                folders, headers=headers, json={"name": "Лишняя", "parent_id": child["id"]}
+            )
+            assert too_deep.status_code == 409
+            assert too_deep.json()["error"]["details"] == {"max_depth": 3}
+            checked(
+                http.delete(child_url, headers=headers),
+                "delete",
+                "/v1/workspaces/{workspace_id}/folders/{folder_id}",
+                204,
+            )
+            members = shared_url + "/members"
+            roster = checked(
+                http.get(members), "get", "/v1/workspaces/{workspace_id}/members"
+            ).json()["items"]
+            invited_user = roster[1]["user"]["id"]
+            owner_id = account["user"]["id"]
+            owner_role = http.patch(
+                f"{members}/{owner_id}", headers=headers, json={"role": "viewer"}
+            )
+            assert owner_role.status_code == 409
+            assert owner_role.json()["error"]["code"] == "cannot_change_owner_role"
+            owner_removal = http.delete(f"{members}/{owner_id}", headers=headers)
+            assert owner_removal.status_code == 409
+            assert owner_removal.json()["error"]["code"] == "cannot_remove_owner"
+            owner_leave = http.post(shared_url + "/leave", headers=headers)
+            assert owner_leave.status_code == 409
+            assert owner_leave.json()["error"]["code"] == "ownership_transfer_required"
+            promoted = checked(
+                http.patch(f"{members}/{invited_user}", headers=headers, json={"role": "editor"}),
+                "patch",
+                "/v1/workspaces/{workspace_id}/members/{user_id}",
+            ).json()
+            assert promoted["role"] == "editor"
+            moved_owner = checked(
+                http.post(
+                    shared_url + "/transfer-ownership",
+                    headers=headers,
+                    json={"version": 4, "new_owner_id": invited_user, "password": password},
+                ),
+                "post",
+                "/v1/workspaces/{workspace_id}/transfer-ownership",
+            ).json()
+            assert moved_owner["my_role"] == "editor"
+            assert another.get(shared_url).json()["my_role"] == "owner"
+            private_chat = http.post(shared_url + "/chats", headers=headers, json={})
+            assert private_chat.status_code == 201
+            checked(
+                http.post(shared_url + "/leave", headers=headers),
+                "post",
+                "/v1/workspaces/{workspace_id}/leave",
+                204,
+            )
+            assert http.get(shared_url).status_code == 404
+            with engine.connect() as conn:
+                assert (
+                    conn.execute(
+                        text("SELECT id FROM findocs.chats WHERE id=:id"),
+                        {"id": private_chat.json()["id"]},
+                    ).first()
+                    is None
+                )
+
+            owns_shared = another.request(
+                "DELETE",
+                "/api/v1/users/me",
+                headers=member_headers,
+                json={"password": password},
+            )
+            assert owns_shared.status_code == 409
+            assert owns_shared.json()["error"]["details"]["workspace_ids"] == [shared["id"]]
+
+            def schedule_shared(version):
+                return another.request(
+                    "DELETE",
+                    shared_url,
+                    headers=member_headers,
+                    json={"version": version, "confirm_name": "Проект"},
+                )
+
+            pending = checked(
+                schedule_shared(5), "delete", "/v1/workspaces/{workspace_id}", 202
+            ).json()
+            assert pending["status"] == "pending_deletion"
+            with engine.connect() as conn:
+                assert (
+                    conn.execute(
+                        text(
+                            "SELECT max_attempts FROM findocs.jobs WHERE workspace_id=:ws "
+                            "AND kind='purge_workspace' AND status='queued'"
+                        ),
+                        {"ws": shared["id"]},
+                    ).scalar_one()
+                    == 5
+                )
+            assert another.get(shared_url + "/documents").status_code == 404
+            restored = checked(
+                another.post(
+                    shared_url + "/restore",
+                    headers=member_headers,
+                    json={"version": pending["version"]},
+                ),
+                "post",
+                "/v1/workspaces/{workspace_id}/restore",
+            ).json()
+            assert restored["status"] == "active"
+            with engine.begin() as conn:
+                conn.execute(
+                    text("UPDATE findocs.jobs SET run_after=now() WHERE workspace_id=:ws"),
+                    {"ws": shared["id"]},
+                )
+            assert worker.run_one()
+            assert another.get(shared_url).status_code == 200
+            assert schedule_shared(restored["version"]).status_code == 202
+            with engine.begin() as conn:
+                conn.execute(
+                    text("UPDATE findocs.workspaces SET delete_after=now() WHERE id=:ws"),
+                    {"ws": shared["id"]},
+                )
+                conn.execute(
+                    text("UPDATE findocs.jobs SET run_after=now() WHERE workspace_id=:ws"),
+                    {"ws": shared["id"]},
+                )
+            for _ in range(50):
+                if another.get(shared_url).status_code == 404:
+                    break
+                assert worker.run_one()
+            assert another.get(shared_url).status_code == 404
+            with engine.connect() as conn:
+                entries = conn.execute(
+                    text("""
+                        SELECT action, entity_version, details
+                        FROM findocs.deletion_journal
+                        WHERE entity_type='workspace' AND entity_id=:ws ORDER BY id
+                    """),
+                    {"ws": shared["id"]},
+                ).all()
+                assert [(row.action, row.entity_version) for row in entries] == [
+                    ("pending_deletion", 6),
+                    ("restored", 7),
+                    ("pending_deletion", 8),
+                    ("purged", 9),
+                ]
+                assert entries[0].details["delete_after"]
+            member_session = another.cookies.get(SESSION_COOKIE)
+            checked(
+                another.request(
+                    "DELETE",
+                    "/api/v1/users/me",
+                    headers=member_headers,
+                    json={"password": password},
+                ),
+                "delete",
+                "/v1/users/me",
+                204,
+            )
+            assert (
+                another.get(
+                    "/api/v1/auth/me", headers={"cookie": f"{SESSION_COOKIE}={member_session}"}
+                ).status_code
+                == 401
+            )
+            for _ in range(50):
+                with engine.connect() as conn:
+                    personal_exists = conn.execute(
+                        text("SELECT 1 FROM findocs.workspaces WHERE personal_owner_id=:uid"),
+                        {"uid": invited_user},
+                    ).first()
+                if personal_exists is None:
+                    break
+                assert worker.run_one()
+            with engine.connect() as conn:
+                deleted = conn.execute(
+                    text("SELECT status, email FROM findocs.users WHERE id=:uid"),
+                    {"uid": invited_user},
+                ).one()
+                assert deleted.status == "deleted"
+                assert deleted.email == f"deleted+{invited_user}@invalid"
+                assert (
+                    conn.execute(
+                        text("SELECT 1 FROM findocs.workspaces WHERE personal_owner_id=:uid"),
+                        {"uid": invited_user},
+                    ).first()
+                    is None
+                )
             documents = workspace + "/documents"
             doc_pattern = "/v1/workspaces/{workspace_id}/documents"
             for payload, expected in ((b"", "empty_file"), (b"text\x00", "validation_error")):
@@ -257,11 +562,120 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                 if http.get(doc_url).json()["status"] == "ready":
                     break
             checked(http.get(workspace + "/documents"), "get", doc_pattern)
-            checked(http.get(doc_url), "get", doc_pattern + "/{document_id}")
+            current = checked(http.get(doc_url), "get", doc_pattern + "/{document_id}").json()
+            personal_folder = http.post(
+                workspace + "/folders", headers=headers, json={"name": "Проверка"}
+            )
+            assert personal_folder.status_code == 201
+            folder_id = personal_folder.json()["id"]
+            relocated = checked(
+                http.patch(
+                    doc_url,
+                    headers=headers,
+                    json={"version": current["version"], "folder_id": folder_id},
+                ),
+                "patch",
+                doc_pattern + "/{document_id}",
+            ).json()
+            assert relocated["folder_id"] == folder_id
+            filtered = http.get(documents, params={"folder_id": folder_id}).json()
+            assert [item["id"] for item in filtered["items"]] == [document]
+            restored = http.patch(
+                doc_url, headers=headers, json={"version": relocated["version"], "folder_id": None}
+            )
+            assert restored.status_code == 200 and restored.json()["folder_id"] is None
             downloaded = checked(
                 http.get(doc_url + "/original"), "get", doc_pattern + "/{document_id}/original"
             )
             assert downloaded.content.decode() == data
+            preview = http.get(doc_url + "/preview")
+            assert preview.status_code == 200, preview.text
+            assert preview.json()["run_status"] == "active"
+            blocks = http.get(doc_url + "/preview/blocks")
+            assert blocks.status_code == 200, blocks.text
+            assert blocks.json()["run_id"] == preview.json()["run_id"]
+            assert blocks.json()["items"][0]["location"]["kind"] == "txt"
+            old_run = preview.json()["run_id"]
+            queued = checked(
+                http.post(doc_url + "/reprocess", headers=headers),
+                "post",
+                doc_pattern + "/{document_id}/reprocess",
+                202,
+            ).json()
+            assert queued["status"] == "ready" and queued["operation"]["state"] == "queued"
+            assert http.get(doc_url + "/preview").json()["run_id"] == old_run
+            repeat = http.post(doc_url + "/reprocess", headers=headers)
+            assert (
+                repeat.status_code == 409
+                and repeat.json()["error"]["code"] == "document_processing"
+            )
+            for _ in range(10):
+                worker.run_one()
+                if http.get(doc_url).json()["operation"] is None:
+                    break
+            assert http.get(doc_url + "/preview").json()["run_id"] != old_run
+            superseded = http.get(doc_url + "/preview", params={"run_id": old_run})
+            assert superseded.status_code == 200 and superseded.json()["run_status"] == "superseded"
+            from app.domain.common import AccessContext
+            from app.repositories.retention import PgRetentionRepository
+
+            app_engine = create_db_engine(APP_DSN)
+            try:
+                user_id = UUID(account["user"]["id"])
+                ws_id = UUID(account["personal_workspace_id"])
+                ctx = AccessContext(user_id, ws_id, "owner", "active")
+                with UnitOfWorkFactory(app_engine).begin(user_id) as preview_uow:
+                    assert (
+                        preview_uow.preview.metadata(ctx, UUID(document), run_id=UUID(old_run))[
+                            "block_count"
+                        ]
+                        > 0
+                    )
+                    with engine.begin() as conn:
+                        conn.execute(
+                            text(
+                                "UPDATE findocs.processing_runs SET superseded_at = "
+                                "now() - interval '31 days' WHERE id = :id"
+                            ),
+                            {"id": old_run},
+                        )
+                        PgRetentionRepository(conn).cleanup_batch()
+                        assert (
+                            conn.execute(
+                                text("SELECT id FROM findocs.processing_runs WHERE id = :id"),
+                                {"id": old_run},
+                            ).first()
+                            is not None
+                        )
+                    assert (
+                        preview_uow.conn.execute(
+                            text(
+                                "SELECT count(*) FROM findocs.document_blocks WHERE run_id = :run"
+                            ),
+                            {"run": old_run},
+                        ).scalar_one()
+                        > 0
+                    )
+            finally:
+                app_engine.dispose()
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "UPDATE findocs.processing_runs "
+                        "SET superseded_at=now() - interval '31 days' WHERE id=:id"
+                    ),
+                    {"id": old_run},
+                )
+                PgRetentionRepository(conn).cleanup_batch()
+                assert (
+                    conn.execute(
+                        text("SELECT id FROM findocs.processing_runs WHERE id=:id"), {"id": old_run}
+                    ).first()
+                    is None
+                )
+            expired = http.get(doc_url + "/preview", params={"run_id": old_run})
+            assert expired.status_code == 404
+            assert expired.json()["error"]["code"] == "preview_run_expired"
             partial = http.get(doc_url + "/original", headers={"Range": "bytes=0-4"})
             assert partial.status_code == 206 and partial.content == data.encode()[:5]
             invalid_range = http.get(doc_url + "/original", headers={"Range": "bytes=999-"})
@@ -569,19 +983,81 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
 
                     with monkeypatch.context() as failed_purge:
                         failed_purge.setattr(worker, "purge", fail_purge)
-                        assert worker.run_one()
+                        for attempt in range(1, 6):
+                            assert worker.run_one()
+                            with engine.begin() as conn:
+                                retried = conn.execute(
+                                    text("""
+                                        UPDATE findocs.jobs SET run_after=now()
+                                        WHERE document_id=:doc AND kind='purge_document'
+                                        RETURNING attempts, last_error_code, status
+                                    """),
+                                    {"doc": UUID(document)},
+                                ).one()
+                            assert (retried.attempts, retried.last_error_code) == (
+                                attempt,
+                                "purge_failed",
+                            )
+                        assert retried.status == "failed"
+                    worker.recover_document_purges()
                     with engine.begin() as conn:
-                        retried = conn.execute(
-                            text("""
-                                UPDATE findocs.jobs SET run_after=now()
-                                WHERE document_id=:doc AND kind='purge_document'
-                                  AND status='queued' AND run_after > now()
-                                RETURNING attempts, last_error_code
-                                """),
+                        assert (
+                            conn.execute(
+                                text(
+                                    "SELECT count(*) FROM findocs.jobs WHERE document_id=:doc "
+                                    "AND kind='purge_document' AND status IN ('queued','running')"
+                                ),
+                                {"doc": UUID(document)},
+                            ).scalar_one()
+                            == 0
+                        )
+                        conn.execute(
+                            text(
+                                "UPDATE findocs.jobs SET finished_at=now()-interval '9 minutes' "
+                                "WHERE document_id=:doc AND kind='purge_document' "
+                                "AND status='failed'"
+                            ),
                             {"doc": UUID(document)},
-                        ).one()
-                    assert (retried.attempts, retried.last_error_code) == (1, "purge_failed")
+                        )
+                    worker.recover_document_purges()
+                    worker.recover_document_purges()
+                    with engine.connect() as conn:
+                        assert (
+                            conn.execute(
+                                text(
+                                    "SELECT count(*) FROM findocs.jobs WHERE document_id=:doc "
+                                    "AND kind='purge_document' AND status='queued'"
+                                ),
+                                {"doc": UUID(document)},
+                            ).scalar_one()
+                            == 1
+                        )
                     assert worker.run_one()
+                    with engine.connect() as conn:
+                        assert (
+                            conn.execute(
+                                text("SELECT count(*) FROM findocs.documents WHERE id=:doc"),
+                                {"doc": UUID(document)},
+                            ).scalar_one()
+                            == 0
+                        )
+                        assert (
+                            conn.execute(
+                                text("SELECT count(*) FROM findocs.chunks WHERE document_id=:doc"),
+                                {"doc": UUID(document)},
+                            ).scalar_one()
+                            == 0
+                        )
+                        assert (
+                            conn.execute(
+                                text(
+                                    "SELECT bool_and(quote='' AND redacted_at IS NOT NULL) "
+                                    "FROM findocs.message_sources WHERE document_id=:doc"
+                                ),
+                                {"doc": UUID(document)},
+                            ).scalar_one()
+                            is True
+                        )
                     worker.sweep(90)
                     ws_id, doc_id = UUID(account["personal_workspace_id"]), UUID(document)
                     blob_keys = (
@@ -729,7 +1205,7 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                 for method, operation in item.items()
                 if isinstance(operation, dict) and operation.get("x-increment") == "alpha"
             }
-            assert operations == seen_operations
+            assert operations <= seen_operations
     finally:
         event.remove(Engine, "before_cursor_execute", observe_replay_lock)
         engine.dispose()
@@ -744,6 +1220,392 @@ def auth_test_settings(tmp_path):
         blob_dir=tmp_path / "blobs",
         max_users=500,
     )
+
+
+def test_pdf_and_docx_through_postgres_worker(tmp_path, monkeypatch):
+    from io import BytesIO
+
+    from docx import Document
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    pdf = PdfWriter()
+    page = pdf.add_blank_page(width=200, height=200)
+    pdf.add_blank_page(width=200, height=200)
+    page[NameObject("/Resources")] = DictionaryObject(
+        {
+            NameObject("/Font"): DictionaryObject(
+                {
+                    NameObject("/F1"): DictionaryObject(
+                        {
+                            NameObject("/Type"): NameObject("/Font"),
+                            NameObject("/Subtype"): NameObject("/Type1"),
+                            NameObject("/BaseFont"): NameObject("/Helvetica"),
+                        }
+                    )
+                }
+            )
+        }
+    )
+    content = DecodedStreamObject()
+    content.set_data(
+        b"BT /F1 20 Tf 10 172 Td (Tax rules) Tj ET "
+        b"BT /F1 10 Tf 10 145 Td (Tax rate is seven percent.) Tj ET "
+        b"10 75 170 50 re S 10 100 m 180 100 l S 95 75 m 95 125 l S "
+        b"BT /F1 10 Tf 15 110 Td (Tax) Tj ET "
+        b"BT /F1 10 Tf 100 110 Td (Rate) Tj ET "
+        b"BT /F1 10 Tf 15 85 Td (VAT) Tj ET "
+        b"BT /F1 10 Tf 100 85 Td (7%) Tj ET"
+    )
+    page.replace_contents(content)
+    pdf_bytes = BytesIO()
+    pdf.write(pdf_bytes)
+    docx = Document()
+    docx.sections[0].header.paragraphs[0].text = "Колонтитул"
+    docx.add_heading("Условия", level=1)
+    docx.add_heading("Ставки", level=3)
+    docx.add_paragraph("Ставка составляет семь процентов.")
+    table = docx.add_table(rows=1, cols=2)
+    table.cell(0, 0).text = "Ставка"
+    table.cell(0, 1).text = "7%"
+    docx_bytes = BytesIO()
+    docx.save(docx_bytes)
+
+    settings = auth_test_settings(tmp_path)
+    engine = create_db_engine(WORKER_DSN)
+    worker = Worker(UnitOfWorkFactory(engine, engine), LocalBlobStorage(settings.blob_dir))
+    origin = {"origin": "http://localhost:5173"}
+    try:
+        with TestClient(
+            create_postgres_app(settings),
+            base_url="https://testserver",
+            client=isolated_test_peer(),
+        ) as http:
+            registered = http.post(
+                "/api/v1/auth/register",
+                headers=origin,
+                json={
+                    "email": f"office-{uuid4()}@example.test",
+                    "display_name": "Документы",
+                    "password": "синтетический пароль 82",
+                },
+            )
+            assert registered.status_code == 201, registered.text
+            account = registered.json()
+            workspace = f"/api/v1/workspaces/{account['personal_workspace_id']}"
+            headers = origin | {"x-csrf-token": account["csrf_token"]}
+
+            def finish_document(document_id, previous_run=None):
+                for _ in range(100):
+                    assert worker.run_one()
+                    with engine.connect() as conn:
+                        row = conn.execute(
+                            text(
+                                "SELECT status, active_run_id, reprocess_state "
+                                "FROM findocs.documents WHERE id=:id"
+                            ),
+                            {"id": document_id},
+                        ).one()
+                    if row.status == "ready" and (
+                        previous_run is None
+                        or (str(row.active_run_id) != previous_run and row.reprocess_state is None)
+                    ):
+                        return
+                pytest.fail("Document processing did not finish")
+
+            for fmt, data in [("pdf", pdf_bytes.getvalue()), ("docx", docx_bytes.getvalue())]:
+                uploaded = http.post(
+                    workspace + "/documents",
+                    headers=headers,
+                    files={"file": (f"sample.{fmt}", data)},
+                )
+                assert uploaded.status_code == 202, uploaded.text
+                url = f"{workspace}/documents/{uploaded.json()['id']}"
+                if fmt == "pdf":
+                    # The initial read sees an unprocessed document; publish the run
+                    # before it returns to reproduce the former two-read race.
+                    from app.repositories.documents import PgDocumentRepository
+
+                    original_get = PgDocumentRepository.get
+                    triggered = []
+                    uploaded_id = uploaded.json()["id"]
+
+                    def complete_after_read(
+                        repo,
+                        ctx,
+                        document_id,
+                        _get=original_get,
+                        _id=uploaded_id,
+                        _triggered=triggered,
+                    ):
+                        document = _get(repo, ctx, document_id)
+                        if str(document_id) == _id and not _triggered:
+                            _triggered.append(True)
+                            assert document.active_run_id is None
+                            finish_document(document_id)
+                        return document
+
+                    with monkeypatch.context() as race:
+                        race.setattr(PgDocumentRepository, "get", complete_after_read)
+                        during = http.get(url + "/preview/blocks")
+                    assert triggered
+                    assert during.status_code == 409, during.text
+                    assert during.json()["error"]["code"] == "document_not_ready"
+                    ready_blocks = http.get(url + "/preview/blocks")
+                    assert ready_blocks.status_code == 200
+                    assert ready_blocks.json()["run_id"]
+                for _ in range(50):
+                    record = http.get(url).json()
+                    if record["status"] in ("ready", "error"):
+                        break
+                    assert worker.run_one()
+                assert record["format"] == fmt and record["status"] == "ready", record
+                preview = http.get(url + "/preview")
+                assert preview.status_code == 200, preview.text
+                assert_contract_response(
+                    preview, "get", "/v1/workspaces/{workspace_id}/documents/{document_id}/preview"
+                )
+                blocks = http.get(
+                    url + "/preview/blocks", params={"page": 1} if fmt == "pdf" else {}
+                )
+                assert blocks.status_code == 200, blocks.text
+                assert_contract_response(
+                    blocks,
+                    "get",
+                    "/v1/workspaces/{workspace_id}/documents/{document_id}/preview/blocks",
+                )
+                rows = blocks.json()["items"]
+                if fmt == "pdf":
+                    assert preview.json()["page_count"] == 2
+                    assert preview.json()["outline"][0]["title"] == "Tax rules"
+                    assert rows[0]["block_type"] == "heading"
+                    assert rows[0]["location"]["page"] == 1
+                    assert rows[-1]["text"] == "Tax: VAT | Rate: 7%"
+                    assert rows[-1]["location"]["table"] == {"table": 1, "row": 2}
+                    assert sum(row["text"].count("VAT") for row in rows) == 1
+                    chat = http.post(workspace + "/chats", headers=headers, json={})
+                    assert chat.status_code == 201, chat.text
+                    answer = http.post(
+                        f"{workspace}/chats/{chat.json()['id']}/messages",
+                        headers=headers,
+                        json={
+                            "client_message_id": str(uuid4()),
+                            "question": "VAT?",
+                            "scope": {"type": "documents", "document_ids": [record["id"]]},
+                            "use_history": False,
+                        },
+                    )
+                    assert answer.status_code == 201, answer.text
+                    sources = answer.json()["assistant_message"]["sources"]
+                    table_source = next(source for source in sources if "VAT" in source["quote"])
+                    assert table_source["block_id"] == rows[-1]["block_id"]
+                    assert table_source["location"] == rows[-1]["location"]
+                    original_run = preview.json()["run_id"]
+                    assert preview.json()["modes"] == ["pdf_original", "text"]
+                    queued = http.post(url + "/reprocess", headers=headers)
+                    assert queued.status_code == 202, queued.text
+                    original_get = PgDocumentRepository.get
+                    triggered = []
+
+                    def replace_after_read(
+                        repo,
+                        ctx,
+                        document_id,
+                        _get=original_get,
+                        _id=uploaded_id,
+                        _triggered=triggered,
+                        _original_run=original_run,
+                    ):
+                        document = _get(repo, ctx, document_id)
+                        if str(document_id) == _id and not _triggered:
+                            _triggered.append(True)
+                            assert str(document.active_run_id) == _original_run
+                            finish_document(document_id, _original_run)
+                        return document
+
+                    with monkeypatch.context() as race:
+                        race.setattr(PgDocumentRepository, "get", replace_after_read)
+                        page_before_switch = http.get(url + "/preview/blocks", params={"limit": 1})
+                    assert triggered and page_before_switch.status_code == 200
+                    first_page = page_before_switch.json()
+                    assert first_page["run_id"] == original_run and first_page["next_cursor"]
+                    next_page = http.get(
+                        url + "/preview/blocks",
+                        params={
+                            "run_id": original_run,
+                            "limit": 1,
+                            "cursor": first_page["next_cursor"],
+                        },
+                    )
+                    assert next_page.status_code == 200
+                    assert next_page.json()["run_id"] == original_run
+                    assert http.get(url).json()["operation"] is None
+                    current_preview = http.get(url + "/preview")
+                    assert current_preview.status_code == 200
+                    assert current_preview.json()["run_id"] != original_run
+                    assert current_preview.json()["modes"] == ["pdf_original", "text"]
+                    old_preview = http.get(url + "/preview", params={"run_id": original_run})
+                    assert old_preview.status_code == 200, old_preview.text
+                    assert old_preview.json()["run_status"] == "superseded"
+                    assert old_preview.json()["modes"] == ["pdf_original", "text"]
+                    assert old_preview.json()["page_count"] == 2
+                    old_blocks = http.get(
+                        url + "/preview/blocks", params={"run_id": original_run, "page": 1}
+                    )
+                    assert old_blocks.status_code == 200
+                    assert old_blocks.json()["items"][-1]["block_id"] == rows[-1]["block_id"]
+                    original = http.get(url + "/original", headers={"Range": "bytes=0-7"})
+                    assert original.status_code == 206 and original.content == data[:8]
+                    with engine.begin() as conn:
+                        conn.execute(
+                            text(
+                                "UPDATE findocs.processing_runs SET superseded_at = "
+                                "now() - interval '31 days' WHERE id=:id"
+                            ),
+                            {"id": original_run},
+                        )
+                    expired = http.get(url + "/preview", params={"run_id": original_run})
+                    assert expired.status_code == 404
+                    assert expired.json()["error"]["code"] == "preview_run_expired"
+
+                    assert record["warnings"] == [{"code": "pages_without_text", "pages": [2]}]
+                else:
+                    assert record["warnings"] == [{"code": "unsupported_elements_skipped"}]
+                    assert "Колонтитул" not in [row["text"] for row in rows]
+                    assert preview.json()["outline"][0]["title"] == "Условия"
+                    assert [item["level"] for item in preview.json()["outline"]] == [1, 3]
+                    assert rows[-1]["location"]["section"] == ["Условия", "Ставки"]
+                    assert rows[-1]["text"] == "Ставка | 7%"
+                    assert rows[-1]["location"]["table"] == {"table": 1, "row": 1}
+                downloaded = http.get(url + "/original", headers={"Range": "bytes=0-7"})
+                assert downloaded.status_code == 206 and downloaded.content == data[:8]
+            empty_docx = Document()
+            empty_docx.add_table(rows=2, cols=2)
+            empty_bytes = BytesIO()
+            empty_docx.save(empty_bytes)
+            uploaded = http.post(
+                workspace + "/documents",
+                headers=headers,
+                files={"file": ("empty.docx", empty_bytes.getvalue())},
+            )
+            assert uploaded.status_code == 202
+            empty_url = f"{workspace}/documents/{uploaded.json()['id']}"
+            for _ in range(50):
+                document = http.get(empty_url).json()
+                if document["status"] in ("ready", "error"):
+                    break
+                assert worker.run_one()
+            assert (document["status"], document["error_code"]) == ("error", "empty_document")
+    finally:
+        engine.dispose()
+
+
+def test_delete_account_removes_membership_in_pending_workspace(tmp_path):
+    settings = auth_test_settings(tmp_path)
+    origin = {"origin": "http://localhost:5173"}
+    password = "синтетический пароль 82"
+    app = create_postgres_app(settings)
+
+    def register(client):
+        response = client.post(
+            "/api/v1/auth/register",
+            headers=origin,
+            json={
+                "email": f"pending-member-{uuid4()}@example.test",
+                "display_name": "Участник",
+                "password": password,
+            },
+        )
+        assert response.status_code == 201, response.text
+        return origin | {"x-csrf-token": response.json()["csrf_token"]}
+
+    with (
+        TestClient(app, base_url="https://testserver", client=isolated_test_peer()) as owner,
+        TestClient(app, base_url="https://testserver", client=isolated_test_peer()) as member,
+    ):
+        owner_headers, member_headers = register(owner), register(member)
+        created = owner.post("/api/v1/workspaces", headers=owner_headers, json={"name": "Проект"})
+        assert created.status_code == 201, created.text
+        workspace = created.json()
+        path = f"/api/v1/workspaces/{workspace['id']}"
+        invitation = owner.post(
+            path + "/invitations", headers=owner_headers, json={"role": "viewer"}
+        )
+        assert invitation.status_code == 201, invitation.text
+        token = invitation.json()["invite_url"].split("#token=", 1)[1]
+        joined = member.post(
+            "/api/v1/invitations/accept", headers=member_headers, json={"token": token}
+        )
+        assert joined.status_code == 200 and joined.json()["member_count"] == 2, joined.text
+        chat = member.post(path + "/chats", headers=member_headers, json={})
+        assert chat.status_code == 201, chat.text
+
+        pending = owner.request(
+            "DELETE",
+            path,
+            headers=owner_headers,
+            json={"version": workspace["version"], "confirm_name": workspace["name"]},
+        )
+        assert pending.status_code == 202, pending.text
+        deleted = member.request(
+            "DELETE", "/api/v1/users/me", headers=member_headers, json={"password": password}
+        )
+        assert deleted.status_code == 204, deleted.text
+        restored = owner.post(
+            path + "/restore", headers=owner_headers, json={"version": pending.json()["version"]}
+        )
+        assert restored.status_code == 200 and restored.json()["member_count"] == 1, restored.text
+        members = owner.get(path + "/members")
+        assert members.status_code == 200 and len(members.json()["items"]) == 1, members.text
+        engine = create_db_engine(WORKER_DSN)
+        try:
+            with engine.connect() as conn:
+                assert (
+                    conn.execute(
+                        text("SELECT 1 FROM findocs.chats WHERE id = :id"),
+                        {"id": chat.json()["id"]},
+                    ).scalar_one_or_none()
+                    is None
+                )
+        finally:
+            engine.dispose()
+
+
+def test_stand_operator_provisions_an_account_for_http_login(tmp_path, monkeypatch, capsys):
+    import getpass
+    import sys
+
+    from app.auth.provision_cli import create_stand_account_command
+
+    settings = auth_test_settings(tmp_path)
+    blocklist = tmp_path / "password_blocklist"
+    blocklist.write_text("".join(f"blocked-{index}\n" for index in range(100_000)))
+    stand = settings.model_copy(
+        update={"env": "stand", "registration_mode": "closed", "password_blocklist": blocklist}
+    )
+    email = f"stand-user-{uuid4()}@example.test"
+    password = "синтетический пароль 82"
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(getpass, "getpass", lambda _prompt: password)
+    engine = create_db_engine(WORKER_DSN)
+    try:
+        service = PgAuth(UnitOfWorkFactory(engine, engine), stand)
+        assert create_stand_account_command(["--email", email, "--name", "Тест"], service) == 0
+        assert "Код восстановления:" in capsys.readouterr().out
+    finally:
+        engine.dispose()
+
+    app = create_postgres_app(settings.model_copy(update={"registration_mode": "closed"}))
+    with TestClient(app, base_url="https://testserver", client=isolated_test_peer()) as client:
+        origin = {"origin": "http://localhost:5173"}
+        credentials = {"email": email, "password": password}
+        registration = client.post(
+            "/api/v1/auth/register", headers=origin, json=credentials | {"display_name": "Тест"}
+        )
+        assert registration.status_code == 403
+        assert registration.json()["error"]["code"] == "registration_closed"
+        login = client.post("/api/v1/auth/login", headers=origin, json=credentials)
+        assert login.status_code == 200 and login.json()["personal_workspace_id"], login.text
 
 
 def test_upload_rate_limit_rejects_before_blob_write(tmp_path, monkeypatch):

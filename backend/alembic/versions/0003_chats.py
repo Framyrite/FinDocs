@@ -9,7 +9,7 @@ down_revision = "0002_auth"
 branch_labels = None
 depends_on = None
 
-SQL_DIR = Path(__file__).resolve().parents[3] / "docs" / "mvp2.0" / "sql"
+SQL_DIR = Path(__file__).resolve().parents[3] / "database"
 
 
 def _exec_sql(sql: str) -> None:

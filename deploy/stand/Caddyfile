@@ -1,0 +1,60 @@
+{
+    admin off
+    auto_https disable_redirects
+}
+
+https://findocs.localhost {
+    tls internal
+    log {
+        output stdout
+        format filter {
+            wrap json
+            fields {
+                request>uri delete
+                request>headers delete
+                resp_headers delete
+            }
+        }
+    }
+    log_append request_path {http.request.uri.path}
+    header {
+        Strict-Transport-Security "max-age=31536000"
+        Content-Security-Policy "default-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'"
+        X-Content-Type-Options nosniff
+        Referrer-Policy no-referrer
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
+        Cross-Origin-Opener-Policy same-origin
+        -Server
+    }
+    handle /api/* {
+        header Cache-Control no-store
+        request_body {
+            max_size 52MiB
+        }
+        reverse_proxy api:8000 {
+            transport http {
+                dial_timeout 3s
+                response_header_timeout 120s
+            }
+        }
+    }
+    @legacy path /health /ready /documents /documents/* /chat/ask /docs /redoc /openapi.json
+    handle @legacy {
+        respond 404
+    }
+    handle {
+        root * /srv/www
+        try_files {path} /index.html
+        file_server
+    }
+    handle_errors {
+        @api path /api/*
+        handle @api {
+            header Content-Type application/json
+            header Cache-Control no-store
+            header X-Request-ID {http.request.uuid}
+            respond `{"error":{"code":"proxy_error","message":"Ошибка шлюза.","request_id":"{http.request.uuid}"}}` {err.status_code}
+        }
+        respond {err.status_code}
+    }
+}
