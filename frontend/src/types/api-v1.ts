@@ -24,3 +24,22 @@ export type RecoveryCodeResponse = Schemas["RecoveryCodeResponse"];
 export type ErrorResponse = Schemas["ErrorResponse"];
 export type Health = Schemas["Health"];
 export type Ready = Schemas["Ready"];
+
+// Документы нового API. DTO старого MVP 1 остаются отдельно.
+export type Document = Schemas["Document"];
+export type DocumentPage = Schemas["DocumentPage"];
+export type DocumentStatus = Schemas["DocumentStatus"];
+
+// В Alpha используем фильтры документов без папок; формат фиксируется как TXT.
+// Сами поля и допустимые значения берём из операции OpenAPI.
+export type DocumentListParams = Pick<
+  NonNullable<operations["listDocuments"]["parameters"]["query"]>,
+  | "limit"
+  | "cursor"
+  | "q"
+  | "status"
+  | "created_from"
+  | "created_to"
+  | "sort"
+  | "order"
+>;

@@ -1,5 +1,7 @@
 import type {
   AuthResponse,
+  Document,
+  DocumentPage,
   RecoveryCodeResponse,
   RegisterResponse,
   User,
@@ -103,5 +105,79 @@ export function isWorkspaceListResponse(
     isRecord(value) &&
     Array.isArray(value.items) &&
     value.items.every(isWorkspace)
+  );
+}
+
+function isDocumentWarning(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+
+  if (value.code === "pages_without_text") {
+    return (
+      Array.isArray(value.pages) &&
+      value.pages.every((page) => isIntegerAtLeast(page, 1))
+    );
+  }
+
+  return (
+    value.code === "content_truncated" ||
+    value.code === "unsupported_elements_skipped"
+  );
+}
+
+function isDocumentOperation(value: unknown): boolean {
+  return (
+    value === null ||
+    (isRecord(value) &&
+      value.kind === "reprocess" &&
+      (value.state === "queued" ||
+        value.state === "running" ||
+        value.state === "failed") &&
+      isNullableString(value.error_code) &&
+      isNullableString(value.error_message))
+  );
+}
+
+// Проверяем обязательные поля, в том числе вложенные данные.
+// Наличие будущих форматов в контракте не включает их загрузку в Alpha.
+export function isDocument(value: unknown): value is Document {
+  return (
+    isRecord(value) &&
+    isNonEmptyString(value.id) &&
+    isNonEmptyString(value.workspace_id) &&
+    isNullableString(value.folder_id) &&
+    typeof value.filename === "string" &&
+    value.filename.length > 0 &&
+    (value.format === "txt" ||
+      value.format === "pdf" ||
+      value.format === "docx") &&
+    (value.status === "uploaded" ||
+      value.status === "processing" ||
+      value.status === "ready" ||
+      value.status === "error") &&
+    isNullableString(value.error_code) &&
+    isNullableString(value.error_message) &&
+    isDocumentOperation(value.operation) &&
+    Array.isArray(value.warnings) &&
+    value.warnings.every(isDocumentWarning) &&
+    isIntegerAtLeast(value.size_bytes, 1) &&
+    (value.page_count === null || isIntegerAtLeast(value.page_count, 0)) &&
+    isRecord(value.uploaded_by) &&
+    isNonEmptyString(value.uploaded_by.id) &&
+    typeof value.uploaded_by.display_name === "string" &&
+    typeof value.uploaded_by.deleted === "boolean" &&
+    typeof value.can_delete === "boolean" &&
+    typeof value.created_at === "string" &&
+    typeof value.updated_at === "string" &&
+    isIntegerAtLeast(value.version, 1)
+  );
+}
+
+export function isDocumentPage(value: unknown): value is DocumentPage {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.items) &&
+    value.items.every(isDocument) &&
+    isIntegerAtLeast(value.total, 0) &&
+    isNullableString(value.next_cursor)
   );
 }
