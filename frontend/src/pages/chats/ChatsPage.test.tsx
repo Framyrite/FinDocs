@@ -24,6 +24,8 @@ import { AuthProvider } from "../../auth/AuthProvider";
 import { RequireAuth } from "../../auth/AuthGuards";
 import type { Chat } from "../../types/api-v1";
 import { ChatsPage } from "./ChatsPage";
+import documentFixture from "../../../../qa/contracts/fixtures/document.json";
+import { documentsApi } from "../../api/documents";
 
 vi.mock("../../api/auth", () => ({
   authApi: { getMe: vi.fn(), logout: vi.fn() },
@@ -42,6 +44,12 @@ vi.mock("../../api/messages", () => ({
 }));
 vi.mock("../../api/workspaces", () => ({
   workspacesApi: { listWorkspaces: vi.fn(), getWorkspace: vi.fn() },
+}));
+vi.mock("../../api/documents", () => ({
+  documentsApi: {
+    listDocuments: vi.fn(),
+    getDocument: vi.fn(),
+  },
 }));
 
 const chat = chatFixture as Chat;
@@ -95,6 +103,12 @@ async function menu() {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(documentsApi.listDocuments).mockResolvedValue({
+    items: [documentFixture],
+    total: 1,
+    next_cursor: null,
+  });
+  vi.mocked(documentsApi.getDocument).mockResolvedValue(documentFixture);
   vi.mocked(authApi.getMe).mockResolvedValue(authFixture);
   vi.mocked(authApi.logout).mockResolvedValue();
   vi.mocked(workspacesApi.listWorkspaces).mockResolvedValue({
@@ -506,4 +520,44 @@ it("ошибка создания видна внутри открытого с�
   expect(
     within(panel).getByRole("button", { name: "Новый чат" }),
   ).toBeEnabled();
+});
+
+it("переход в другой чат сбрасывает явный выбор документов", async () => {
+  mount();
+  await loaded();
+
+  await userEvent.click(
+    screen.getByRole("button", { name: /^Область поиска:/ }),
+  );
+  await userEvent.click(
+    await screen.findByRole("checkbox", { name: documentFixture.filename }),
+  );
+
+  expect(
+    screen.getByRole("button", {
+      name: "Область поиска: Выбрано файлов: 1",
+    }),
+  ).toBeInTheDocument();
+
+  await userEvent.keyboard("{Escape}");
+  const panel = await menu();
+
+  const next = {
+    ...chat,
+    id: "88888888-8888-4888-8888-888888888888",
+    title: "Другой чат",
+  };
+
+  vi.mocked(chatsApi.getChat).mockResolvedValue(next);
+
+  await userEvent.click(
+    within(panel).getByRole("button", { name: "Новый чат" }),
+  );
+  await screen.findByRole("heading", { name: next.title });
+
+  expect(
+    screen.getByRole("button", {
+      name: "Область поиска: Документы не выбраны",
+    }),
+  ).toBeInTheDocument();
 });

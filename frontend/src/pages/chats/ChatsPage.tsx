@@ -8,6 +8,8 @@ import { WorkspaceHeader } from "../../components/WorkspaceHeader";
 import { usePersonalWorkspace } from "../../hooks/usePersonalWorkspace";
 import type { Chat, ChatPatch } from "../../types/api-v1";
 import { ChatHistory } from "./ChatHistory";
+import { ChatScopeSelector } from "./ChatScopeSelector";
+import type { ChatScope } from "./ChatScopeSelector";
 import "../../App.css";
 import "./chats.css";
 
@@ -188,6 +190,7 @@ function ChatDetails({
 }) {
   const navigate = useNavigate();
   const [chat, setChat] = useState<Chat | null>(null);
+  const [scope, setScope] = useState<ChatScope | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
@@ -394,6 +397,15 @@ function ChatDetails({
         <>
           <div className="chat-header">
             <h1 className="chat-title">{chat.title}</h1>
+            <ChatScopeSelector
+              workspaceId={workspaceId}
+              sessionSignal={sessionSignal}
+              value={scope}
+              onChange={setScope}
+              disabled={
+                !writable || busy || refreshing || chat.status === "archived"
+              }
+            />
             <div className="chats-actions">
               <button
                 type="button"
