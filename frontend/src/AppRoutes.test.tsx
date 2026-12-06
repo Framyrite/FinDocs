@@ -12,6 +12,9 @@ import { request } from "./api/client";
 import workspaceFixture from "../../qa/contracts/fixtures/workspace.json";
 import { workspacesApi } from "./api/workspaces";
 import { documentsApi } from "./api/documents";
+import chatFixture from "../../qa/contracts/fixtures/chat.json";
+import { chatsApi } from "./api/chats";
+import { messagesApi } from "./api/messages";
 
 vi.mock("./api/auth", () => ({
   authApi: {
@@ -39,6 +42,21 @@ vi.mock("./api/documents", () => ({
   },
 }));
 
+vi.mock("./api/chats", () => ({
+  chatsApi: {
+    getChat: vi.fn(),
+    listChats: vi.fn(),
+    createChat: vi.fn(),
+  },
+}));
+
+vi.mock("./api/messages", () => ({
+  messagesApi: {
+    listMessages: vi.fn(),
+    getSource: vi.fn(),
+  },
+}));
+
 const library = `/w/${authFixture.personal_workspace_id}/library`;
 
 function response() {
@@ -50,6 +68,15 @@ function response() {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(chatsApi.getChat).mockResolvedValue(chatFixture);
+  vi.mocked(chatsApi.listChats).mockResolvedValue({
+    items: [chatFixture],
+    next_cursor: null,
+  });
+  vi.mocked(messagesApi.listMessages).mockResolvedValue({
+    items: [],
+    next_cursor: null,
+  });
   vi.mocked(workspacesApi.listWorkspaces).mockResolvedValue({
     items: [workspaceFixture],
   });
@@ -106,8 +133,8 @@ async function login() {
     screen.getByRole("button", { name: "Войти", exact: true }),
   );
 
-  await screen.findByRole("heading", {
-    name: /Вы вошли в FinDocs|Здесь будут ваши документы/,
+  await screen.findByRole("main", {
+    name: /Библиотека документов|Чат/,
   });
 }
 
@@ -139,8 +166,14 @@ it("страница сброса пароля доступна без сесс�
 it("после входа возвращает пользователя на защищённый адрес его чата", async () => {
   const chat = `/w/${authFixture.personal_workspace_id}/chats/44444444-4444-4444-8444-444444444444`;
 
+  vi.mocked(chatsApi.getChat).mockResolvedValue({
+    ...chatFixture,
+    id: chat.split("/").at(-1)!,
+  });
+
   mount(chat);
   await login();
+  await screen.findByRole("heading", { name: chatFixture.title });
 
   expect(screen.getByTestId("pathname")).toHaveTextContent(chat);
   expect(fetch).not.toHaveBeenCalled();
@@ -300,3 +333,24 @@ it.each(["unauthenticated", "session_expired"])(
     expect(screen.queryByText(authFixture.user.email)).not.toBeInTheDocument();
   },
 );
+
+it("из библиотеки открывает список чатов и выбранную историю", async () => {
+  vi.mocked(authApi.getMe).mockResolvedValue(response());
+
+  mount(library);
+  await screen.findByText("Здесь будут ваши документы");
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Чаты", exact: true }),
+  );
+  await userEvent.click(
+    await screen.findByRole("link", { name: chatFixture.title }),
+  );
+  await screen.findByRole("heading", { name: chatFixture.title });
+
+  expect(screen.getByTestId("pathname")).toHaveTextContent(
+    `/w/${authFixture.personal_workspace_id}/chats/${chatFixture.id}`,
+  );
+  expect(messagesApi.listMessages).toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});

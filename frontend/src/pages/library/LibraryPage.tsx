@@ -1,8 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
-import { getApiErrorMessage } from "../../api/errors";
 import { useAuth } from "../../auth/auth-context";
-import { getPersonalLibraryPath } from "../../auth/auth-navigation";
 import { Icon } from "../../components/Icon";
 import { UploadButton } from "../../components/UploadButton";
 import { usePersonalWorkspace } from "../../hooks/usePersonalWorkspace";
@@ -11,8 +8,8 @@ import type { DocumentFilters } from "../../hooks/useDocumentList";
 import { useDocumentActions } from "../../hooks/useDocumentActions";
 import { useDocumentPolling } from "../../hooks/useDocumentPolling";
 import type { Document, DocumentStatus } from "../../types/api-v1";
-import brandMark from "../../assets/logo.png";
 import { LibraryFilters } from "./LibraryFilters";
+import { WorkspaceHeader } from "../../components/WorkspaceHeader";
 import "../../App.css";
 import "./library.css";
 
@@ -125,9 +122,6 @@ function LibraryWorkspace({
   workspaceId: string;
   sessionSignal: AbortSignal;
 }) {
-  const { logout, isSubmitting } = useAuth();
-
-  const [logoutError, setLogoutError] = useState("");
   const [filters, setFilters] = useState<DocumentFilters>({});
   const [updates, setUpdates] = useState<Record<string, Document>>({});
   const [removed, setRemoved] = useState<Record<string, boolean>>({});
@@ -205,20 +199,6 @@ function LibraryWorkspace({
     )
     .filter((item) => !filters.status || item.status === filters.status);
 
-  async function signOut() {
-    setLogoutError("");
-
-    try {
-      await logout();
-    } catch (error) {
-      if (!sessionSignal.aborted) {
-        setLogoutError(
-          getApiErrorMessage(error, "Не удалось выйти. Попробуйте снова."),
-        );
-      }
-    }
-  }
-
   // После отзыва доступа содержимое пространства сразу скрывается.
   const readable = workspace.canRead && !sessionSignal.aborted;
   const usage = workspace.workspace?.usage;
@@ -230,53 +210,15 @@ function LibraryWorkspace({
 
   return (
     <div className="app-shell library-page">
-      <header className="app-header">
-        <Link
-          className="brand"
-          to={getPersonalLibraryPath(workspaceId)}
-          aria-label="FinDocs — библиотека"
-        >
-          <img className="brand-symbol" src={brandMark} alt="" />
-
-          <span className="brand-copy">
-            <span className="brand-wordmark">
-              <span className="brand-fin">Fin</span>
-              <span className="brand-docs">Docs</span>
-            </span>
-
-            <span className="brand-tagline">
-              FinDocs · Учитесь с опорой на факты
-            </span>
-          </span>
-        </Link>
-
-        <nav className="main-nav" aria-label="Основная навигация">
-          <Link
-            className="nav-tab nav-tab--active"
-            aria-current="page"
-            to={getPersonalLibraryPath(workspaceId)}
-          >
-            <Icon name="files" size={18} />
-            Мои документы
-          </Link>
-        </nav>
-
-        <button
-          className="upload-cancel-button library-signout"
-          disabled={isSubmitting}
-          onClick={() => void signOut()}
-        >
-          {isSubmitting ? "Выходим…" : "Выйти"}
-        </button>
-      </header>
+      <WorkspaceHeader
+        workspaceId={workspaceId}
+        sessionSignal={sessionSignal}
+        tab="library"
+        canRead={workspace.canRead}
+        canWrite={workspace.workspace?.status === "active"}
+      />
 
       <main className="app-workspace" aria-label="Библиотека документов">
-        {logoutError && (
-          <p role="alert" className="library-message">
-            {logoutError}
-          </p>
-        )}
-
         {workspace.isLoading ? (
           <p role="status">Открываем библиотеку…</p>
         ) : !readable ? (

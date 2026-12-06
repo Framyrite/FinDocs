@@ -1,57 +1,10 @@
-import { useState } from "react";
 import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
-import { getApiErrorMessage } from "./api/errors";
-import { useAuth } from "./auth/auth-context";
 import { RequireAuth, RequirePersonalWorkspace } from "./auth/AuthGuards";
 import { AuthLayout } from "./pages/auth/AuthLayout";
 import { AuthPage } from "./pages/auth/AuthPage";
-import { SetPasswordPage } from "./pages/auth/SetPasswordPage";
+import { ChatsPage } from "./pages/chats/ChatsPage";
 import { LibraryPage } from "./pages/library/LibraryPage";
-
-// Временный экран чатов до подключения workspace API в F3.
-// Старый App не монтируем: он обращается к API MVP 1 без workspace.
-function SignedInPage() {
-  const { session, logout, isSubmitting } = useAuth();
-  const navigate = useNavigate();
-  const [error, setError] = useState("");
-
-  async function signOut() {
-    setError("");
-
-    try {
-      await logout();
-      navigate("/login", { replace: true });
-    } catch (failure) {
-      if (failure instanceof Error && failure.name === "AbortError") return;
-
-      setError(
-        getApiErrorMessage(failure, "Не удалось выйти. Попробуйте ещё раз."),
-      );
-    }
-  }
-
-  return (
-    <AuthLayout>
-      <section className="fd-auth-result" aria-labelledby="signed-in-title">
-        <h2 id="signed-in-title">Вы вошли в FinDocs</h2>
-
-        <p>{session?.user.display_name}</p>
-        <p>{session?.user.email}</p>
-
-        {error && <p role="alert">{error}</p>}
-
-        <button
-          type="button"
-          className="fd-auth-submit"
-          disabled={isSubmitting}
-          onClick={() => void signOut()}
-        >
-          {isSubmitting ? "Выходим…" : "Выйти"}
-        </button>
-      </section>
-    </AuthLayout>
-  );
-}
+import { SetPasswordPage } from "./pages/auth/SetPasswordPage";
 
 function NotFoundPage() {
   const navigate = useNavigate();
@@ -87,7 +40,7 @@ export function AppRoutes() {
       <Route element={<RequireAuth />}>
         <Route path="/w/:workspaceId" element={<RequirePersonalWorkspace />}>
           <Route path="library" element={<LibraryPage />} />
-          <Route path="chats/:chatId" element={<SignedInPage />} />
+          <Route path="chats/:chatId" element={<ChatsPage />} />
         </Route>
       </Route>
 
