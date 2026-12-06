@@ -7,6 +7,8 @@ import io
 import logging
 import os
 import shutil
+import sys
+import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -33,6 +35,9 @@ def _disk_full(reason: str) -> InsufficientStorage:
 def _write_error(exc: OSError, code: str) -> StorageUnavailable:
     if exc.errno == errno.ENOSPC:
         return _disk_full("ENOSPC")
+    logger.error(
+        "Storage operation failed: code=%s type=%s errno=%s", code, type(exc).__name__, exc.errno
+    )
     return StorageUnavailable(code, str(exc))
 
 
@@ -70,7 +75,13 @@ class LocalBlobWriter:
         self._target = storage._resolve_safe_path(key)
         self._tmp_dir = storage._root / "_tmp"
         self._tmp_path = self._tmp_dir / f"{uuid4().hex}.part"
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        flags = (
+            os.O_WRONLY
+            | os.O_CREAT
+            | os.O_EXCL
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_BINARY", 0)
+        )
         try:
             self._tmp_dir.mkdir(mode=_DIR_MODE, parents=True, exist_ok=True)
             self._fd: int | None = os.open(self._tmp_path, flags, _FILE_MODE)
@@ -147,10 +158,30 @@ class LocalBlobStorage:
         self._min_free_bytes = min_free_bytes
 
     def is_available(self) -> bool:
+        # Probe the same write, sync and rename operations required by uploads.
+        temporary = None
+        target = None
         try:
-            return self._root.is_dir() and os.access(self._root, os.R_OK | os.W_OK | os.X_OK)
-        except OSError:
+            fd, name = tempfile.mkstemp(prefix=".findocs-ready-", dir=self._root)
+            temporary = Path(name)
+            target = temporary.with_suffix(".renamed")
+            with os.fdopen(fd, "wb") as probe:
+                probe.write(b"ok")
+                probe.flush()
+                os.fsync(probe.fileno())
+            os.replace(temporary, target)
+            self._fsync_dir(self._root)
+            return True
+        except OSError as exc:
+            logger.warning(
+                "Storage readiness failed: type=%s errno=%s", type(exc).__name__, exc.errno
+            )
             return False
+        finally:
+            for path in (temporary, target):
+                if path is not None:
+                    with contextlib.suppress(OSError):
+                        path.unlink(missing_ok=True)
 
     def _ensure_no_symlink_components(self, path: Path) -> None:
         rel = path.relative_to(self._root)
@@ -182,6 +213,10 @@ class LocalBlobStorage:
 
     @staticmethod
     def _fsync_dir(directory: Path) -> None:
+        # Windows cannot open a directory with the POSIX interface. File data is
+        # still fsynced before os.replace; directory fsync remains mandatory on Unix.
+        if sys.platform == "win32":
+            return
         fd = os.open(directory, os.O_RDONLY)
         try:
             os.fsync(fd)

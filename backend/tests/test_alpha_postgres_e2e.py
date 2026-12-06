@@ -320,6 +320,13 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                     assert not repeat_future.done()
                     release_t1.set()
                     assert started.wait(5)
+                    page = http.get(messages, params={"limit": 1}).json()
+                    previous_page = http.get(
+                        messages, params={"limit": 1, "cursor": page["next_cursor"]}
+                    ).json()
+                    saved = previous_page["items"][0]
+                    assert page["items"][0]["reply_to_id"] == saved["id"]
+                    assert saved["client_message_id"] == question["client_message_id"]
                     pending_chat = http.get(chat).json()
                     assert pending_chat["generating"] and pending_chat["version"] == 2
                     stale = http.patch(
@@ -366,6 +373,10 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                     release.set()
                 response = pending.result(timeout=5)
             assert response.status_code == 201, response.text
+            assert (
+                response.json()["user_message"]["client_message_id"]
+                == question["client_message_id"]
+            )
             assert response.json()["chat"]["version"] == 3
             assert not response.json()["chat"]["generating"]
             answer = response.json()["assistant_message"]
@@ -414,7 +425,16 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
             assert row["generation_status"] == "failed"
             failed_chat = http.get(f"{workspace}/chats/{auto['id']}").json()
             assert failed_chat["version"] == before_failure + 2
-            retry = http.post(active_messages, headers=headers, json=llm_failure)
+            saved = http.get(active_messages).json()["items"][-2]
+            restored = {
+                "client_message_id": saved["client_message_id"],
+                "question": saved["content"],
+                "scope": saved["scope"],
+                "use_history": saved["use_history"],
+            }
+            assert restored == llm_failure
+            assert row["reply_to_id"] == saved["id"]
+            retry = http.post(active_messages, headers=headers, json=restored)
             assert retry.status_code == 201 and retry.json()["assistant_message"]["id"] == row["id"]
             assert retry.json()["chat"]["version"] == before_failure + 4
 
@@ -1549,3 +1569,22 @@ def test_unexpected_storage_error_logs_only_safe_sqlstate(tmp_path, caplog):
     assert "sqlstate=23505" in caplog.text
     assert "private" not in caplog.text and "secret" not in caplog.text
     assert b"private" not in response.body and b"secret" not in response.body
+
+
+def test_readiness_detects_blob_sync_failure(tmp_path, monkeypatch, caplog):
+    import errno
+
+    settings = auth_test_settings(tmp_path)
+    with TestClient(create_postgres_app(settings)) as client:
+        assert client.get("/api/ready").json()["checks"]["storage"] == "ok"
+
+        def fail(_directory):
+            raise PermissionError(errno.EACCES, "private content", str(tmp_path))
+
+        monkeypatch.setattr(LocalBlobStorage, "_fsync_dir", staticmethod(fail))
+        response = client.get("/api/ready")
+        assert response.status_code == 503
+        assert response.json()["checks"]["storage"] == "fail"
+        assert "PermissionError" in caplog.text
+        assert str(tmp_path) not in caplog.text
+        assert "private content" not in caplog.text

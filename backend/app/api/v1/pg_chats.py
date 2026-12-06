@@ -47,7 +47,11 @@ def message_view(row):
         "created_at": timestamp(row.created_at),
     }
     if row.role == "user":
-        return payload | {"scope": row.scope, "use_history": row.use_history}
+        return payload | {
+            "client_message_id": row.client_message_id,
+            "scope": row.scope,
+            "use_history": row.use_history,
+        }
     return payload | {
         "updated_at": timestamp(row.updated_at),
         "reply_to_id": row.reply_to_id,

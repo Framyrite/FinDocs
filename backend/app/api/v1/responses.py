@@ -236,6 +236,7 @@ class SourceDetail(Source):
 
 class UserMessage(ApiResponse):
     id: UUID
+    client_message_id: UUID
     seq: Positive
     role: Literal["user"]
     content: str

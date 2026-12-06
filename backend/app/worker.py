@@ -58,10 +58,13 @@ def require_lease(lost):
 def parse_txt(data, document_id, lost):
     # The child receives the document bytes and the tokenizer path only.
     env = {
+        "PYTHONIOENCODING": "utf-8",
         "PYTHONPATH": os.pathsep.join(
             [str(APP_ROOT), *(str(Path(path).resolve()) for path in sys.path if path)]
-        )
+        ),
     }
+    if sys.platform == "win32" and (system_root := os.environ.get("SYSTEMROOT")):
+        env["SYSTEMROOT"] = system_root
     if tokenizer_dir := os.environ.get("FINDOCS_TOKENIZER_DIR"):
         env["FINDOCS_TOKENIZER_DIR"] = str(Path(tokenizer_dir).resolve())
     with (

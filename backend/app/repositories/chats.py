@@ -344,6 +344,7 @@ class PgChatRepository:
                         created_at=r.created_at,
                         updated_at=r.updated_at,
                         scope=r.scope,
+                        client_message_id=r.client_message_id,
                         use_history=r.use_history,
                     )
                 )

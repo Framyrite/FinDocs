@@ -594,6 +594,17 @@ Backend предоставляет HTTP API `/documents` и `/chat/ask`, сов�
 
 Главный принцип FinDocs: **при отсутствии подтверждённых сведений — корректный отказ, а не выдуманный ответ**.
 
+## Windows: локальная Alpha с PostgreSQL
+
+Для Windows-разработки установи зависимости через `scripts/setup.ps1`, запусти PostgreSQL с pgvector в Linux-контейнере или WSL2 и примени миграции по инструкции Alpha ниже. API и worker могут работать в PowerShell с Python 3.12: задай DSN ролей приложения и worker, один общий `FINDOCS_BLOB_DIR`, `FINDOCS_CURSOR_SECRET` и путь к закреплённому токенизатору. Из каталога `backend` запусти в двух терминалах:
+
+```powershell
+python -m uvicorn app.alpha_pg:create_postgres_app --factory --host 127.0.0.1 --port 8000 --no-proxy-headers --no-access-log
+python -m app.worker
+```
+
+Проверь `/api/ready`, затем загрузи TXT и дождись статуса `ready`. На Windows данные файла синхронизируются до атомарного переименования; POSIX `fsync` каталога недоступен, поэтому гарантии после аварийного отключения питания отличаются от Linux. Ограничения ресурсов парсера включены только на Linux. Для командного стенда и недоверенных документов запускай API и worker в поддерживаемом Linux-окружении; нативный Windows предназначен для локальной разработки.
+
 ## MVP 2.0 Alpha
 
 Из каталога `backend` запусти отдельное приложение Alpha:
