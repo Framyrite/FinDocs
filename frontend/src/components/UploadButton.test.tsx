@@ -335,3 +335,21 @@ describe("UploadButton", () => {
     expect(onUpload).not.toHaveBeenCalled();
   });
 });
+
+it("отмена загрузки останавливает очередь и не отправляет следующие файлы", async () => {
+  const onUpload = vi
+    .fn()
+    .mockRejectedValueOnce(new DOMException("Отменено", "AbortError"));
+
+  const input = openUpload(onUpload);
+
+  chooseFiles(input, txt("first.txt"), txt("second.txt"));
+  confirmUpload();
+
+  await waitFor(() =>
+    expect(screen.getByRole("alert")).toHaveTextContent("Загрузка отменена."),
+  );
+
+  expect(onUpload).toHaveBeenCalledTimes(1);
+  expect(screen.getByText("Ожидает отправки")).toBeInTheDocument();
+});
