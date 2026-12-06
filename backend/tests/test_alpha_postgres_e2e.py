@@ -1202,7 +1202,7 @@ def auth_test_settings(tmp_path):
     )
 
 
-def test_pdf_and_docx_through_postgres_worker(tmp_path):
+def test_pdf_and_docx_through_postgres_worker(tmp_path, monkeypatch):
     from io import BytesIO
 
     from docx import Document
@@ -1274,6 +1274,25 @@ def test_pdf_and_docx_through_postgres_worker(tmp_path):
             account = registered.json()
             workspace = f"/api/v1/workspaces/{account['personal_workspace_id']}"
             headers = origin | {"x-csrf-token": account["csrf_token"]}
+
+            def finish_document(document_id, previous_run=None):
+                for _ in range(100):
+                    assert worker.run_one()
+                    with engine.connect() as conn:
+                        row = conn.execute(
+                            text(
+                                "SELECT status, active_run_id, reprocess_state "
+                                "FROM findocs.documents WHERE id=:id"
+                            ),
+                            {"id": document_id},
+                        ).one()
+                    if row.status == "ready" and (
+                        previous_run is None
+                        or (str(row.active_run_id) != previous_run and row.reprocess_state is None)
+                    ):
+                        return
+                pytest.fail("Document processing did not finish")
+
             for fmt, data in [("pdf", pdf_bytes.getvalue()), ("docx", docx_bytes.getvalue())]:
                 uploaded = http.post(
                     workspace + "/documents",
@@ -1282,6 +1301,39 @@ def test_pdf_and_docx_through_postgres_worker(tmp_path):
                 )
                 assert uploaded.status_code == 202, uploaded.text
                 url = f"{workspace}/documents/{uploaded.json()['id']}"
+                if fmt == "pdf":
+                    # The initial read sees an unprocessed document; publish the run
+                    # before it returns to reproduce the former two-read race.
+                    from app.repositories.documents import PgDocumentRepository
+
+                    original_get = PgDocumentRepository.get
+                    triggered = []
+                    uploaded_id = uploaded.json()["id"]
+
+                    def complete_after_read(
+                        repo,
+                        ctx,
+                        document_id,
+                        _get=original_get,
+                        _id=uploaded_id,
+                        _triggered=triggered,
+                    ):
+                        document = _get(repo, ctx, document_id)
+                        if str(document_id) == _id and not _triggered:
+                            _triggered.append(True)
+                            assert document.active_run_id is None
+                            finish_document(document_id)
+                        return document
+
+                    with monkeypatch.context() as race:
+                        race.setattr(PgDocumentRepository, "get", complete_after_read)
+                        during = http.get(url + "/preview/blocks")
+                    assert triggered
+                    assert during.status_code == 409, during.text
+                    assert during.json()["error"]["code"] == "document_not_ready"
+                    ready_blocks = http.get(url + "/preview/blocks")
+                    assert ready_blocks.status_code == 200
+                    assert ready_blocks.json()["run_id"]
                 for _ in range(50):
                     record = http.get(url).json()
                     if record["status"] in ("ready", "error"):
@@ -1332,10 +1384,42 @@ def test_pdf_and_docx_through_postgres_worker(tmp_path):
                     assert preview.json()["modes"] == ["pdf_original", "text"]
                     queued = http.post(url + "/reprocess", headers=headers)
                     assert queued.status_code == 202, queued.text
-                    for _ in range(50):
-                        assert worker.run_one()
-                        if http.get(url).json()["operation"] is None:
-                            break
+                    original_get = PgDocumentRepository.get
+                    triggered = []
+
+                    def replace_after_read(
+                        repo,
+                        ctx,
+                        document_id,
+                        _get=original_get,
+                        _id=uploaded_id,
+                        _triggered=triggered,
+                        _original_run=original_run,
+                    ):
+                        document = _get(repo, ctx, document_id)
+                        if str(document_id) == _id and not _triggered:
+                            _triggered.append(True)
+                            assert str(document.active_run_id) == _original_run
+                            finish_document(document_id, _original_run)
+                        return document
+
+                    with monkeypatch.context() as race:
+                        race.setattr(PgDocumentRepository, "get", replace_after_read)
+                        page_before_switch = http.get(url + "/preview/blocks", params={"limit": 1})
+                    assert triggered and page_before_switch.status_code == 200
+                    first_page = page_before_switch.json()
+                    assert first_page["run_id"] == original_run and first_page["next_cursor"]
+                    next_page = http.get(
+                        url + "/preview/blocks",
+                        params={
+                            "run_id": original_run,
+                            "limit": 1,
+                            "cursor": first_page["next_cursor"],
+                        },
+                    )
+                    assert next_page.status_code == 200
+                    assert next_page.json()["run_id"] == original_run
+                    assert http.get(url).json()["operation"] is None
                     current_preview = http.get(url + "/preview")
                     assert current_preview.status_code == 200
                     assert current_preview.json()["run_id"] != original_run

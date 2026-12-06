@@ -878,8 +878,8 @@ def build_pg_document_routes(
         user = request.state.session.user_id
         with factory.begin(user) as uow:
             ctx = require_workspace(uow, user, workspace_id)
-            if run_id is None:
-                run_id = uow.documents.get(ctx, document_id).active_run_id
+            resolved = uow.preview.resolve(ctx, document_id, run_id)
+            run_id = resolved.run_id
             binding = CursorBinding(
                 "listPreviewBlocks",
                 workspace_id,
@@ -893,10 +893,8 @@ def build_pg_document_routes(
                 else None
             )
             try:
-                rows, next_position = uow.preview.blocks(
-                    ctx,
-                    document_id,
-                    run_id=run_id,
+                rows, next_position = uow.preview.blocks_resolved(
+                    resolved,
                     page=page,
                     around_block=around_block,
                     after=after,

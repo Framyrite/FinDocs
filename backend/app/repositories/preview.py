@@ -1,12 +1,21 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from app.domain.documents import DocumentRecord
 from app.domain.exceptions import ConflictError, NotFound
 from app.repositories.documents import PgDocumentRepository
+
+
+@dataclass(frozen=True)
+class ResolvedPreview:
+    document: DocumentRecord
+    run_id: UUID
+    status: str
 
 
 class PgPreviewRepository:
@@ -16,7 +25,7 @@ class PgPreviewRepository:
         self._conn = conn
         self._documents = documents
 
-    def _resolve(self, ctx, document_id: UUID, run_id: UUID | None):
+    def resolve(self, ctx, document_id: UUID, run_id: UUID | None) -> ResolvedPreview:
         doc = self._documents.get(ctx, document_id)
         if doc.status != "ready":
             raise ConflictError("document_not_ready")
@@ -26,10 +35,12 @@ class PgPreviewRepository:
         ).scalar_one()
         if status is None:
             raise NotFound("preview_run_expired")
-        return doc, status, params
+        return ResolvedPreview(doc, params["run"], status)
 
     def metadata(self, ctx, document_id: UUID, *, run_id: UUID | None = None):
-        doc, status, params = self._resolve(ctx, document_id, run_id)
+        resolved = self.resolve(ctx, document_id, run_id)
+        doc, status = resolved.document, resolved.status
+        params = {"ws": doc.workspace_id, "doc": doc.id, "run": resolved.run_id}
         count = self._conn.execute(
             text("""
                 SELECT count(*) FROM findocs.document_blocks
@@ -70,11 +81,26 @@ class PgPreviewRepository:
         after: int | None = None,
         limit: int = 50,
     ):
+        resolved = self.resolve(ctx, document_id, run_id)
+        return self.blocks_resolved(
+            resolved, page=page, around_block=around_block, after=after, limit=limit
+        )
+
+    def blocks_resolved(
+        self,
+        resolved: ResolvedPreview,
+        *,
+        page: int | None = None,
+        around_block: UUID | None = None,
+        after: int | None = None,
+        limit: int = 50,
+    ):
         if not 1 <= limit <= 100 or (page is not None and page < 1):
             raise ValueError("Invalid preview page or limit")
         if around_block is not None and (page is not None or after is not None):
             raise ValueError("Block window cannot be combined with a page or cursor")
-        doc, _, params = self._resolve(ctx, document_id, run_id)
+        doc = resolved.document
+        params = {"ws": doc.workspace_id, "doc": doc.id, "run": resolved.run_id}
         if page is not None and doc.format != "pdf":
             raise ValueError("Page filter requires PDF")
 
