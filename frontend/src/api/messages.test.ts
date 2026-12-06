@@ -1,0 +1,232 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import chat from "../../../qa/contracts/fixtures/chat.json";
+import exchange from "../../../qa/contracts/fixtures/message_exchange.json";
+import page from "../../../qa/contracts/fixtures/message_page.json";
+import source from "../../../qa/contracts/fixtures/source_detail.json";
+import type { MessageListParams } from "../types/api-v1";
+import { messagesApi } from "./messages";
+import { ApiResponseError } from "./errors";
+
+vi.mock("./config", () => ({
+  API_BASE_URL: "/api",
+  USE_MOCK: false,
+}));
+
+const fetchMock = vi.fn<typeof fetch>();
+const path = `/api/v1/workspaces/${chat.workspace_id}/chats/${chat.id}/messages`;
+const messageId = exchange.assistant_message.id;
+const sourcePath = `${path}/${messageId}/sources/${source.id}`;
+
+function reply(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+beforeEach(() => {
+  fetchMock.mockReset();
+  vi.stubGlobal("fetch", fetchMock);
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+it("читает историю конкретного чата с отменой и без браузерного кэша", async () => {
+  const controller = new AbortController();
+
+  fetchMock.mockResolvedValueOnce(reply(page));
+
+  await expect(
+    messagesApi.listMessages(chat.workspace_id, chat.id, {}, controller.signal),
+  ).resolves.toEqual(page);
+
+  expect(fetchMock).toHaveBeenCalledWith(
+    path,
+    expect.objectContaining({
+      signal: controller.signal,
+      credentials: "same-origin",
+      cache: "no-store",
+    }),
+  );
+});
+
+it("передаёт только limit/cursor и сохраняет порядок seq, возвращённый сервером", async () => {
+  fetchMock.mockResolvedValueOnce(reply(page));
+
+  const result = await messagesApi.listMessages(chat.workspace_id, chat.id, {
+    limit: 2,
+    cursor: "opaque+/==",
+    order: "desc",
+  } as MessageListParams);
+
+  const url = new URL(String(fetchMock.mock.calls[0][0]), "https://localhost");
+
+  expect(Object.fromEntries(url.searchParams)).toEqual({
+    limit: "2",
+    cursor: "opaque+/==",
+  });
+
+  expect(result.items.map((item) => item.seq)).toEqual(
+    page.items.map((item) => item.seq),
+  );
+});
+
+it("не подставляет цитаты и текст в скрытый ответ", async () => {
+  const hidden = {
+    ...exchange.assistant_message,
+    redacted: true,
+    content: "",
+    sources: [],
+  };
+
+  fetchMock.mockResolvedValueOnce(
+    reply({
+      items: [exchange.user_message, hidden],
+      next_cursor: null,
+    }),
+  );
+
+  const result = await messagesApi.listMessages(chat.workspace_id, chat.id);
+
+  expect(result.items[1]).toEqual(hidden);
+});
+
+it.each([
+  { items: null, next_cursor: null },
+  {
+    items: [{ ...exchange.assistant_message, redacted: true }],
+    next_cursor: null,
+  },
+  {
+    items: [{ ...exchange.assistant_message, sources: null }],
+    next_cursor: null,
+  },
+])(
+  "ошибка структуры истории становится контролируемой ошибкой API",
+  async (body) => {
+    fetchMock.mockResolvedValueOnce(reply(body));
+
+    await expect(
+      messagesApi.listMessages(chat.workspace_id, chat.id),
+    ).rejects.toBeInstanceOf(ApiResponseError);
+  },
+);
+
+it("сохраняет invalid_cursor для контроллера пагинации", async () => {
+  fetchMock.mockResolvedValueOnce(
+    reply(
+      {
+        error: {
+          code: "invalid_cursor",
+          message: "Курсор недействителен.",
+          details: {},
+          request_id: "test-request",
+        },
+      },
+      400,
+    ),
+  );
+
+  await expect(
+    messagesApi.listMessages(chat.workspace_id, chat.id, { cursor: "old" }),
+  ).rejects.toMatchObject({
+    status: 400,
+    code: "invalid_cursor",
+  });
+
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it("каждое открытие источника делает новый GET по полному приватному пути", async () => {
+  const controller = new AbortController();
+
+  fetchMock.mockImplementation(async () => reply(source));
+
+  await messagesApi.getSource(
+    chat.workspace_id,
+    chat.id,
+    messageId,
+    source.id,
+    controller.signal,
+  );
+
+  await messagesApi.getSource(
+    chat.workspace_id,
+    chat.id,
+    messageId,
+    source.id,
+    controller.signal,
+  );
+
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+
+  expect(fetchMock).toHaveBeenLastCalledWith(
+    sourcePath,
+    expect.objectContaining({
+      signal: controller.signal,
+      cache: "no-store",
+    }),
+  );
+});
+
+it("возвращает серверную цитату с emoji без пересчёта по UTF-16", async () => {
+  const value = {
+    ...source,
+    quote: "😀 точная цитата",
+    location_label: "символы 120–245",
+    context: null,
+  };
+
+  fetchMock.mockResolvedValueOnce(reply(value));
+
+  await expect(
+    messagesApi.getSource(chat.workspace_id, chat.id, messageId, source.id),
+  ).resolves.toEqual(value);
+});
+
+it("410 не заменяется ранее полученной карточкой источника", async () => {
+  fetchMock.mockResolvedValueOnce(reply(source)).mockResolvedValueOnce(
+    reply(
+      {
+        error: {
+          code: "source_unavailable",
+          message: "Источник недоступен.",
+          details: {},
+          request_id: "test-request",
+        },
+      },
+      410,
+    ),
+  );
+
+  await messagesApi.getSource(chat.workspace_id, chat.id, messageId, source.id);
+
+  await expect(
+    messagesApi.getSource(chat.workspace_id, chat.id, messageId, source.id),
+  ).rejects.toMatchObject({
+    status: 410,
+    code: "source_unavailable",
+  });
+});
+
+it.each([
+  { ...source, id: "another-source" },
+  { ...source, context: { before: null, after: "" } },
+])("отклоняет другой источник и повреждённый контекст", async (value) => {
+  fetchMock.mockResolvedValueOnce(reply(value));
+
+  await expect(
+    messagesApi.getSource(chat.workspace_id, chat.id, messageId, source.id),
+  ).rejects.toBeInstanceOf(ApiResponseError);
+});
+
+it("кодирует все идентификаторы приватного пути", async () => {
+  fetchMock.mockResolvedValueOnce(reply({ ...source, id: "source#1" }));
+
+  await messagesApi.getSource("ws/1", "chat?1", "message/1", "source#1");
+
+  expect(fetchMock).toHaveBeenCalledWith(
+    "/api/v1/workspaces/ws%2F1/chats/chat%3F1/messages/message%2F1/sources/source%231",
+    expect.any(Object),
+  );
+});

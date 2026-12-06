@@ -54,3 +54,16 @@ export type ChatListParams = Pick<
   NonNullable<operations["listChats"]["parameters"]["query"]>,
   "limit" | "cursor" | "status" | "q"
 >;
+
+// Серверная история и источники. Ответы MVP 1 остаются в старом types/api.ts.
+export type Message = Schemas["Message"];
+export type UserMessage = Schemas["UserMessage"];
+export type AssistantMessage = Schemas["AssistantMessage"];
+export type MessagePage = Schemas["MessagePage"];
+export type Source = Schemas["Source"];
+export type SourceDetail = Schemas["SourceDetail"];
+
+export type MessageListParams = Pick<
+  NonNullable<operations["listMessages"]["parameters"]["query"]>,
+  "limit" | "cursor"
+>;

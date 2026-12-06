@@ -9,6 +9,10 @@ import type {
   WorkspaceListResponse,
   Chat,
   ChatPage,
+  Message,
+  MessagePage,
+  Source,
+  SourceDetail,
 } from "../types/api-v1";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -209,6 +213,185 @@ export function isChatPage(value: unknown): value is ChatPage {
     isRecord(value) &&
     Array.isArray(value.items) &&
     value.items.every(isChat) &&
+    isNullableString(value.next_cursor)
+  );
+}
+
+function isIdList(value: unknown, maximum: number): boolean {
+  return (
+    Array.isArray(value) &&
+    value.length >= 1 &&
+    value.length <= maximum &&
+    value.every(isNonEmptyString)
+  );
+}
+
+// Это сохранённый scope вопроса. Исчезновение документа не удаляет сам вопрос.
+// Чтение контрактной формы folders не добавляет выбор папок в интерфейс Alpha.
+function isStoredScope(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+
+  if (value.type === "workspace") return true;
+
+  if (value.type === "documents") {
+    return isIdList(value.document_ids, 100);
+  }
+
+  return (
+    value.type === "folders" &&
+    isIdList(value.folder_ids, 20) &&
+    typeof value.include_subfolders === "boolean"
+  );
+}
+
+function isTableRef(value: unknown): boolean {
+  return (
+    value === null ||
+    (isRecord(value) &&
+      isIntegerAtLeast(value.table, 1) &&
+      isIntegerAtLeast(value.row, 1))
+  );
+}
+
+function isLocation(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+
+  if (value.kind === "txt") {
+    return (
+      isIntegerAtLeast(value.start_char, 0) &&
+      isIntegerAtLeast(value.end_char, 1) &&
+      value.end_char > value.start_char
+    );
+  }
+
+  if (value.kind === "pdf") {
+    return isIntegerAtLeast(value.page, 1) && isTableRef(value.table);
+  }
+
+  return (
+    value.kind === "docx" &&
+    (value.paragraph === null || isIntegerAtLeast(value.paragraph, 1)) &&
+    Array.isArray(value.section) &&
+    value.section.every((part) => typeof part === "string") &&
+    isTableRef(value.table)
+  );
+}
+
+// Координаты — Python code points. Проверяем числа, но не нарезаем quote в JS.
+export function isSource(value: unknown): value is Source {
+  return (
+    isRecord(value) &&
+    [
+      value.id,
+      value.document_id,
+      value.run_id,
+      value.block_id,
+      value.chunk_id,
+    ].every(isNonEmptyString) &&
+    typeof value.filename === "string" &&
+    (value.format === "txt" ||
+      value.format === "pdf" ||
+      value.format === "docx") &&
+    isIntegerAtLeast(value.start_char, 0) &&
+    isIntegerAtLeast(value.end_char, 1) &&
+    value.end_char > value.start_char &&
+    typeof value.quote === "string" &&
+    isLocation(value.location) &&
+    isRecord(value.location) &&
+    value.location.kind === value.format &&
+    typeof value.location_label === "string" &&
+    (value.availability === "available" || value.availability === "reprocessed")
+  );
+}
+
+export function isSourceDetail(value: unknown): value is SourceDetail {
+  if (!isRecord(value)) return false;
+
+  const context = value.context;
+
+  return (
+    isSource(value) &&
+    (context === null ||
+      (isRecord(context) &&
+        typeof context.before === "string" &&
+        typeof context.after === "string"))
+  );
+}
+
+function isGenerationError(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    (value.code === "llm_unavailable" ||
+      value.code === "llm_timeout" ||
+      value.code === "generation_interrupted" ||
+      value.code === "context_changed" ||
+      value.code === "internal_error") &&
+    typeof value.message === "string"
+  );
+}
+
+export function isMessage(value: unknown): value is Message {
+  if (
+    !isRecord(value) ||
+    !isNonEmptyString(value.id) ||
+    !isIntegerAtLeast(value.seq, 1) ||
+    typeof value.content !== "string" ||
+    typeof value.created_at !== "string"
+  ) {
+    return false;
+  }
+
+  if (value.role === "user") {
+    return isStoredScope(value.scope) && typeof value.use_history === "boolean";
+  }
+
+  if (
+    value.role !== "assistant" ||
+    !isIntegerAtLeast(value.seq, 2) ||
+    !isNonEmptyString(value.reply_to_id) ||
+    typeof value.redacted !== "boolean" ||
+    typeof value.updated_at !== "string" ||
+    !Array.isArray(value.sources) ||
+    value.sources.length > 10 ||
+    !value.sources.every(isSource)
+  ) {
+    return false;
+  }
+
+  if (value.generation_status === "completed") {
+    const completed =
+      value.error === null &&
+      (value.status === "answered" ||
+        value.status === "partial" ||
+        value.status === "insufficient_info");
+
+    // Некорректный ответ с redacted и прежним текстом/цитатами не принимаем в UI.
+    return (
+      completed &&
+      (!value.redacted || (value.content === "" && value.sources.length === 0))
+    );
+  }
+
+  // Незавершённый или failed-ответ не должен содержать прежний текст и источники.
+  if (
+    value.redacted ||
+    value.status !== null ||
+    value.content !== "" ||
+    value.sources.length !== 0
+  ) {
+    return false;
+  }
+
+  if (value.generation_status === "pending") return value.error === null;
+
+  return value.generation_status === "failed" && isGenerationError(value.error);
+}
+
+export function isMessagePage(value: unknown): value is MessagePage {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.items) &&
+    value.items.every(isMessage) &&
     isNullableString(value.next_cursor)
   );
 }
