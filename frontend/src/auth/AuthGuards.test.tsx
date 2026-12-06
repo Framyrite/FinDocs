@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -127,8 +127,10 @@ describe("Защита маршрутов", () => {
     renderRoutes("/w/33333333-3333-4333-8333-333333333333/library");
 
     expect(await screen.findByText("Личная библиотека")).toBeInTheDocument();
-    expect(openedWorkspace).toHaveBeenCalledTimes(1);
-    expect(openedWorkspace).toHaveBeenCalledWith(workspaceId);
+    await waitFor(() => {
+      expect(openedWorkspace).toHaveBeenCalledTimes(1);
+      expect(openedWorkspace).toHaveBeenCalledWith(workspaceId);
+    });
   });
 
   it("после потери сессии убирает приватный экран и открывает вход", async () => {

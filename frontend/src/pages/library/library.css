@@ -1,0 +1,169 @@
+/* Дополняем существующую палитру и сетку библиотеки. */
+.library-page .brand,
+.library-page .nav-tab {
+  text-decoration: none;
+}
+
+.library-page .nav-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.library-signout {
+  margin-left: auto;
+}
+
+.library-usage {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.library-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  padding: 16px 24px;
+  border-bottom: 1px solid var(--fd-border);
+}
+
+.library-filters label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.library-filters input,
+.library-filters select {
+  min-height: 42px;
+  max-width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--fd-border);
+  border-radius: 8px;
+  color: var(--fd-heading);
+  background: var(--fd-surface);
+}
+
+.library-search {
+  flex: 1 1 230px;
+}
+
+.library-filters > [role="alert"] {
+  flex-basis: 100%;
+}
+
+.library-message {
+  padding: 12px 24px;
+  overflow-wrap: anywhere;
+}
+
+.library-message .upload-cancel-button {
+  margin-left: 8px;
+}
+
+.library-download {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+
+.library-download:hover {
+  color: var(--fd-accent);
+  text-decoration: underline;
+}
+
+.library-download:disabled {
+  opacity: 0.6;
+}
+
+.library-pagination {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  padding: 20px;
+  font-size: 12px;
+}
+
+.library-confirm {
+  max-width: 480px;
+  padding: 24px;
+}
+
+.library-confirm h2 {
+  margin-bottom: 12px;
+  font-size: 20px;
+}
+
+.library-filename {
+  overflow-wrap: anywhere;
+}
+
+.library-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 24px;
+}
+
+@media (max-width: 700px) {
+  .library-page .app-header {
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 12px 16px;
+  }
+
+  .library-page .app-workspace {
+    padding: 12px;
+  }
+
+  .library-page .documents-toolbar {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  .library-page .documents-columns {
+    display: none;
+  }
+
+  .library-page .document-row {
+    grid-template-columns: minmax(0, 1fr) 44px;
+    gap: 12px;
+    padding: 16px;
+  }
+
+  .library-page .document-name-cell {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .library-page .document-actions {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .library-page .document-status-cell {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    text-align: left;
+  }
+
+  .library-page .document-date {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    justify-self: start;
+  }
+
+  .library-page .document-polling-error {
+    align-items: flex-start;
+  }
+}

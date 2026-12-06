@@ -351,7 +351,7 @@ export function useDocumentPolling(options: Options) {
     [scope],
   );
 
-  const visible =
+  const visible: Pick<Snapshot, "errors" | "syncError"> =
     snapshot.scope === scope && !scope.sessionSignal.aborted
       ? snapshot
       : { errors: {}, syncError: null };

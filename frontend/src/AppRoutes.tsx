@@ -6,8 +6,9 @@ import { RequireAuth, RequirePersonalWorkspace } from "./auth/AuthGuards";
 import { AuthLayout } from "./pages/auth/AuthLayout";
 import { AuthPage } from "./pages/auth/AuthPage";
 import { SetPasswordPage } from "./pages/auth/SetPasswordPage";
+import { LibraryPage } from "./pages/library/LibraryPage";
 
-// Временный экран до подключения библиотеки и чатов к workspace API в F2/F3.
+// Временный экран чатов до подключения workspace API в F3.
 // Старый App не монтируем: он обращается к API MVP 1 без workspace.
 function SignedInPage() {
   const { session, logout, isSubmitting } = useAuth();
@@ -85,7 +86,7 @@ export function AppRoutes() {
 
       <Route element={<RequireAuth />}>
         <Route path="/w/:workspaceId" element={<RequirePersonalWorkspace />}>
-          <Route path="library" element={<SignedInPage />} />
+          <Route path="library" element={<LibraryPage />} />
           <Route path="chats/:chatId" element={<SignedInPage />} />
         </Route>
       </Route>

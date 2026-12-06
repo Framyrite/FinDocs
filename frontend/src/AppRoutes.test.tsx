@@ -9,6 +9,9 @@ import { notifySessionExpired } from "./api/session-events";
 import { AuthProvider } from "./auth/AuthProvider";
 import { AppRoutes } from "./AppRoutes";
 import { request } from "./api/client";
+import workspaceFixture from "../../qa/contracts/fixtures/workspace.json";
+import { workspacesApi } from "./api/workspaces";
+import { documentsApi } from "./api/documents";
 
 vi.mock("./api/auth", () => ({
   authApi: {
@@ -23,6 +26,19 @@ vi.mock("./api/config", () => ({
   USE_MOCK: false,
 }));
 
+vi.mock("./api/workspaces", () => ({
+  workspacesApi: {
+    listWorkspaces: vi.fn(),
+    getWorkspace: vi.fn(),
+  },
+}));
+
+vi.mock("./api/documents", () => ({
+  documentsApi: {
+    listDocuments: vi.fn(),
+  },
+}));
+
 const library = `/w/${authFixture.personal_workspace_id}/library`;
 
 function response() {
@@ -34,7 +50,17 @@ function response() {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(workspacesApi.listWorkspaces).mockResolvedValue({
+    items: [workspaceFixture],
+  });
 
+  vi.mocked(workspacesApi.getWorkspace).mockResolvedValue(workspaceFixture);
+
+  vi.mocked(documentsApi.listDocuments).mockResolvedValue({
+    items: [],
+    total: 0,
+    next_cursor: null,
+  });
   vi.mocked(authApi.getMe).mockRejectedValue(
     new ApiRequestError(401, "unauthenticated"),
   );
@@ -80,7 +106,9 @@ async function login() {
     screen.getByRole("button", { name: "Войти", exact: true }),
   );
 
-  await screen.findByRole("heading", { name: "Вы вошли в FinDocs" });
+  await screen.findByRole("heading", {
+    name: /Вы вошли в FinDocs|Здесь будут ваши документы/,
+  });
 }
 
 it("открывает вход с корневого адреса", async () => {
@@ -123,7 +151,9 @@ it("адрес чужого workspace заменяет личной библио
 
   mount("/w/55555555-5555-4555-8555-555555555555/library");
 
-  await screen.findByRole("heading", { name: "Вы вошли в FinDocs" });
+  await screen.findByRole("heading", {
+    name: /Вы вошли в FinDocs|Здесь будут ваши документы/,
+  });
 
   expect(screen.getByTestId("pathname")).toHaveTextContent(library);
   expect(fetch).not.toHaveBeenCalled();
@@ -134,7 +164,9 @@ it("выход возвращает на форму входа", async () => {
 
   mount(library);
 
-  await screen.findByRole("heading", { name: "Вы вошли в FinDocs" });
+  await screen.findByRole("heading", {
+    name: /Вы вошли в FinDocs|Здесь будут ваши документы/,
+  });
   await userEvent.click(
     screen.getByRole("button", { name: "Выйти", exact: true }),
   );
@@ -153,7 +185,9 @@ it("сбой выхода сохраняет экран и позволяет п
 
   mount(library);
 
-  await screen.findByRole("heading", { name: "Вы вошли в FinDocs" });
+  await screen.findByRole("heading", {
+    name: /Вы вошли в FinDocs|Здесь будут ваши документы/,
+  });
   await userEvent.click(
     screen.getByRole("button", { name: "Выйти", exact: true }),
   );
@@ -162,7 +196,9 @@ it("сбой выхода сохраняет экран и позволяет п
     "Не удалось связаться с сервером",
   );
   expect(
-    screen.getByRole("heading", { name: "Вы вошли в FinDocs" }),
+    screen.getByRole("heading", {
+      name: /Вы вошли в FinDocs|Здесь будут ваши документы/,
+    }),
   ).toBeInTheDocument();
 
   await userEvent.click(
@@ -178,7 +214,9 @@ it("потеря сессии закрывает защищённую стран
   vi.mocked(authApi.getMe).mockResolvedValue(response());
 
   mount(library);
-  await screen.findByRole("heading", { name: "Вы вошли в FinDocs" });
+  await screen.findByRole("heading", {
+    name: /Вы вошли в FinDocs|Здесь будут ваши документы/,
+  });
 
   act(() => notifySessionExpired());
 
@@ -223,7 +261,7 @@ it.each(["unauthenticated", "session_expired"])(
     mount(library);
 
     await screen.findByRole("heading", {
-      name: "Вы вошли в FinDocs",
+      name: /Вы вошли в FinDocs|Здесь будут ваши документы/,
     });
 
     vi.mocked(fetch).mockResolvedValueOnce(

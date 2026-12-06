@@ -81,7 +81,8 @@ export function UploadButton({
   };
 
   const closeDialog = () => {
-    if (disabled || submittingRef.current) return;
+    // Квота может запретить новую отправку, но не закрытие готового диалога.
+    if (submittingRef.current) return;
     dialogRef.current?.close();
     setIsOpen(false);
     buttonRef.current?.focus();
@@ -201,13 +202,13 @@ export function UploadButton({
           aria-describedby={descriptionId}
           onCancel={(event) => {
             event.preventDefault();
-            if (!isBusy) closeDialog();
+            if (!submittingRef.current) closeDialog();
           }}
         >
           <form
             className="upload-form"
             onSubmit={handleSubmit}
-            aria-busy={isBusy}
+            aria-busy={isSubmitting}
           >
             <div className="upload-dialog-header">
               <h2 id={titleId}>Загрузить документы</h2>
@@ -216,7 +217,7 @@ export function UploadButton({
                 className="upload-close-button"
                 aria-label="Закрыть окно загрузки"
                 onClick={closeDialog}
-                disabled={isBusy}
+                disabled={isSubmitting}
               >
                 <Icon name="x" size={24} />
               </button>
@@ -325,7 +326,7 @@ export function UploadButton({
                 type="button"
                 className="upload-cancel-button"
                 onClick={closeDialog}
-                disabled={isBusy}
+                disabled={isSubmitting}
               >
                 {acceptedCount > 0 ? "Закрыть" : "Отмена"}
               </button>
@@ -334,7 +335,7 @@ export function UploadButton({
                 className="upload-button"
                 disabled={!hasCandidates || hasInvalidFiles || isBusy}
               >
-                {isBusy ? "Загружаем…" : "Загрузить"}
+                {isSubmitting ? "Загружаем…" : "Загрузить"}
               </button>
             </div>
           </form>

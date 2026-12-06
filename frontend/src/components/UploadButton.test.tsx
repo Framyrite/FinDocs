@@ -353,3 +353,25 @@ it("отмена загрузки останавливает очередь и �
   expect(onUpload).toHaveBeenCalledTimes(1);
   expect(screen.getByText("Ожидает отправки")).toBeInTheDocument();
 });
+
+it("запрет новой загрузки не удерживает пользователя в уже открытом диалоге", () => {
+  const onUpload = vi.fn();
+
+  const { rerender } = render(<UploadButton onUpload={onUpload} />);
+
+  fireEvent.click(screen.getByRole("button", { name: "Загрузить документ" }));
+
+  rerender(<UploadButton onUpload={onUpload} disabled />);
+
+  expect(
+    screen.getByRole("button", { name: "Загрузить", exact: true }),
+  ).toBeDisabled();
+
+  expect(
+    screen.getByRole("button", { name: "Закрыть окно загрузки" }),
+  ).toBeEnabled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
