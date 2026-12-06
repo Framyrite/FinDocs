@@ -286,3 +286,39 @@ it.each(["get", "update"] as const)(
     await expect(operation).rejects.toBeInstanceOf(ApiResponseError);
   },
 );
+
+it.each(["default", "title", "rename", "archive"] as const)(
+  "%s отправляет JSON с Content-Type и CSRF",
+  async (operation) => {
+    fetchMock.mockResolvedValueOnce(
+      reply(
+        chatFixture,
+        operation === "default" || operation === "title" ? 201 : 200,
+      ),
+    );
+
+    if (operation === "default") {
+      await chatsApi.createChat(workspaceId);
+    } else if (operation === "title") {
+      await chatsApi.createChat(workspaceId, { title: "Новый чат" });
+    } else {
+      await chatsApi.updateChat(
+        workspaceId,
+        chatId,
+        operation === "rename"
+          ? { version: 1, title: "Мой чат" }
+          : { version: 1, status: "archived" },
+      );
+    }
+
+    const options = fetchMock.mock.calls[0][1]!;
+    const headers = new Headers(options.headers);
+
+    expect(headers.get("Content-Type")).toBe("application/json");
+    expect(headers.get("X-CSRF-Token")).toBe("chat-test-csrf");
+    expect(options.method).toBe(
+      operation === "default" || operation === "title" ? "POST" : "PATCH",
+    );
+    expect(() => JSON.parse(options.body as string)).not.toThrow();
+  },
+);

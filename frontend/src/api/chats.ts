@@ -75,7 +75,12 @@ export const chatsApi = {
 
     return request<Chat>(
       chatsPath(workspaceId),
-      { method: "POST", body: JSON.stringify(body), signal },
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal,
+      },
       (value): value is Chat => isWorkspaceChat(value, workspaceId),
     );
   },
@@ -95,7 +100,12 @@ export const chatsApi = {
 
     return request<Chat>(
       chatPath(workspaceId, chatId),
-      { method: "PATCH", body: JSON.stringify(body), signal },
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal,
+      },
       (value): value is Chat => isWorkspaceChat(value, workspaceId, chatId),
     );
   },
