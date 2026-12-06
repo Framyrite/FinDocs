@@ -95,7 +95,7 @@ export function MessageComposer({
               <button
                 type="button"
                 className="upload-cancel-button"
-                disabled={disabled}
+                disabled={disabled || generating}
                 onClick={() => {
                   const previous = sender.edit();
                   if (previous) {

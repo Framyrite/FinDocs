@@ -211,3 +211,25 @@ it.each([{ disabled: true }, { generating: true }])(
     ).toBeDisabled();
   },
 );
+
+it("pending блокирует редактирование, сохраняя возможность повтора прежнего запроса", async () => {
+  vi.mocked(messagesApi.createMessage).mockRejectedValueOnce(
+    new ApiNetworkError(new TypeError()),
+  );
+  const { rerender } = render(<Harness />);
+  await userEvent.type(
+    screen.getByRole("textbox", { name: "Вопрос" }),
+    "Вопрос",
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Отправить вопрос" }),
+  );
+  await screen.findByRole("button", { name: "Изменить вопрос" });
+  rerender(<Harness generating />);
+  expect(
+    screen.getByRole("button", { name: "Изменить вопрос" }),
+  ).toBeDisabled();
+  expect(
+    screen.getByRole("button", { name: "Повторить отправку" }),
+  ).toBeEnabled();
+});

@@ -42,6 +42,7 @@ interface Context {
   owner: Owner;
   controller: AbortController;
   state: State;
+  edited: MessageCreate | null;
   run: () => Promise<void>;
 }
 
@@ -60,6 +61,21 @@ function copy(request: MessageCreate): MessageCreate {
             document_ids: [...request.scope.document_ids],
           },
   };
+}
+
+function sameDraft(left: MessageDraft, right: MessageDraft): boolean {
+  if (
+    left.question.trim() !== right.question.trim() ||
+    left.use_history !== right.use_history
+  )
+    return false;
+  if (left.scope.type === "workspace" || right.scope.type === "workspace")
+    return left.scope.type === right.scope.type;
+  const ids = [...left.scope.document_ids].sort();
+  const other = [...right.scope.document_ids].sort();
+  return (
+    ids.length === other.length && ids.every((id, index) => id === other[index])
+  );
 }
 
 function draftError(draft: MessageDraft): string | null {
@@ -111,6 +127,7 @@ export function useMessageSender(options: Options) {
       owner,
       controller: new AbortController(),
       state: empty(owner),
+      edited: null,
       run: async () => {},
     };
 
@@ -129,6 +146,7 @@ export function useMessageSender(options: Options) {
 
     const abort = () => {
       context.controller.abort();
+      context.edited = null;
       context.state = empty(owner);
 
       if (active.current === context) {
@@ -222,6 +240,7 @@ export function useMessageSender(options: Options) {
     return () => {
       sessionSignal.removeEventListener("abort", abort);
       context.controller.abort();
+      context.edited = null;
       context.state = empty(owner);
       if (active.current === context) active.current = null;
     };
@@ -251,11 +270,16 @@ export function useMessageSender(options: Options) {
         return false;
       }
 
-      const request = copy({
-        ...draft,
-        question: draft.question.trim(),
-        client_message_id: crypto.randomUUID(),
-      });
+      // Возврат из редактирования без изменения fingerprint остаётся тем же запросом.
+      const request =
+        context.edited && sameDraft(context.edited, draft)
+          ? copy(context.edited)
+          : copy({
+              ...draft,
+              question: draft.question.trim(),
+              client_message_id: crypto.randomUUID(),
+            });
+      context.edited = null;
 
       context.state = { ...context.state, request };
       void context.run();
@@ -294,16 +318,18 @@ export function useMessageSender(options: Options) {
       context.owner !== owner ||
       latest.current.owner !== owner ||
       context.controller.signal.aborted ||
+      latest.current.options.generating ||
       !["retryable", "blocked"].includes(context.state.phase) ||
       !context.state.request
     )
       return null;
 
+    context.edited = copy(context.state.request);
     const { question, scope, use_history } = copy(context.state.request);
     context.state = empty(owner);
     setState(context.state);
 
-    // Изменённый вопрос получит новый UUID при следующей отправке.
+    // Новый UUID нужен только при фактическом изменении параметров.
     return { question, scope, use_history };
   }, [owner]);
 
