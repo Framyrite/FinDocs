@@ -13,7 +13,9 @@ import type { AuthMode } from "./AuthEntry";
 import { RecoveryCode } from "./RecoveryCode";
 
 type Step =
-  { kind: "form" } | { kind: "recovery"; code: string } | { kind: "expired" };
+  | { kind: "form" }
+  | { kind: "recovery"; code: string; ownerSignal: AbortSignal }
+  | { kind: "expired" };
 
 function readReturnTo(state: unknown): unknown {
   return typeof state === "object" && state !== null && "returnTo" in state
@@ -27,7 +29,7 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
     status,
     session,
     error,
-    sessionSignal,
+    getIdentitySignal,
     login,
     register,
     refreshSession,
@@ -52,17 +54,26 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
   // Cleanup срабатывает и при уходе, и при смене /login на /register через историю.
   useEffect(() => cancelPendingAction, [cancelPendingAction, mode]);
 
-  // Потеря или смена сессии удаляет ещё не подтверждённый код из состояния.
+  // Отмена приватных запросов при auth/me не означает потерю владельца кода.
   useEffect(() => {
+    if (step.kind !== "recovery") return;
+
+    const { ownerSignal } = step;
     const forgetCode = () =>
       setStep((previous) =>
-        previous.kind === "recovery" ? { kind: "expired" } : previous,
+        previous.kind === "recovery" && previous.ownerSignal === ownerSignal
+          ? { kind: "expired" }
+          : previous,
       );
 
-    sessionSignal.addEventListener("abort", forgetCode);
+    if (ownerSignal.aborted) {
+      forgetCode();
+      return;
+    }
 
-    return () => sessionSignal.removeEventListener("abort", forgetCode);
-  }, [sessionSignal]);
+    ownerSignal.addEventListener("abort", forgetCode);
+    return () => ownerSignal.removeEventListener("abort", forgetCode);
+  }, [step]);
 
   async function handleRegister(data: RegisterRequest) {
     setStep({ kind: "form" });
@@ -70,7 +81,14 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
 
     try {
       const code = await register(data);
-      if (alive.current) setStep({ kind: "recovery", code });
+
+      if (alive.current) {
+        setStep({
+          kind: "recovery",
+          code,
+          ownerSignal: getIdentitySignal(),
+        });
+      }
     } finally {
       if (alive.current) setRegistering(false);
     }
@@ -85,24 +103,58 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
     navigate(next === "login" ? "/login" : "/register", { state });
   }
 
+  const sessionFeedback =
+    status === "checking" ? (
+      <div className="fd-auth-result">
+        <h2>Проверяем сессию</h2>
+        <p role="status">Подождите немного…</p>
+      </div>
+    ) : status === "error" ? (
+      <div className="fd-auth-result">
+        <h2>Не удалось проверить сессию</h2>
+
+        <p role="alert" className="fd-auth-field-feedback--error">
+          {error}
+        </p>
+
+        <button
+          type="button"
+          className="fd-auth-submit"
+          onClick={() => void refreshSession()}
+        >
+          Повторить
+        </button>
+      </div>
+    ) : null;
+
   if (
     step.kind === "recovery" &&
     mode === "register" &&
-    status === "authenticated" &&
-    session
+    !step.ownerSignal.aborted
   ) {
-    const libraryPath = getPersonalLibraryPath(session.personal_workspace_id);
-
     return (
       <AuthLayout>
         <RecoveryCode
           code={step.code}
+          concealed={status !== "authenticated" || !session}
           onConfirm={() => {
-            // Удаляем код, затем заменяем страницу регистрации личной библиотекой.
+            if (
+              !session ||
+              status !== "authenticated" ||
+              step.ownerSignal.aborted
+            )
+              return;
+
+            const libraryPath = getPersonalLibraryPath(
+              session.personal_workspace_id,
+            );
+
             setStep({ kind: "form" });
             navigate(libraryPath, { replace: true });
           }}
         />
+
+        {sessionFeedback}
       </AuthLayout>
     );
   }
@@ -124,38 +176,7 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
   if (step.kind === "expired" && mode === "register")
     return <Navigate to="/login" replace />;
 
-  if (status === "checking") {
-    return (
-      <AuthLayout>
-        <div className="fd-auth-result">
-          <h2>Проверяем сессию</h2>
-          <p role="status">Подождите немного…</p>
-        </div>
-      </AuthLayout>
-    );
-  }
-
-  if (status === "error") {
-    return (
-      <AuthLayout>
-        <div className="fd-auth-result">
-          <h2>Не удалось проверить сессию</h2>
-
-          <p role="alert" className="fd-auth-field-feedback--error">
-            {error}
-          </p>
-
-          <button
-            type="button"
-            className="fd-auth-submit"
-            onClick={() => void refreshSession()}
-          >
-            Повторить
-          </button>
-        </div>
-      </AuthLayout>
-    );
-  }
+  if (sessionFeedback) return <AuthLayout>{sessionFeedback}</AuthLayout>;
 
   return (
     <AuthLayout>

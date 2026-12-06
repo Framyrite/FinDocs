@@ -7,13 +7,15 @@ export const AuthContext = createContext<AuthStore | null>(null);
 export function useAuth() {
   const store = useContext(AuthContext);
 
-  if (!store)
+  if (!store) {
     throw new Error("useAuth должен использоваться внутри AuthProvider.");
+  }
 
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
 
   return {
     ...snapshot,
+    getIdentitySignal: store.getIdentitySignal,
     login: store.login,
     register: store.register,
     logout: store.logout,

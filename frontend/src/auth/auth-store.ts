@@ -34,6 +34,14 @@ export type AuthSnapshot = {
 export function createAuthStore() {
   const listeners = new Set<() => void>();
   let privateController = new AbortController();
+
+  // Этот сигнал принадлежит подтверждённому пользователю, а не запросу auth/me.
+  // Одноразовые коды формы хранят сами; здесь остаётся только их срок владения.
+  let identityController = new AbortController();
+  let confirmedIdentity: string | null = null;
+  let syncPending = false;
+  let syncTimer: number | null = null;
+
   let operation: AbortController | null = null;
   let unsubscribe: (() => void) | null = null;
   let sessionSync: ReturnType<typeof connectSessionSync> = null;
@@ -62,6 +70,19 @@ export function createAuthStore() {
   ) {
     privateController.abort();
     privateController = new AbortController();
+
+    // checking/error ещё не подтверждают смену пользователя.
+    if (status === "authenticated" || status === "anonymous") {
+      const identity = session
+        ? `${session.user.id}:${session.personal_workspace_id}`
+        : null;
+
+      if (identity !== confirmedIdentity || identityController.signal.aborted) {
+        identityController.abort();
+        identityController = new AbortController();
+        confirmedIdentity = identity;
+      }
+    }
 
     update({
       status,
@@ -117,7 +138,38 @@ export function createAuthStore() {
     return active && operation === controller && !controller.signal.aborted;
   }
 
+  function deferSync() {
+    syncPending = true;
+
+    // Старые приватные данные скрываются сразу, даже пока получаем recovery code.
+    if (snapshot.status !== "checking") replaceSession("checking", null);
+  }
+
+  function scheduleDeferredSync() {
+    if (!active || !syncPending || syncTimer !== null) return;
+
+    // Даём форме получить результат операции и привязать код к его владельцу.
+    // Это разовая отложенная проверка, не фоновый polling.
+    syncTimer = window.setTimeout(() => {
+      syncTimer = null;
+
+      if (active && syncPending && !snapshot.isSubmitting) {
+        void refreshSession();
+      }
+    }, 0);
+  }
+
   async function refreshSession() {
+    if (snapshot.isSubmitting) {
+      deferSync();
+      return;
+    }
+
+    syncPending = false;
+
+    if (syncTimer !== null) window.clearTimeout(syncTimer);
+    syncTimer = null;
+
     const controller = begin();
     replaceSession("checking", null);
     update({ isSubmitting: false });
@@ -178,12 +230,18 @@ export function createAuthStore() {
       if (operation === controller) {
         operation = null;
         update({ isSubmitting: false });
+        scheduleDeferredSync();
       }
     }
   }
 
   function stop() {
     active = false;
+    syncPending = false;
+
+    if (syncTimer !== null) window.clearTimeout(syncTimer);
+    syncTimer = null;
+
     unsubscribe?.();
     unsubscribe = null;
     sessionSync?.close();
@@ -191,13 +249,18 @@ export function createAuthStore() {
     operation?.abort();
     operation = null;
     privateController.abort();
+    identityController.abort();
   }
 
   return {
     getSnapshot: () => snapshot,
 
+    // Читается сразу после получения кода, без ожидания нового рендера React.
+    getIdentitySignal: () => identityController.signal,
+
     subscribe(listener: () => void) {
       listeners.add(listener);
+
       return () => {
         listeners.delete(listener);
       };
@@ -232,6 +295,7 @@ export function createAuthStore() {
       operation?.abort();
       operation = null;
       update({ isSubmitting: false });
+      scheduleDeferredSync();
     },
 
     login: (data: LoginRequest) =>
@@ -258,7 +322,7 @@ export function createAuthStore() {
       submit(
         (signal) => authApi.logout(signal),
         () => {
-          clearSession();
+          replaceSession("anonymous", null);
           sessionSync?.publish();
         },
       ),
@@ -267,7 +331,7 @@ export function createAuthStore() {
       submit(
         (signal) => authApi.setPasswordWithToken(data, signal),
         (response) => {
-          clearSession();
+          replaceSession("anonymous", null);
           sessionSync?.publish();
           return response.recovery_code;
         },

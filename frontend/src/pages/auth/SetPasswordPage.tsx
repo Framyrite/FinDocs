@@ -13,7 +13,7 @@ import { RecoveryCode } from "./RecoveryCode";
 type Step =
   | { kind: "form"; token: string }
   | { kind: "invalid" }
-  | { kind: "recovery"; code: string };
+  | { kind: "recovery"; code: string; ownerSignal: AbortSignal };
 
 const passwordErrors: Record<string, string> = {
   too_short: "Пароль должен содержать не менее 15 символов.",
@@ -23,7 +23,14 @@ const passwordErrors: Record<string, string> = {
 };
 
 export function SetPasswordPage() {
-  const { setPassword, cancelPendingAction } = useAuth();
+  const {
+    status,
+    error: sessionError,
+    refreshSession,
+    getIdentitySignal,
+    setPassword,
+    cancelPendingAction,
+  } = useAuth();
   const navigate = useNavigate();
   const id = useId();
 
@@ -57,6 +64,28 @@ export function SetPasswordPage() {
       cancelPendingAction();
     };
   }, [cancelPendingAction]);
+
+  // После сброса обычное отсутствие сессии ожидаемо. Новый пользователь
+  // или подтверждённая смена владельца удаляет код из памяти этой формы.
+  useEffect(() => {
+    if (step.kind !== "recovery") return;
+
+    const { ownerSignal } = step;
+    const forgetCode = () =>
+      setStep((previous) =>
+        previous.kind === "recovery" && previous.ownerSignal === ownerSignal
+          ? { kind: "invalid" }
+          : previous,
+      );
+
+    if (ownerSignal.aborted) {
+      forgetCode();
+      return;
+    }
+
+    ownerSignal.addEventListener("abort", forgetCode);
+    return () => ownerSignal.removeEventListener("abort", forgetCode);
+  }, [step]);
 
   // Отсчитываем реальное время ожидания, указанное сервером в Retry-After.
   useEffect(() => {
@@ -111,7 +140,11 @@ export function SetPasswordPage() {
       setValue("");
 
       // Замена шага удаляет использованный токен из состояния страницы.
-      setStep({ kind: "recovery", code });
+      setStep({
+        kind: "recovery",
+        code,
+        ownerSignal: getIdentitySignal(),
+      });
     } catch (failure) {
       if (
         !alive.current ||
@@ -165,23 +198,53 @@ export function SetPasswordPage() {
     }
   }
 
-  if (step.kind === "recovery") {
+  if (step.kind === "recovery" && !step.ownerSignal.aborted) {
     return (
       <AuthLayout>
         <RecoveryCode
           code={step.code}
+          concealed={status === "checking" || status === "error"}
           onConfirm={() => {
+            if (
+              step.ownerSignal.aborted ||
+              status === "checking" ||
+              status === "error"
+            )
+              return;
+
             setStep({ kind: "invalid" });
 
             // После сброса пароля все сессии отозваны: требуется новый вход.
             navigate("/login", { replace: true });
           }}
         />
+
+        {status === "checking" && (
+          <div className="fd-auth-result">
+            <h2>Проверяем сессию</h2>
+            <p role="status">Подождите немного…</p>
+          </div>
+        )}
+
+        {status === "error" && (
+          <div className="fd-auth-result">
+            <h2>Не удалось проверить сессию</h2>
+            <p role="alert">{sessionError}</p>
+
+            <button
+              type="button"
+              className="fd-auth-submit"
+              onClick={() => void refreshSession()}
+            >
+              Повторить
+            </button>
+          </div>
+        )}
       </AuthLayout>
     );
   }
 
-  if (step.kind === "invalid") {
+  if (step.kind === "invalid" || step.kind === "recovery") {
     return (
       <AuthLayout>
         <section className="fd-auth-result" aria-labelledby={`${id}-invalid`}>
