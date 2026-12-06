@@ -3,7 +3,8 @@ import type {
   DocumentListParams,
   DocumentPage,
 } from "../types/api-v1";
-import { request } from "./client";
+import { request, requestFile } from "./client";
+import type { DownloadedFile } from "./download";
 import { isDocument, isDocumentPage } from "./validators-v1";
 
 // Непрозрачный cursor передаём без разбора. Явный список параметров
@@ -91,6 +92,20 @@ export const documentsApi = {
       documentsPath(workspaceId),
       { method: "POST", body, signal },
       (value): value is Document => isWorkspaceDocument(value, workspaceId),
+    );
+  },
+
+  getOriginal(
+    workspaceId: string,
+    documentId: string,
+    signal?: AbortSignal,
+  ): Promise<DownloadedFile> {
+    return requestFile(
+      `${documentsPath(workspaceId)}/${encodeURIComponent(documentId)}/original`,
+      {
+        signal,
+        headers: { Accept: "application/octet-stream" },
+      },
     );
   },
 

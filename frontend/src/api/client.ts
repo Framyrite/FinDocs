@@ -8,9 +8,11 @@ import {
   type ApiErrorMetadata,
 } from "./errors";
 import { notifySessionExpired } from "./session-events";
+import { getDownloadFilename } from "./download";
+import type { DownloadedFile } from "./download";
 
 // Сохраняем существующие импорты компонентов и тестов из ./client.
-// Классы теперь общие для реального клиента и mock.
+// Классы общие для реального клиента и mock.
 export {
   ApiCsrfError,
   ApiNetworkError,
@@ -66,11 +68,11 @@ function readRetryAfter(
     : undefined;
 }
 
-export async function request<T>(
+// Общая отправка запроса и обработка HTTP-ошибок для JSON и файлов.
+async function requestResponse(
   endpoint: string,
   options: RequestInit = {},
-  validate?: (value: unknown) => value is T,
-): Promise<T> {
+): Promise<Response> {
   if (!API_BASE_URL) {
     throw new Error(
       "Не задан адрес API. Укажите VITE_API_BASE_URL и пересоберите frontend.",
@@ -114,6 +116,7 @@ export async function request<T>(
     const init: RequestInit = {
       ...options,
       headers,
+
       // Cookie сессии отправляет браузер. HttpOnly cookie в JS не читается.
       // Запрещаем перенаправления, чтобы не переслать тело запроса
       // или CSRF-токен по чужому Location.
@@ -172,9 +175,7 @@ export async function request<T>(
         }
       }
     } catch (error) {
-      if (isAbortError(error)) {
-        throw error;
-      }
+      if (isAbortError(error)) throw error;
 
       // Неверное тело ошибки не отменяет уже полученный HTTP-код.
     }
@@ -203,6 +204,16 @@ export async function request<T>(
     );
   }
 
+  return response;
+}
+
+export async function request<T>(
+  endpoint: string,
+  options: RequestInit = {},
+  validate?: (value: unknown) => value is T,
+): Promise<T> {
+  const response = await requestResponse(endpoint, options);
+
   if (response.status === 204) {
     if (validate) {
       throw new ApiResponseError(response.status);
@@ -229,9 +240,7 @@ export async function request<T>(
   try {
     data = await response.json();
   } catch (error) {
-    if (isAbortError(error)) {
-      throw error;
-    }
+    if (isAbortError(error)) throw error;
 
     throw new ApiResponseError(response.status);
   }
@@ -242,4 +251,47 @@ export async function request<T>(
   }
 
   return data as T;
+}
+
+// Только полное скачивание: частичный ответ 206 нельзя сохранять как оригинал.
+export async function requestFile(
+  endpoint: string,
+  options: RequestInit = {},
+): Promise<DownloadedFile> {
+  const response = await requestResponse(endpoint, options);
+  options.signal?.throwIfAborted();
+
+  const contentType = (response.headers.get("Content-Type") || "")
+    .split(";")[0]
+    .trim()
+    .toLowerCase();
+
+  const filename = getDownloadFilename(
+    response.headers.get("Content-Disposition"),
+  );
+
+  // HTML от dev-сервера или JSON ошибки с HTTP 200 не сохраняем как документ.
+  if (
+    response.status !== 200 ||
+    contentType !== "application/octet-stream" ||
+    !filename
+  ) {
+    throw new ApiResponseError(response.status);
+  }
+
+  let blob: Blob;
+
+  try {
+    blob = await response.blob();
+  } catch (error) {
+    if (isAbortError(error)) throw error;
+    throw new ApiNetworkError(error);
+  }
+
+  // Смена пользователя могла произойти во время чтения тела ответа.
+  options.signal?.throwIfAborted();
+
+  if (blob.size === 0) throw new ApiResponseError(response.status);
+
+  return { blob, filename };
 }
