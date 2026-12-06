@@ -43,3 +43,14 @@ export type DocumentListParams = Pick<
   | "sort"
   | "order"
 >;
+
+// Приватные чаты Alpha. Схемы и параметры берём из замороженного OpenAPI.
+export type Chat = Schemas["Chat"];
+export type ChatPage = Schemas["ChatPage"];
+export type ChatCreate = Schemas["ChatCreate"];
+export type ChatPatch = Schemas["ChatPatch"];
+
+export type ChatListParams = Pick<
+  NonNullable<operations["listChats"]["parameters"]["query"]>,
+  "limit" | "cursor" | "status" | "q"
+>;

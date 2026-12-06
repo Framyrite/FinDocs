@@ -7,6 +7,8 @@ import type {
   User,
   Workspace,
   WorkspaceListResponse,
+  Chat,
+  ChatPage,
 } from "../types/api-v1";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -178,6 +180,35 @@ export function isDocumentPage(value: unknown): value is DocumentPage {
     Array.isArray(value.items) &&
     value.items.every(isDocument) &&
     isIntegerAtLeast(value.total, 0) &&
+    isNullableString(value.next_cursor)
+  );
+}
+
+// title_source и version возвращает сервер: ручной заголовок не подменяем
+// локальным автозаголовком, конфликт версии не превращаем в успешное сохранение.
+export function isChat(value: unknown): value is Chat {
+  return (
+    isRecord(value) &&
+    isNonEmptyString(value.id) &&
+    isNonEmptyString(value.workspace_id) &&
+    isNonEmptyString(value.title) &&
+    (value.title_source === "default" ||
+      value.title_source === "auto" ||
+      value.title_source === "user") &&
+    (value.status === "active" || value.status === "archived") &&
+    typeof value.generating === "boolean" &&
+    typeof value.created_at === "string" &&
+    typeof value.updated_at === "string" &&
+    isNullableString(value.last_message_at) &&
+    isIntegerAtLeast(value.version, 1)
+  );
+}
+
+export function isChatPage(value: unknown): value is ChatPage {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.items) &&
+    value.items.every(isChat) &&
     isNullableString(value.next_cursor)
   );
 }
