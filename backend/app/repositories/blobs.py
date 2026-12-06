@@ -8,7 +8,6 @@ import logging
 import os
 import shutil
 import sys
-import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -158,30 +157,33 @@ class LocalBlobStorage:
         self._min_free_bytes = min_free_bytes
 
     def is_available(self) -> bool:
-        # Probe the same write, sync and rename operations required by uploads.
-        temporary = None
+        # Exercise the actual _tmp -> document path, using a disposable random key.
         target = None
         try:
-            fd, name = tempfile.mkstemp(prefix=".findocs-ready-", dir=self._root)
-            temporary = Path(name)
-            target = temporary.with_suffix(".renamed")
-            with os.fdopen(fd, "wb") as probe:
+            key = BlobKey(uuid4(), uuid4(), "original")
+            target = self._resolve_safe_path(key)
+            with self.open_writer(key, 2) as probe:
                 probe.write(b"ok")
-                probe.flush()
-                os.fsync(probe.fileno())
-            os.replace(temporary, target)
-            self._fsync_dir(self._root)
+                probe.finish()
             return True
-        except OSError as exc:
+        except (OSError, StorageUnavailable) as exc:
+            cause = exc.__cause__ or exc
             logger.warning(
-                "Storage readiness failed: type=%s errno=%s", type(exc).__name__, exc.errno
+                "Storage readiness failed: type=%s errno=%s",
+                type(cause).__name__,
+                getattr(cause, "errno", None),
             )
             return False
         finally:
-            for path in (temporary, target):
-                if path is not None:
+            if target is not None:
+                with contextlib.suppress(OSError):
+                    target.unlink(missing_ok=True)
+                # Only remove directories inside this probe's private workspace UUID.
+                directory = target.parent
+                for _ in range(3):
                     with contextlib.suppress(OSError):
-                        path.unlink(missing_ok=True)
+                        directory.rmdir()
+                    directory = directory.parent
 
     def _ensure_no_symlink_components(self, path: Path) -> None:
         rel = path.relative_to(self._root)

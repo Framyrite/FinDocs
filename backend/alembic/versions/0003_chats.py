@@ -16,6 +16,7 @@ def _exec_sql(sql: str) -> None:
     raw = op.get_bind().connection.driver_connection
     with raw.cursor() as cur:
         cur.execute(sql, prepare=False)
+        cur.execute("SET ROLE findocs_owner")
 
 
 def upgrade() -> None:

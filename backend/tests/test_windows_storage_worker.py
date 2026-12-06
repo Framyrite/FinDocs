@@ -58,7 +58,8 @@ def test_readiness_checks_real_write_and_hides_path(tmp_path, monkeypatch, caplo
 
     monkeypatch.setattr(storage, "_fsync_dir", denied)
     assert not storage.is_available()
-    assert not list(storage._root.iterdir())
+    assert not list((storage._root / "_tmp").iterdir())
+    assert not list((storage._root / "ws").glob("**/original"))
     assert "PermissionError" in caplog.text
     assert str(tmp_path) not in caplog.text
     assert "secret contents" not in caplog.text
@@ -78,3 +79,19 @@ def test_unix_directory_sync_failure_is_not_ignored(tmp_path, monkeypatch, caplo
     assert "PermissionError" in caplog.text
     assert str(tmp_path) not in caplog.text
     assert "secret contents" not in caplog.text
+
+
+def test_readiness_fails_when_tmp_directory_is_not_writable(tmp_path, monkeypatch):
+    from app.repositories import blobs
+
+    storage = LocalBlobStorage(tmp_path)
+    assert storage.is_available()
+    original_open = blobs.os.open
+
+    def fail_tmp(path, *args, **kwargs):
+        if getattr(path, "parent", None) == storage._root / "_tmp":
+            raise PermissionError(errno.EACCES, "denied")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(blobs.os, "open", fail_tmp)
+    assert not storage.is_available()

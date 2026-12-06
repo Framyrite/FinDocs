@@ -216,7 +216,7 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                 checked(low_disk, "post", doc_pattern, 507)
                 assert low_disk.json()["error"]["code"] == "insufficient_storage"
                 disk_usage.assert_called_once_with(settings.blob_dir.resolve())
-                assert not (settings.blob_dir / "_tmp").exists()
+                assert not list((settings.blob_dir / "_tmp").glob("*.part"))
 
                 disk_usage.return_value.free = threshold
                 for operation in ("write", "fsync"):
@@ -1588,3 +1588,24 @@ def test_readiness_detects_blob_sync_failure(tmp_path, monkeypatch, caplog):
         assert "PermissionError" in caplog.text
         assert str(tmp_path) not in caplog.text
         assert "private content" not in caplog.text
+
+
+def test_storage_unavailable_log_includes_safe_request_id(tmp_path, caplog):
+    import errno
+    import logging
+
+    from starlette.requests import Request
+
+    from app.domain.exceptions import StorageLayerError, StorageUnavailable
+
+    app = create_postgres_app(auth_test_settings(tmp_path))
+    request = Request({"type": "http", "headers": [], "state": {"request_id": "upload-request"}})
+    error = StorageUnavailable("blob_write_failed", "private content")
+    error.__cause__ = PermissionError(errno.EACCES, "secret content", str(tmp_path))
+    with caplog.at_level(logging.ERROR, logger="uvicorn.error.findocs"):
+        response = asyncio.run(app.exception_handlers[StorageLayerError](request, error))
+    assert response.status_code == 503
+    assert "upload-request" in caplog.text and "blob_write_failed" in caplog.text
+    assert "PermissionError" in caplog.text and "errno=13" in caplog.text
+    assert str(tmp_path) not in caplog.text and "secret content" not in caplog.text
+    assert b"private" not in response.body and b"secret" not in response.body
