@@ -51,6 +51,8 @@ export default defineConfig(({ mode }) => {
       globals: true,
       environment: "jsdom",
       setupFiles: "./src/test/setup.ts",
+      // Ограничиваем число одновременных jsdom-процессов под нагрузкой.
+      maxWorkers: 2,
     },
   };
 });
