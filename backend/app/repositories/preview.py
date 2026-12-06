@@ -53,9 +53,7 @@ class PgPreviewRepository:
             "format": doc.format,
             "run_id": params["run"],
             "run_status": "active" if status == "succeeded" else status,
-            "modes": ["pdf_original", "text"]
-            if doc.format == "pdf" and status == "succeeded"
-            else ["text"],
+            "modes": ["pdf_original", "text"] if doc.format == "pdf" else ["text"],
             "page_count": doc.page_count,
             "block_count": count,
             "outline": [dict(row) for row in headings],

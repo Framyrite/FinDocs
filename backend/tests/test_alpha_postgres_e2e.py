@@ -1328,6 +1328,41 @@ def test_pdf_and_docx_through_postgres_worker(tmp_path):
                     table_source = next(source for source in sources if "VAT" in source["quote"])
                     assert table_source["block_id"] == rows[-1]["block_id"]
                     assert table_source["location"] == rows[-1]["location"]
+                    original_run = preview.json()["run_id"]
+                    assert preview.json()["modes"] == ["pdf_original", "text"]
+                    queued = http.post(url + "/reprocess", headers=headers)
+                    assert queued.status_code == 202, queued.text
+                    for _ in range(50):
+                        assert worker.run_one()
+                        if http.get(url).json()["operation"] is None:
+                            break
+                    current_preview = http.get(url + "/preview")
+                    assert current_preview.status_code == 200
+                    assert current_preview.json()["run_id"] != original_run
+                    assert current_preview.json()["modes"] == ["pdf_original", "text"]
+                    old_preview = http.get(url + "/preview", params={"run_id": original_run})
+                    assert old_preview.status_code == 200, old_preview.text
+                    assert old_preview.json()["run_status"] == "superseded"
+                    assert old_preview.json()["modes"] == ["pdf_original", "text"]
+                    assert old_preview.json()["page_count"] == 2
+                    old_blocks = http.get(
+                        url + "/preview/blocks", params={"run_id": original_run, "page": 1}
+                    )
+                    assert old_blocks.status_code == 200
+                    assert old_blocks.json()["items"][-1]["block_id"] == rows[-1]["block_id"]
+                    original = http.get(url + "/original", headers={"Range": "bytes=0-7"})
+                    assert original.status_code == 206 and original.content == data[:8]
+                    with engine.begin() as conn:
+                        conn.execute(
+                            text(
+                                "UPDATE findocs.processing_runs SET superseded_at = "
+                                "now() - interval '31 days' WHERE id=:id"
+                            ),
+                            {"id": original_run},
+                        )
+                    expired = http.get(url + "/preview", params={"run_id": original_run})
+                    assert expired.status_code == 404
+                    assert expired.json()["error"]["code"] == "preview_run_expired"
 
                     assert record["warnings"] == [{"code": "pages_without_text", "pages": [2]}]
                 else:
