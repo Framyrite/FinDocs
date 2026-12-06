@@ -67,3 +67,14 @@ export type MessageListParams = Pick<
   NonNullable<operations["listMessages"]["parameters"]["query"]>,
   "limit" | "cursor"
 >;
+
+// Исходящий Alpha scope не включает папки.
+export type MessageScope =
+  Schemas["WorkspaceScope"] | Schemas["DocumentsScope"];
+
+export type MessageCreate = Omit<Schemas["MessageCreate"], "scope"> & {
+  scope: MessageScope;
+};
+
+export type MessageDraft = Omit<MessageCreate, "client_message_id">;
+export type MessageExchange = Schemas["MessageExchange"];

@@ -13,6 +13,7 @@ import type {
   MessagePage,
   Source,
   SourceDetail,
+  MessageExchange,
 } from "../types/api-v1";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -393,5 +394,24 @@ export function isMessagePage(value: unknown): value is MessagePage {
     Array.isArray(value.items) &&
     value.items.every(isMessage) &&
     isNullableString(value.next_cursor)
+  );
+}
+
+// Ответ POST связывает вопрос, ответ и чат.
+export function isMessageExchange(value: unknown): value is MessageExchange {
+  if (
+    !isRecord(value) ||
+    !isChat(value.chat) ||
+    !isMessage(value.user_message) ||
+    !isMessage(value.assistant_message)
+  )
+    return false;
+
+  return (
+    value.user_message.role === "user" &&
+    value.assistant_message.role === "assistant" &&
+    value.assistant_message.id !== value.user_message.id &&
+    value.assistant_message.reply_to_id === value.user_message.id &&
+    value.assistant_message.seq === value.user_message.seq + 1
   );
 }
