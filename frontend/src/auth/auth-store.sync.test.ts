@@ -360,3 +360,165 @@ it("изолированный frontend mock не подключается к к
 
   expect(FakeBroadcastChannel.channels.size).toBe(0);
 });
+
+function pendingResult<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+
+  const promise = new Promise<T>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+
+  return { promise, resolve, reject };
+}
+
+it.each(["register", "reset"] as const)(
+  "откладывает sync во время %s, сохраняет результат и выполняет одну проверку",
+  async (kind) => {
+    serverSession = kind === "register" ? null : session();
+
+    const store = await tab();
+    const previous = store.getSnapshot();
+    const other = peer();
+    const registration = pendingResult<AuthResponse & typeof recoveryFixture>();
+    const reset = pendingResult<typeof recoveryFixture>();
+
+    vi.mocked(authApi.register).mockReturnValueOnce(registration.promise);
+    vi.mocked(authApi.setPasswordWithToken).mockReturnValueOnce(reset.promise);
+
+    const result =
+      kind === "register"
+        ? store.register({
+            email: "other@findocs.example",
+            display_name: "Анна",
+            password: "test-password-for-findocs",
+          })
+        : store.setPassword({
+            token: "T".repeat(43),
+            new_password: "new-password-for-findocs",
+          });
+
+    const signal =
+      kind === "register"
+        ? vi.mocked(authApi.register).mock.calls[0][1]
+        : vi.mocked(authApi.setPasswordWithToken).mock.calls[0][1];
+
+    other.postMessage("session-changed");
+    other.postMessage("session-changed");
+
+    await Promise.resolve();
+
+    expect(signal?.aborted).toBe(false);
+    expect(store.getSnapshot()).toMatchObject({
+      status: "checking",
+      session: null,
+      isSubmitting: true,
+    });
+    expect(previous.sessionSignal.aborted).toBe(true);
+    expect(authApi.getMe).toHaveBeenCalledTimes(1);
+
+    serverSession = kind === "register" ? session(true) : null;
+
+    if (kind === "register")
+      registration.resolve({ ...session(true), ...recoveryFixture });
+    else reset.resolve(recoveryFixture);
+
+    await expect(result).resolves.toBe(recoveryFixture.recovery_code);
+
+    const ownerSignal = store.getIdentitySignal();
+
+    expect(signal?.aborted).toBe(false);
+
+    await vi.waitFor(() => expect(authApi.getMe).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() =>
+      expect(store.getSnapshot().status).toBe(
+        kind === "register" ? "authenticated" : "anonymous",
+      ),
+    );
+
+    expect(ownerSignal.aborted).toBe(false);
+    expect(authApi.register).toHaveBeenCalledTimes(kind === "register" ? 1 : 0);
+    expect(authApi.setPasswordWithToken).toHaveBeenCalledTimes(
+      kind === "reset" ? 1 : 0,
+    );
+  },
+);
+
+it("перепроверка той же личности отменяет приватные запросы, сохраняя владельца кода", async () => {
+  const store = await tab();
+  const ownerSignal = store.getIdentitySignal();
+  const privateSignal = store.getSnapshot().sessionSignal;
+  const pending = pendingResult<AuthResponse>();
+
+  vi.mocked(authApi.getMe).mockReturnValueOnce(pending.promise);
+
+  peer().postMessage("session-changed");
+
+  await Promise.resolve();
+
+  expect(privateSignal.aborted).toBe(true);
+  expect(ownerSignal.aborted).toBe(false);
+  expect(store.getSnapshot().session).toBeNull();
+
+  pending.resolve({
+    ...session(),
+    session_expires_at: new Date(Date.now() + 120_000).toISOString(),
+  });
+
+  await vi.waitFor(() =>
+    expect(store.getSnapshot().status).toBe("authenticated"),
+  );
+
+  expect(store.getIdentitySignal()).toBe(ownerSignal);
+});
+
+it("ошибка перепроверки не уничтожает владельца кода до подтверждённой смены пользователя", async () => {
+  const store = await tab();
+  const ownerSignal = store.getIdentitySignal();
+
+  vi.mocked(authApi.getMe).mockRejectedValueOnce(
+    new ApiNetworkError(new TypeError()),
+  );
+
+  peer().postMessage("session-changed");
+
+  await vi.waitFor(() => expect(store.getSnapshot().status).toBe("error"));
+
+  expect(ownerSignal.aborted).toBe(false);
+  expect(store.getSnapshot().session).toBeNull();
+
+  serverSession = session(true);
+
+  await store.refreshSession();
+
+  expect(ownerSignal.aborted).toBe(true);
+});
+
+it("не теряет отложенную проверку при ошибке регистрации и не повторяет регистрацию", async () => {
+  serverSession = null;
+
+  const store = await tab();
+  const registration = pendingResult<AuthResponse & typeof recoveryFixture>();
+
+  vi.mocked(authApi.register).mockReturnValueOnce(registration.promise);
+
+  const result = store.register({
+    email: "other@findocs.example",
+    display_name: "Анна",
+    password: "test-password-for-findocs",
+  });
+
+  const rejected = expect(result).rejects.toBeInstanceOf(ApiNetworkError);
+
+  peer().postMessage("session-changed");
+
+  await Promise.resolve();
+
+  registration.reject(new ApiNetworkError(new TypeError()));
+
+  await rejected;
+  await vi.waitFor(() => expect(authApi.getMe).toHaveBeenCalledTimes(2));
+
+  expect(authApi.register).toHaveBeenCalledTimes(1);
+});

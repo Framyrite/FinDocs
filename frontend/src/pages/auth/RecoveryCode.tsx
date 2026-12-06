@@ -3,11 +3,16 @@ import { useEffect, useId, useState } from "react";
 interface RecoveryCodeProps {
   code: string;
   onConfirm: () => void;
+  concealed?: boolean;
 }
 
 // Код хранится у страницы, создавшей его. Этот компонент не сохраняет его
 // в localStorage, sessionStorage, URL или общем состоянии авторизации.
-export function RecoveryCode({ code, onConfirm }: RecoveryCodeProps) {
+export function RecoveryCode({
+  code,
+  onConfirm,
+  concealed = false,
+}: RecoveryCodeProps) {
   const id = useId();
   const [saved, setSaved] = useState(false);
   const [copyMessage, setCopyMessage] = useState("");
@@ -38,6 +43,9 @@ export function RecoveryCode({ code, onConfirm }: RecoveryCodeProps) {
       setCopyMessage("Выделите код и скопируйте вручную.");
     }
   }
+
+  // При перепроверке убираем код из DOM, сохраняя подтверждение и предупреждение.
+  if (concealed) return null;
 
   return (
     <section className="fd-auth-result" aria-labelledby={`${id}-title`}>
