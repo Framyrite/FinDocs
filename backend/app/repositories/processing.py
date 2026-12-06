@@ -73,6 +73,18 @@ class PgProcessingRepository:
         ).one_or_none()
 
         self._verify_lease(lease)
+        if (
+            doc_row is None
+            and self._conn.execute(
+                text(
+                    "SELECT cancel_requested AND NOT EXISTS "
+                    "(SELECT 1 FROM findocs.workspaces WHERE id = :ws) "
+                    "FROM findocs.jobs WHERE id = :jid"
+                ),
+                {"ws": lease.workspace_id, "jid": lease.job_id},
+            ).scalar_one()
+        ):
+            raise LeaseLost("workspace_purged")
 
         if doc_row is not None:
             if lease.workspace_id is not None and lease.workspace_id != doc_row.workspace_id:

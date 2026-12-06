@@ -123,12 +123,12 @@ jobs:
           psql -v ON_ERROR_STOP=1 -d findocs \
             -c "ALTER ROLE findocs_migrator WITH PASSWORD 'findocs_migrator_dev';"
           alembic upgrade head
-          alembic current | grep -q "0011_workspace_safety"
+          alembic current | grep -q "0012_workspace_purge_attempts"
           psql -v ON_ERROR_STOP=1 -d findocs -tAc "SELECT to_regclass('findocs.users'), to_regclass('findocs.chats')" | grep -qx "findocs.users|findocs.chats"
           alembic downgrade base
           psql -v ON_ERROR_STOP=1 -d findocs -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'findocs' AND table_name IN ('users', 'chats')" | grep -qx "0"
           alembic upgrade head
-          alembic current | grep -q "0011_workspace_safety"
+          alembic current | grep -q "0012_workspace_purge_attempts"
           psql -v ON_ERROR_STOP=1 -d findocs -tAc "SELECT to_regclass('findocs.users'), to_regclass('findocs.chats')" | grep -qx "findocs.users|findocs.chats"
 
       - name: Verify upgrade from existing Alpha and Beta databases
@@ -150,7 +150,7 @@ jobs:
             psql -v ON_ERROR_STOP=1 -d "$db" -f ../database/tests/upgrade_fixture.sql
             psql -v ON_ERROR_STOP=1 -d "$db" -c "INSERT INTO findocs.audit_events(action,outcome,meta) VALUES ('audit.probe','success','{\"marker\":\"preserved\"}');"
             alembic upgrade head
-            alembic current | grep -q "0011_workspace_safety"
+            alembic current | grep -q "0012_workspace_purge_attempts"
             psql -v ON_ERROR_STOP=1 -d "$db" -f ../database/tests/upgrade_verify.sql
             test "$(psql -d "$db" -tAc "SELECT count(*) FROM findocs.audit_events WHERE meta->>'marker'='preserved'")" = "1"
             if [ "$name" = beta ]; then

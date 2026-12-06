@@ -851,7 +851,8 @@ def build_pg_document_routes(
             {
                 "block_id": row["block_id"],
                 "title": row["title"],
-                "level": max(1, min(9, len(row["location"].get("section") or []))),
+                "level": row["location"].get("heading_level")
+                or max(1, min(9, len(row["location"].get("section") or []))),
                 "location": preview_location(row),
             }
             for row in result["outline"]

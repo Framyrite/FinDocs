@@ -23,7 +23,7 @@ def require_workspace(
     row = rows[0]
     role, status = row["my_role"], row["status"]
     if action in ("document.write", "document.delete", "folder.write") and role == "viewer":
-        raise ServiceError("forbidden", "Недостаточно прав.")
+        raise ServiceError("forbidden", "Недостаточно прав.", details={"required_role": "editor"})
     if (
         action
         in (
@@ -38,7 +38,7 @@ def require_workspace(
         )
         and role != "owner"
     ):
-        raise ServiceError("forbidden", "Недостаточно прав.")
+        raise ServiceError("forbidden", "Недостаточно прав.", details={"required_role": "owner"})
     if status == "archived" and action in (
         "document.write",
         "document.delete",

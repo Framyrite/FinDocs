@@ -631,3 +631,219 @@ def test_mark_failed_vs_soft_delete_no_deadlock(uow_factory) -> None:
         ).one()
     assert doc.deleted_at is not None
     assert job.status == "cancelled"
+
+
+def _claim_specific_purge(factory, job_id, workspace):
+    token = uuid4()
+    until = datetime.now(UTC) + timedelta(minutes=5)
+    with factory.begin_service() as uow:
+        uow.conn.execute(
+            text(
+                "UPDATE findocs.jobs SET status='running', lease_token=:token, "
+                "lease_until=:until, attempts=1 WHERE id=:id AND status='queued'"
+            ),
+            {"token": token, "until": until, "id": job_id},
+        )
+        uow.commit()
+    return JobLease(job_id, "purge_workspace", token, 1, 5, until, workspace, None, {"version": 2})
+
+
+def test_failed_workspace_purge_is_requeued_and_cancels_jobs(uow_factory, tmp_path):
+    factory, engine = uow_factory
+    uid, _ = _seed_user(factory)
+    ws = uuid4()
+    with factory.begin(uid) as uow:
+        uow.workspaces.create_shared(workspace_id=ws, owner_id=uid, name="purge-test")
+        uow.commit()
+    doc, running = _seed_doc_and_job(factory, uid, ws, attempts=1)
+    queued = uuid4()
+    failed = uuid4()
+    token = uuid4()
+    until = datetime.now(UTC) + timedelta(minutes=5)
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE findocs.jobs SET lease_token=:token, lease_until=:until WHERE id=:job"),
+            {"token": token, "until": until, "job": running},
+        )
+        conn.execute(
+            text(
+                "UPDATE findocs.workspaces SET status='pending_deletion', "
+                "delete_after=now()-interval '1 minute', version=2 WHERE id=:ws"
+            ),
+            {"ws": ws},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO findocs.jobs (id,kind,dedup_key,workspace_id,document_id,status) "
+                "VALUES (:id,'process_document',:dedup,:ws,:doc,'queued')"
+            ),
+            {"id": queued, "dedup": f"queued:{queued}", "ws": ws, "doc": doc},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO findocs.jobs (id,kind,dedup_key,workspace_id,payload,status,"
+                "attempts,max_attempts,finished_at) VALUES (:id,'purge_workspace',:dedup,"
+                ":ws,jsonb_build_object('version', 2),'failed',5,5,now())"
+            ),
+            {"id": failed, "dedup": f"purge_ws:{ws}:2", "ws": ws},
+        )
+    worker = Worker(factory, LocalBlobStorage(tmp_path))
+    worker.recover_workspace_purges()
+    with engine.begin() as conn:
+        assert (
+            conn.execute(
+                text(
+                    "SELECT count(*) FROM findocs.jobs WHERE workspace_id=:ws "
+                    "AND kind='purge_workspace' AND status='queued'"
+                ),
+                {"ws": ws},
+            ).scalar_one()
+            == 0
+        )
+        conn.execute(
+            text("UPDATE findocs.jobs SET finished_at=now()-interval '9 minutes' WHERE id=:id"),
+            {"id": failed},
+        )
+    worker.recover_workspace_purges()
+    worker.recover_workspace_purges()
+    with engine.connect() as conn:
+        pending = conn.execute(
+            text(
+                "SELECT id,max_attempts FROM findocs.jobs WHERE workspace_id=:ws "
+                "AND kind='purge_workspace' AND status='queued'"
+            ),
+            {"ws": ws},
+        ).all()
+    assert len(pending) == 1 and pending[0].max_attempts == 5
+    lease = _claim_specific_purge(factory, pending[0].id, ws)
+    worker.purge_workspace(lease)
+    with engine.connect() as conn:
+        assert (
+            conn.execute(text("SELECT id FROM findocs.workspaces WHERE id=:ws"), {"ws": ws}).first()
+            is None
+        )
+        rows = dict(
+            conn.execute(
+                text("SELECT id,status FROM findocs.jobs WHERE id IN (:q,:r)"),
+                {"q": queued, "r": running},
+            ).all()
+        )
+        assert rows[queued] == "cancelled" and rows[running] == "running"
+        assert conn.execute(
+            text("SELECT cancel_requested FROM findocs.jobs WHERE id=:id"), {"id": running}
+        ).scalar_one()
+
+    from types import SimpleNamespace
+
+    from app.domain.blobs import BlobKey
+
+    run_id = uuid4()
+    stale_result = SimpleNamespace(
+        run_id=run_id,
+        result=SimpleNamespace(document_id=doc),
+        extracted_text_blob=SimpleNamespace(key=BlobKey(ws, doc, "extracted_text", run_id)),
+    )
+    old_lease = JobLease(running, "process_document", token, 1, 3, until, ws, doc, {})
+    with pytest.raises(LeaseLost), factory.begin_service() as uow:
+        uow.processing.publish_run(uow, old_lease, stale_result)
+
+
+def test_publish_and_workspace_purge_share_lock_order(uow_factory, tmp_path):
+    from threading import Event
+
+    from sqlalchemy import event
+
+    from app.domain.blobs import BlobKey
+    from app.domain.documents import ProcessingRunResult
+    from app.domain.processing import Anchor, ExtractedBlock, ExtractedChunk, ProcessingResult
+
+    factory, engine = uow_factory
+    uid, _ = _seed_user(factory)
+    ws = uuid4()
+    with factory.begin(uid) as uow:
+        uow.workspaces.create_shared(workspace_id=ws, owner_id=uid, name="purge race")
+        uow.commit()
+    doc, job = _seed_doc_and_job(factory, uid, ws, attempts=1)
+    until = datetime.now(UTC) + timedelta(minutes=5)
+    run = uuid4()
+    storage = LocalBlobStorage(tmp_path)
+    key = BlobKey(ws, doc, "extracted_text", run)
+    with storage.open_writer(key, 1024) as writer:
+        writer.write(b"example")
+        blob = writer.finish()
+    with factory.begin_service() as uow:
+        uow.blobs.reserve(uow, key, ws, timedelta(hours=1))
+        token = uow.conn.execute(
+            text("UPDATE findocs.jobs SET lease_until=:until WHERE id=:job RETURNING lease_token"),
+            {"until": until, "job": job},
+        ).scalar_one()
+        uow.conn.execute(
+            text(
+                "UPDATE findocs.workspaces SET status='pending_deletion', "
+                "delete_after=now()-interval '1 minute', version=2 WHERE id=:ws"
+            ),
+            {"ws": ws},
+        )
+        purge_id = uow.jobs.enqueue(
+            uow,
+            "purge_workspace",
+            f"purge_ws:{ws}:2",
+            workspace_id=ws,
+            document_id=None,
+            payload={"version": 2},
+        )
+        uow.commit()
+    result = ProcessingResult(
+        document_id=doc,
+        format="txt",
+        extracted_text="example",
+        blocks=(ExtractedBlock(0, "text", "example", 0, 7, Anchor("txt")),),
+        chunks=(ExtractedChunk(0, 0, "example", 0, 7, 1),),
+        page_count=None,
+        warnings=(),
+        parser_name="test",
+        parser_version="1",
+        pipeline_version=2,
+        tokenizer_sha256="0" * 64,
+        chunk_size=350,
+        chunk_overlap=50,
+    )
+    lease = JobLease(job, "process_document", token, 1, 3, until, ws, doc, {})
+    payload = ProcessingRunResult(run, result, blob, {}, {})
+    purge_lease = _claim_specific_purge(factory, purge_id, ws)
+    doc_locked, purge_waiting = Event(), Event()
+
+    def observe(_conn, _cursor, statement, _params, _ctx, _many):
+        if (
+            "findocs.documents WHERE workspace_id" in statement
+            and "ORDER BY id FOR UPDATE" in statement
+        ):
+            purge_waiting.set()
+
+    def publish():
+        with factory.begin_service() as uow:
+            uow.conn.execute(
+                text("SELECT id FROM findocs.documents WHERE id=:id FOR UPDATE"), {"id": doc}
+            )
+            doc_locked.set()
+            assert purge_waiting.wait(5)
+            uow.processing.publish_run(uow, lease, payload)
+            uow.commit()
+
+    def purge():
+        assert doc_locked.wait(5)
+        Worker(factory, storage).purge_workspace(purge_lease)
+
+    event.listen(engine, "before_cursor_execute", observe)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            tasks = [pool.submit(publish), pool.submit(purge)]
+            for task in tasks:
+                task.result(timeout=10)
+    finally:
+        event.remove(engine, "before_cursor_execute", observe)
+    with engine.connect() as conn:
+        assert (
+            conn.execute(text("SELECT id FROM findocs.workspaces WHERE id=:id"), {"id": ws}).first()
+            is None
+        )

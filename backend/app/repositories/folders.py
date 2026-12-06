@@ -59,7 +59,7 @@ class PgFolderRepository:
         if membership is None or membership.status == "pending_deletion":
             raise NotFound("workspace_not_found")
         if membership.role == "viewer":
-            raise Forbidden("forbidden")
+            raise Forbidden("forbidden", details={"required_role": "editor"})
         if membership.status != "active":
             raise ConflictError("workspace_archived")
 
@@ -67,7 +67,7 @@ class PgFolderRepository:
         self._lock_tree(ctx)
         workspace = ctx.workspace_id
         if parent is not None and self.get(workspace, parent)["depth"] >= 3:
-            raise ConflictError("folder_depth_exceeded")
+            raise ConflictError("folder_depth_exceeded", details={"max_depth": 3})
         count = self._conn.execute(
             text("SELECT count(*) FROM findocs.folders WHERE workspace_id = :workspace"),
             {"workspace": workspace},
@@ -128,7 +128,7 @@ class PgFolderRepository:
                     raise ConflictError("folder_cycle")
                 delta = new_depth - row["depth"]
                 if max((child.depth for child in tree), default=row["depth"]) + delta > 3:
-                    raise ConflictError("folder_depth_exceeded")
+                    raise ConflictError("folder_depth_exceeded", details={"max_depth": 3})
                 self._conn.execute(
                     text("""
                         UPDATE findocs.folders SET parent_id = :parent, name = :name,
@@ -168,21 +168,38 @@ class PgFolderRepository:
         params = {"workspace": ctx.workspace_id, "folder": folder}
         subfolders = self._conn.execute(
             text("""
-                SELECT EXISTS (SELECT 1 FROM findocs.folders
-                               WHERE workspace_id = :workspace AND parent_id = :folder)
+                SELECT count(*) FROM findocs.folders
+                WHERE workspace_id = :workspace AND parent_id = :folder
             """),
             params,
         ).scalar_one()
         if row["document_count"] or subfolders:
-            raise ConflictError("folder_not_empty")
-        try:
-            self._conn.execute(
-                text(
-                    "DELETE FROM findocs.folders WHERE workspace_id = :workspace AND id = :folder"
-                ),
-                params,
+            raise ConflictError(
+                "folder_not_empty",
+                details={"subfolders": subfolders, "documents": row["document_count"]},
             )
+        try:
+            with self._conn.begin_nested():
+                self._conn.execute(
+                    text(
+                        "DELETE FROM findocs.folders WHERE workspace_id = :workspace "
+                        "AND id = :folder"
+                    ),
+                    params,
+                )
         except DBAPIError as exc:
             if getattr(exc.orig, "sqlstate", None) == "23503":
-                raise ConflictError("folder_not_empty") from exc
+                counts = self._conn.execute(
+                    text("""
+                        SELECT (SELECT count(*) FROM findocs.folders
+                                WHERE workspace_id = :workspace AND parent_id = :folder),
+                               (SELECT count(*) FROM findocs.documents
+                                WHERE workspace_id = :workspace AND folder_id = :folder
+                                  AND deleted_at IS NULL)
+                    """),
+                    params,
+                ).one()
+                raise ConflictError(
+                    "folder_not_empty", details={"subfolders": counts[0], "documents": counts[1]}
+                ) from exc
             translate_db_error(exc)

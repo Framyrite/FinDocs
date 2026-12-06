@@ -311,10 +311,25 @@ class Worker:
             current = uow.conn.execute(
                 text("""
                     SELECT status, version, delete_after FROM findocs.workspaces
-                    WHERE id = :ws FOR UPDATE
+                    WHERE id = :ws FOR NO KEY UPDATE
                 """),
                 params,
             ).one_or_none()
+            # Match publish/soft-delete: lock documents, then jobs, then blobs.
+            uow.conn.execute(
+                text(
+                    "SELECT id FROM findocs.documents WHERE workspace_id = :ws "
+                    "ORDER BY id FOR UPDATE"
+                ),
+                params,
+            ).all()
+            uow.conn.execute(
+                text(
+                    "SELECT id FROM findocs.jobs WHERE workspace_id = :ws AND status IN "
+                    "('queued', 'running') ORDER BY id FOR UPDATE"
+                ),
+                params,
+            ).all()
             locked = uow.conn.execute(
                 text("""
                     SELECT id FROM findocs.jobs WHERE id = :job AND lease_token = :lease
@@ -331,6 +346,18 @@ class Worker:
                 and current.version == params["version"]
                 and current.delete_after <= datetime.now(UTC)
             ):
+                uow.conn.execute(
+                    text("""
+                        UPDATE findocs.jobs SET
+                            status = CASE WHEN status = 'queued' THEN 'cancelled' ELSE status END,
+                            cancel_requested = true,
+                            finished_at = CASE WHEN status = 'queued' THEN now()
+                                               ELSE finished_at END,
+                            updated_at = now()
+                        WHERE workspace_id = :ws AND id <> :job AND status IN ('queued', 'running')
+                    """),
+                    params,
+                )
                 uow.conn.execute(
                     text("""
                         UPDATE findocs.blob_objects SET state = 'deleting',
@@ -427,6 +454,7 @@ class Worker:
         # Maintenance tasks are independent: a failed transaction must not starve others.
         for name, operation in (
             ("reaper", self.reap),
+            ("workspace purge recovery", self.recover_workspace_purges),
             ("retention", self.retention),
             ("pending chats", lambda: self.recover_chats(timeout_seconds)),
             (
@@ -446,6 +474,38 @@ class Worker:
             _, self.reaper_cursor = uow.jobs.reap_expired_page(
                 after=self.reaper_cursor, statement_timeout_ms=2000
             )
+
+    def recover_workspace_purges(self):
+        # Bounded retries after exhausted attempts; lock the workspace to serialize sweepers.
+        with self.job_transaction() as uow:
+            workspaces = uow.conn.execute(
+                text("""
+                SELECT w.id, w.version FROM findocs.workspaces w
+                WHERE w.status = 'pending_deletion' AND w.delete_after <= clock_timestamp()
+                  AND NOT EXISTS (
+                      SELECT 1 FROM findocs.jobs j WHERE j.workspace_id = w.id
+                      AND j.kind = 'purge_workspace' AND j.status IN ('queued', 'running')
+                  ) AND NOT EXISTS (
+                      SELECT 1 FROM findocs.jobs j WHERE j.workspace_id = w.id
+                      AND j.kind = 'purge_workspace' AND j.status = 'failed'
+                      AND j.finished_at > clock_timestamp() - interval '8 minutes'
+                  )
+                ORDER BY w.delete_after, w.id LIMIT 100 FOR UPDATE SKIP LOCKED
+            """)
+            ).all()
+            for workspace in workspaces:
+                uow.jobs.enqueue(
+                    uow,
+                    "purge_workspace",
+                    f"purge_ws:{workspace.id}:{workspace.version}",
+                    workspace_id=workspace.id,
+                    document_id=None,
+                    payload={"version": workspace.version},
+                    max_attempts=5,
+                )
+            uow.commit()
+            if workspaces:
+                logger.warning("Requeued %s overdue workspace purge(s)", len(workspaces))
 
     def retention(self):
         with self.factory.begin_service() as uow:

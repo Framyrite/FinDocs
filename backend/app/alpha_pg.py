@@ -52,7 +52,7 @@ from app.services.errors import ServiceError
 from app.services.workspace_access import require_workspace
 
 logger = logging.getLogger("uvicorn.error.findocs")
-REVISION = "0011_workspace_safety"
+REVISION = "0012_workspace_purge_attempts"
 
 
 def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
@@ -219,7 +219,7 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
 
     @app.exception_handler(StorageLayerError)
     async def storage_error(request: Request, exc: StorageLayerError):
-        code, details = exc.code, {}
+        code, details = exc.code, dict(exc.details)
         message = "Не удалось выполнить запрос."
         if isinstance(exc, ScopeError):
             status = 409 if code in ("document_not_ready", "no_ready_documents") else 422
@@ -246,6 +246,8 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
             status, code = 503, "service_unavailable"
         elif isinstance(exc, (DeleteForbidden, Forbidden)):
             status, code = 403, "forbidden"
+            if isinstance(exc, DeleteForbidden):
+                details["reason"] = "not_uploader"
         else:
             status, code, message = 500, "internal_error", "Внутренняя ошибка сервера."
             cause = exc.__cause__

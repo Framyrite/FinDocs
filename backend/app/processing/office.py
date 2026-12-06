@@ -222,6 +222,20 @@ def process_pdf(data: bytes, document_id: UUID) -> ProcessingResult:
     )
 
 
+def _docx_cell_text(cell) -> str:
+    from docx.table import Table
+
+    pieces = []
+    for item in cell.iter_inner_content():
+        if isinstance(item, Table):
+            pieces.extend(
+                " | ".join(_docx_cell_text(child) for child in row.cells) for row in item.rows
+            )
+        elif item.text.strip():
+            pieces.append(item.text.strip())
+    return " ".join(piece for piece in pieces if piece)
+
+
 def process_docx(data: bytes, document_id: UUID) -> ProcessingResult:
     import docx
     from docx.opc.constants import RELATIONSHIP_TYPE as RT
@@ -246,8 +260,21 @@ def process_docx(data: bytes, document_id: UUID) -> ProcessingResult:
         for element in document.iter_inner_content():
             if isinstance(element, Table):
                 table += 1
+                headers = (
+                    [_docx_cell_text(cell) for cell in element.rows[0].cells]
+                    if element.rows
+                    else []
+                )
+                labels = bool(headers) and all(headers) and len(set(headers)) == len(headers)
                 for index, row in enumerate(element.rows, 1):
-                    content = "\t".join(cell.text for cell in row.cells)
+                    cells = [_docx_cell_text(cell) for cell in row.cells]
+                    content = (
+                        " | ".join(
+                            f"{key}: {value}" for key, value in zip(headers, cells, strict=True)
+                        )
+                        if labels and index > 1 and len(cells) == len(headers)
+                        else " | ".join(cells)
+                    )
                     section = tuple(title for _, title in headings)
                     items.append(
                         (
@@ -261,7 +288,15 @@ def process_docx(data: bytes, document_id: UUID) -> ProcessingResult:
             style = element.style.name if element.style else ""
             content = element.text
             kind: BlockType = "paragraph"
-            level = style.removeprefix("Heading ") if style.startswith("Heading ") else ""
+            level = next(
+                (
+                    style.removeprefix(prefix)
+                    for prefix in ("Heading ", "Заголовок ")
+                    if style.startswith(prefix)
+                ),
+                "",
+            )
+            depth = None
             if content.strip() and (style == "Title" or level in "123456789" and len(level) == 1):
                 depth = int(level) if level else 1
                 headings = [(number, title) for number, title in headings if number < depth]
@@ -276,7 +311,10 @@ def process_docx(data: bytes, document_id: UUID) -> ProcessingResult:
                     kind,
                     content,
                     Anchor(
-                        "docx", paragraph=paragraph, section=tuple(title for _, title in headings)
+                        "docx",
+                        paragraph=paragraph,
+                        section=tuple(title for _, title in headings),
+                        heading_level=depth,
                     ),
                 )
             )

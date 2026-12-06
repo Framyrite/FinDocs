@@ -88,7 +88,11 @@ class PgWorkspaceRepository:
             if current.version != version:
                 raise VersionConflict(current_version=current.version)
             # Объект виден, но RLS не разрешает его менять.
-            raise Forbidden("forbidden", "Недостаточно прав для изменения пространства.")
+            raise Forbidden(
+                "forbidden",
+                "Недостаточно прав для изменения пространства.",
+                details={"required_role": "owner"},
+            )
         except DBAPIError as exc:
             translate_db_error(exc)
 
@@ -126,7 +130,7 @@ class PgWorkspaceRepository:
         if current is None or current.status == "pending_deletion":
             raise NotFound("workspace_not_found")
         if not current.is_owner:
-            raise Forbidden("forbidden")
+            raise Forbidden("forbidden", details={"required_role": "owner"})
         if current.version != version:
             raise VersionConflict(current_version=current.version)
         if current.kind != "shared":
@@ -222,7 +226,7 @@ class PgWorkspaceRepository:
             {"workspace": workspace_id},
         ).one_or_none()
         if row is None:
-            raise Forbidden("forbidden")
+            raise Forbidden("forbidden", details={"required_role": "owner"})
         if row.status == "pending_deletion":
             raise NotFound("workspace_not_found")
         if row.kind != "shared":

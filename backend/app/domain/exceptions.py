@@ -6,7 +6,8 @@ from uuid import UUID
 class StorageLayerError(Exception):
     """Базовое исключение слоя хранения."""
 
-    def __init__(self, code: str, message: str = "") -> None:
+    def __init__(self, code: str, message: str = "", *, details: dict | None = None) -> None:
+        self.details = details or {}
         self.code = code
         super().__init__(message or code)
 

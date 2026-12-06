@@ -301,13 +301,19 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
             assert cycle.status_code == 409 and cycle.json()["error"]["code"] == "folder_cycle"
             stale = http.patch(branch_url, headers=headers, json={"version": 1, "name": "Устарело"})
             assert stale.status_code == 409 and stale.json()["error"]["code"] == "version_conflict"
-            assert http.delete(branch_url, headers=headers).status_code == 409
-            assert (
-                another.post(
-                    folders, headers=member_headers, json={"name": "Запрещено"}
-                ).status_code
-                == 403
+            nonempty = http.delete(branch_url, headers=headers)
+            assert nonempty.status_code == 409
+            assert nonempty.json()["error"]["details"] == {"subfolders": 1, "documents": 0}
+            denied_folder = another.post(
+                folders, headers=member_headers, json={"name": "Запрещено"}
             )
+            assert denied_folder.status_code == 403
+            assert denied_folder.json()["error"]["details"] == {"required_role": "editor"}
+            too_deep = http.post(
+                folders, headers=headers, json={"name": "Лишняя", "parent_id": child["id"]}
+            )
+            assert too_deep.status_code == 409
+            assert too_deep.json()["error"]["details"] == {"max_depth": 3}
             checked(
                 http.delete(child_url, headers=headers),
                 "delete",
@@ -387,6 +393,17 @@ def test_postgres_alpha_vertical(tmp_path, monkeypatch):
                 schedule_shared(5), "delete", "/v1/workspaces/{workspace_id}", 202
             ).json()
             assert pending["status"] == "pending_deletion"
+            with engine.connect() as conn:
+                assert (
+                    conn.execute(
+                        text(
+                            "SELECT max_attempts FROM findocs.jobs WHERE workspace_id=:ws "
+                            "AND kind='purge_workspace' AND status='queued'"
+                        ),
+                        {"ws": shared["id"]},
+                    ).scalar_one()
+                    == 5
+                )
             assert another.get(shared_url + "/documents").status_code == 404
             restored = checked(
                 another.post(
@@ -1164,6 +1181,7 @@ def test_pdf_and_docx_through_postgres_worker(tmp_path):
     docx = Document()
     docx.sections[0].header.paragraphs[0].text = "Колонтитул"
     docx.add_heading("Условия", level=1)
+    docx.add_heading("Ставки", level=3)
     docx.add_paragraph("Ставка составляет семь процентов.")
     table = docx.add_table(rows=1, cols=2)
     table.cell(0, 0).text = "Ставка"
@@ -1254,7 +1272,9 @@ def test_pdf_and_docx_through_postgres_worker(tmp_path):
                     assert record["warnings"] == [{"code": "unsupported_elements_skipped"}]
                     assert "Колонтитул" not in [row["text"] for row in rows]
                     assert preview.json()["outline"][0]["title"] == "Условия"
-                    assert rows[-1]["text"] == "Ставка\t7%"
+                    assert [item["level"] for item in preview.json()["outline"]] == [1, 3]
+                    assert rows[-1]["location"]["section"] == ["Условия", "Ставки"]
+                    assert rows[-1]["text"] == "Ставка | 7%"
                     assert rows[-1]["location"]["table"] == {"table": 1, "row": 1}
                 downloaded = http.get(url + "/original", headers={"Range": "bytes=0-7"})
                 assert downloaded.status_code == 206 and downloaded.content == data[:8]

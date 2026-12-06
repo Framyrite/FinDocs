@@ -16,6 +16,7 @@ class Anchor:
     section: tuple[str, ...] = ()
     table: int | None = None
     row: int | None = None
+    heading_level: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
