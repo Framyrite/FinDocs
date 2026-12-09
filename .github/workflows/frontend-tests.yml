@@ -7,14 +7,18 @@ on:
     paths:
       - 'frontend/**'
       - 'scripts/**'
+      - 'docs/mvp2.0/openapi.yaml'
       - '.github/workflows/frontend-tests.yml'
+      - 'qa/contracts/**'
   pull_request:
     branches:
       - main
     paths:
       - 'frontend/**'
       - 'scripts/**'
+      - 'docs/mvp2.0/openapi.yaml'
       - '.github/workflows/frontend-tests.yml'
+      - 'qa/contracts/**'
 
 jobs:
   build-and-test:

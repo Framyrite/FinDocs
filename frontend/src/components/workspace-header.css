@@ -1,0 +1,32 @@
+.workspace-header {
+  position: relative;
+  flex-wrap: wrap;
+}
+
+.workspace-header .brand,
+.workspace-header .nav-tab {
+  text-decoration: none;
+}
+
+.workspace-header .nav-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.workspace-header .library-signout {
+  margin-left: auto;
+}
+
+.workspace-header-error {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+  color: var(--fd-status-error);
+}
+
+@media (max-width: 700px) {
+  .workspace-header {
+    gap: 12px;
+    padding: 12px 16px;
+  }
+}

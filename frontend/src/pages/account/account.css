@@ -1,0 +1,132 @@
+.account-main {
+  width: min(1200px, calc(100% - 48px));
+  margin: 28px auto;
+  color: var(--color-text, #123f53);
+}
+.account-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+.account-card {
+  background: white;
+  border: 1px solid #d5eaf2;
+  border-radius: 20px;
+  padding: 24px;
+  min-width: 0;
+}
+.account-card h2 {
+  margin: 0 0 20px;
+  font-size: 21px;
+}
+.account-card p {
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.account-card fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.account-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 18px;
+}
+.account-field input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #d5eaf2;
+  border-radius: 10px;
+  padding: 12px;
+  font: inherit;
+  color: inherit;
+  min-width: 0;
+}
+.account-field input:read-only {
+  background: #f4f9fb;
+}
+.account-field input:focus-visible {
+  outline: 2px solid #0086a1;
+  outline-offset: 2px;
+}
+.account-password {
+  display: flex;
+  gap: 8px;
+}
+.account-password input {
+  flex: 1;
+}
+.account-password button {
+  flex-shrink: 0;
+}
+.account-field small {
+  color: #638697;
+}
+.account-sessions {
+  grid-column: 1 / -1;
+}
+.account-sessions ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.account-sessions li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+  padding: 18px 0;
+  border-top: 1px solid #d5eaf2;
+}
+.account-sessions li p {
+  margin: 4px 0;
+  font-size: 14px;
+}
+.account-session-actions {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 20px;
+}
+.account-error {
+  padding: 12px 16px;
+  color: #a43828;
+  background: #fff5f1;
+  border-radius: 12px;
+  margin-bottom: 18px;
+}
+.account-notice {
+  padding: 12px 16px;
+  background: #e8f6f1;
+  border-radius: 12px;
+}
+.account-recovery {
+  max-width: 540px;
+  margin: 48px auto;
+  padding: 28px;
+  background: white;
+  border: 1px solid #d5eaf2;
+  border-radius: 20px;
+}
+.fd-auth-session-ended {
+  font-size: 14px;
+  color: #946113;
+}
+@media (max-width: 760px) {
+  .account-grid {
+    grid-template-columns: 1fr;
+  }
+  .account-main {
+    width: calc(100% - 24px);
+  }
+  .account-sessions li {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .account-password {
+    flex-wrap: wrap;
+  }
+}

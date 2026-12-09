@@ -1,0 +1,51 @@
+.chat-scope .search-scope-button {
+  width: 260px;
+  max-width: 100%;
+}
+
+.chat-scope-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.chat-scope-search .search-scope-search {
+  min-width: 0;
+  margin: 0;
+}
+
+.chat-scope-search button {
+  min-height: 38px;
+  padding: 8px 10px;
+}
+
+/* Прокручивается только список: «Все» и поиск остаются на месте. */
+.chat-scope .search-scope-files {
+  max-height: min(280px, 35dvh);
+  scrollbar-width: none;
+}
+
+.chat-scope .search-scope-files::-webkit-scrollbar {
+  display: none;
+}
+
+.chat-scope-clear {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fd-accent);
+}
+
+/* Предупреждение остаётся в потоке страницы, независимо от выпадающего списка. */
+.chat-scope-warning {
+  max-width: 420px;
+  color: #a43828;
+  font-size: 14px;
+}
+.chat-scope-warning p {
+  margin: 8px 0;
+}

@@ -1,3 +1,6 @@
+import adjustmentsHorizontal from "../assets/icons/adjustments-horizontal.svg";
+import sidebarCollapse from "../assets/icons/layout-sidebar-left-collapse.svg";
+import sidebarExpand from "../assets/icons/layout-sidebar-left-expand.svg";
 import type { CSSProperties } from "react";
 
 import messageDots from "../assets/icons/message-dots.svg";
@@ -19,6 +22,9 @@ import fileDescription from "../assets/icons/file-description.svg";
 // Vite импортирует SVG как URL отдельных файлов. Контуры не дублируются в JSX.
 // Реестр ограничивает name доступными иконками и проверяется TypeScript.
 const iconSources = {
+  "adjustments-horizontal": adjustmentsHorizontal,
+  "sidebar-collapse": sidebarCollapse,
+  "sidebar-expand": sidebarExpand,
   "message-dots": messageDots,
   files,
   plus,
