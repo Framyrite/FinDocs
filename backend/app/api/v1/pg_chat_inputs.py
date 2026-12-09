@@ -31,6 +31,13 @@ class FoldersScope(Input):
     folder_ids: list[UUID] = Field(min_length=1, max_length=20)
     include_subfolders: StrictBool
 
+    @model_validator(mode="before")
+    @classmethod
+    def reject_empty_folders(cls, value):
+        if isinstance(value, dict) and value.get("folder_ids") in (None, []):
+            raise PydanticCustomError("scope_empty", "Выбери хотя бы одну папку.")
+        return value
+
 
 ScopeInput = Annotated[WorkspaceScope | DocumentsScope | FoldersScope, Field(discriminator="type")]
 

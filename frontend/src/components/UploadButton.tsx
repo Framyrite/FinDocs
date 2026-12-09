@@ -1,3 +1,4 @@
+import { formatFileSize } from "../utils/format-file-size";
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Icon } from "./Icon";
@@ -28,14 +29,6 @@ const stateLabels: Record<UploadState, string> = {
   invalid: "Файл не подходит",
   failed: "Не удалось отправить",
 };
-
-function formatSize(bytes: number) {
-  if (bytes === 0) return "0 Б";
-  if (bytes < 1024 * 1024) return `${Math.ceil(bytes / 1024)} КБ`;
-  return `${(bytes / (1024 * 1024)).toLocaleString("ru-RU", {
-    maximumFractionDigits: 1,
-  })} МБ`;
-}
 
 export function UploadButton({
   onUpload,
@@ -224,7 +217,7 @@ export function UploadButton({
             </div>
 
             <p id={descriptionId} className="upload-description">
-              Выберите один или несколько файлов TXT. До 10 МБ на каждый файл.
+              Выберите один или несколько файлов TXT. До 10 МиБ на каждый файл.
               Повторный выбор добавляет файлы к списку.
             </p>
 
@@ -256,7 +249,7 @@ export function UploadButton({
                   ? "Добавить файлы"
                   : "Выбрать файлы на компьютере"}
               </span>
-              <span>TXT · до 10 МБ на файл</span>
+              <span>TXT · до 10 МиБ на файл</span>
             </button>
 
             {items.length > 0 && (
@@ -268,7 +261,7 @@ export function UploadButton({
                         {item.file.name}
                       </span>
                       <span className="upload-file-size">
-                        {formatSize(item.file.size)}
+                        {formatFileSize(item.file.size)}
                       </span>
                       {item.state !== "invalid" && (
                         <span

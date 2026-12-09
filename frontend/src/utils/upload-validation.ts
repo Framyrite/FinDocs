@@ -12,7 +12,7 @@ export function getUploadFileError(file: File): string | null {
   }
 
   if (file.size > MAX_TXT_SIZE_BYTES) {
-    return "Размер файла превышает 10 МБ.";
+    return "Размер файла превышает 10 МиБ.";
   }
 
   return null;

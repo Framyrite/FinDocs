@@ -255,6 +255,7 @@ class MemoryChats:
                         "id": user_id,
                         "seq": seq,
                         "role": "user",
+                        "client_message_id": key,
                         "content": request.question,
                         "scope": request.scope.json_value(),
                         "use_history": body.use_history,

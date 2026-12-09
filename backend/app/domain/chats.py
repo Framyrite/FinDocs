@@ -152,6 +152,7 @@ class MessageView:
     created_at: datetime
     updated_at: datetime
     scope: Mapping[str, Any] | None = None
+    client_message_id: UUID | None = None
     use_history: bool | None = None
     reply_to_id: UUID | None = None
     generation_status: GenerationStatus | None = None

@@ -88,7 +88,7 @@ describe("UploadButton", () => {
       new File([new Uint8Array(10 * 1024 * 1024 + 1)], "large.txt"),
     );
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "Размер файла превышает 10 МБ.",
+      "Размер файла превышает 10 МиБ.",
     );
     expect(
       screen.getByRole("button", { name: "Загрузить", exact: true }),

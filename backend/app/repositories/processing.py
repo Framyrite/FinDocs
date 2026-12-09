@@ -73,6 +73,18 @@ class PgProcessingRepository:
         ).one_or_none()
 
         self._verify_lease(lease)
+        if (
+            doc_row is None
+            and self._conn.execute(
+                text(
+                    "SELECT cancel_requested AND NOT EXISTS "
+                    "(SELECT 1 FROM findocs.workspaces WHERE id = :ws) "
+                    "FROM findocs.jobs WHERE id = :jid"
+                ),
+                {"ws": lease.workspace_id, "jid": lease.job_id},
+            ).scalar_one()
+        ):
+            raise LeaseLost("workspace_purged")
 
         if doc_row is not None:
             if lease.workspace_id is not None and lease.workspace_id != doc_row.workspace_id:
@@ -245,18 +257,6 @@ class PgProcessingRepository:
                 chunk_params,
             )
 
-            if doc_row.active_run_id is not None:
-                self._conn.execute(
-                    text(
-                        """
-                        UPDATE findocs.processing_runs
-                        SET status = 'superseded', superseded_at = :now
-                        WHERE id = :old_run_id
-                        """
-                    ),
-                    {"old_run_id": doc_row.active_run_id, "now": now},
-                )
-
             warnings_json = json.dumps(
                 [{"code": w.code, "pages": list(w.pages)} for w in run.result.warnings]
             )
@@ -284,6 +284,18 @@ class PgProcessingRepository:
                     "doc_id": doc_id,
                 },
             )
+
+            if doc_row.active_run_id is not None:
+                self._conn.execute(
+                    text(
+                        """
+                        UPDATE findocs.processing_runs
+                        SET status = 'superseded', superseded_at = :now
+                        WHERE id = :old_run_id
+                        """
+                    ),
+                    {"old_run_id": doc_row.active_run_id, "now": now},
+                )
 
             self._conn.execute(
                 text(

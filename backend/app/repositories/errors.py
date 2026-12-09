@@ -9,6 +9,7 @@ from app.domain.exceptions import (
     DeleteForbidden,
     IntegrityViolation,
     NotFound,
+    QuotaExceeded,
     StorageLayerError,
     StorageUnavailable,
 )
@@ -43,6 +44,9 @@ def translate_db_error(exc: DBAPIError) -> NoReturn:
         raise DeleteForbidden(
             "not_uploader", "Удалять документ может только автор или owner."
         ) from exc
+
+    if constraint == "workspace_members_max_100_per_user":
+        raise QuotaExceeded("workspace_limit_reached", limit=100, used=100) from exc
 
     if constraint and constraint in CONSTRAINT_MAP:
         err_cls, code = CONSTRAINT_MAP[constraint]

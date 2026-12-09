@@ -24,6 +24,11 @@ pytestmark = pytest.mark.skipif(
 
 READ_OPERATIONS = (
     "getWorkspace",
+    "listMembers",
+    "listInvitations",
+    "listFolders",
+    "getDocumentPreview",
+    "listPreviewBlocks",
     "listDocuments",
     "getDocument",
     "downloadOriginal",
@@ -108,6 +113,11 @@ def resources(tmp_path_factory):
             source = messages + f"/{message['id']}/sources/{message['sources'][0]['id']}"
             paths = {
                 "getWorkspace": workspace,
+                "listMembers": workspace + "/members",
+                "listInvitations": workspace + "/invitations",
+                "listFolders": workspace + "/folders",
+                "getDocumentPreview": doc + "/preview",
+                "listPreviewBlocks": doc + "/preview/blocks",
                 "listDocuments": workspace + "/documents",
                 "getDocument": doc,
                 "downloadOriginal": doc + "/original",
@@ -288,3 +298,110 @@ def test_pg_history_limit_one_keeps_only_most_recent_pair(resources):
     assert not adapter.requests[0].history
     assert len(adapter.requests[1].history) == len(adapter.requests[2].history) == 1
     assert adapter.requests[2].history[0].question == questions[1]
+
+
+def test_folder_scope_search_respects_subfolders_and_idempotency(resources):
+    from app.api.v1.auth import CSRF_COOKIE
+
+    _, owner, _, _, paths, settings, _ = resources
+    workspace = paths["getWorkspace"]
+    headers = {"origin": "http://localhost:5173", "x-csrf-token": owner.cookies[CSRF_COOKIE]}
+    parent = owner.post(workspace + "/folders", headers=headers, json={"name": "Parent"})
+    assert parent.status_code == 201, parent.text
+    child = owner.post(
+        workspace + "/folders",
+        headers=headers,
+        json={
+            "name": "Child",
+            "parent_id": parent.json()["id"],
+        },
+    )
+    assert child.status_code == 201, child.text
+    document = owner.post(
+        workspace + "/documents",
+        headers=headers,
+        data={"folder_id": child.json()["id"]},
+        files={"file": ("nested.txt", "Ставка налога составляет 7%.".encode())},
+    )
+    assert document.status_code == 202, document.text
+    engine = create_db_engine(WORKER_DSN)
+    worker = Worker(UnitOfWorkFactory(engine, engine), LocalBlobStorage(settings.blob_dir))
+    try:
+        url = workspace + "/documents/" + document.json()["id"]
+        for _ in range(50):
+            worker.run_one()
+            if owner.get(url).json()["status"] == "ready":
+                break
+        assert owner.get(url).json()["status"] == "ready"
+        chat = owner.post(workspace + "/chats", headers=headers, json={})
+        assert chat.status_code == 201, chat.text
+        messages = workspace + "/chats/" + chat.json()["id"] + "/messages"
+        scope = {
+            "type": "folders",
+            "folder_ids": [parent.json()["id"]],
+            "include_subfolders": False,
+        }
+        question = {
+            "client_message_id": str(uuid4()),
+            "question": "Какова ставка налога?",
+            "scope": scope,
+            "use_history": False,
+        }
+        empty = owner.post(messages, headers=headers, json=question)
+        assert empty.status_code == 409, empty.text
+        assert empty.json()["error"]["code"] == "no_ready_documents"
+        question["scope"] = scope | {"include_subfolders": True}
+        answer = owner.post(messages, headers=headers, json=question)
+        assert answer.status_code == 201, answer.text
+        assert (
+            answer.json()["assistant_message"]["sources"][0]["document_id"] == document.json()["id"]
+        )
+        replay = owner.post(messages, headers=headers, json=question)
+        assert replay.status_code == 200
+        changed = owner.post(messages, headers=headers, json=question | {"scope": scope})
+        assert changed.status_code == 422
+        assert changed.json()["error"]["code"] == "idempotency_mismatch"
+        empty_folders = owner.post(
+            messages,
+            headers=headers,
+            json=question
+            | {
+                "client_message_id": str(uuid4()),
+                "scope": {"type": "folders", "folder_ids": [], "include_subfolders": True},
+            },
+        )
+        assert empty_folders.status_code == 422
+        assert empty_folders.json()["error"]["code"] == "scope_empty"
+        invalid = owner.post(
+            messages,
+            headers=headers,
+            json=question
+            | {
+                "client_message_id": str(uuid4()),
+                "scope": {
+                    "type": "folders",
+                    "folder_ids": [str(uuid4())],
+                    "include_subfolders": True,
+                },
+            },
+        )
+        assert invalid.status_code == 422
+        assert invalid.json()["error"]["code"] == "scope_invalid"
+    finally:
+        engine.dispose()
+
+
+def test_pdf_upload_above_alpha_limit_is_accepted(resources):
+    from app.api.v1.auth import CSRF_COOKIE
+
+    _, owner, _, _, paths, _, _ = resources
+    headers = {"origin": "http://localhost:5173", "x-csrf-token": owner.cookies[CSRF_COOKIE]}
+    # The worker validates the PDF later; here the test covers the upload limit only.
+    data = b"%PDF-1.7\n" + b"x" * (12 * 1024**2)
+    response = owner.post(
+        paths["listDocuments"], headers=headers, files={"file": ("large.pdf", data)}
+    )
+    assert response.status_code == 202, response.text
+    assert response.json()["format"] == "pdf"
+    deleted = owner.delete(paths["listDocuments"] + "/" + response.json()["id"], headers=headers)
+    assert deleted.status_code == 204

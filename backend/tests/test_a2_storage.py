@@ -97,6 +97,22 @@ def test_blob_key_and_local_storage(tmp_path: Path) -> None:
     with storage.open_range(orig, 6, 11) as f:
         assert f.read() == b"world"
 
+    # Диапазон ограничивает каждое чтение и освобождает дескриптор при выходе.
+    with storage.open_range(orig, 1, 5) as ranged:
+        assert ranged.read(2) == b"el"
+        assert ranged.read(100) == b"lo"
+        assert ranged.read() == b""
+    assert ranged.closed
+    with pytest.raises(ValueError):
+        ranged.read()
+    with storage.open_range(orig, 0, 0) as empty:
+        assert empty.read() == b""
+    with storage.open_range(orig, 9, 100) as tail:
+        assert tail.read() == b"ld"
+    for start, end in [(-1, 1), (2, 1)]:
+        with pytest.raises(ValueError):
+            storage.open_range(orig, start, end)
+
     oversized = BlobKey(ws_id, uuid4(), "original")
     with pytest.raises(BlobTooLarge), storage.open_writer(oversized, max_bytes=5) as w:
         w.write(b"123456")
@@ -275,6 +291,10 @@ def test_documents_quotas_versioning_and_processing(
     assert outcome.value == "published"
     with uow_factory.begin(uid) as uow:
         assert uow.documents.get(ctx, doc_id).version == 3
+        preview = uow.preview.metadata(ctx, doc_id)
+        assert preview["run_id"] == run_id and preview["block_count"] == 1
+        blocks, cursor = uow.preview.blocks(ctx, doc_id)
+        assert len(blocks) == 1 and blocks[0]["text"] == raw_text and cursor is None
 
     # Повторная обработка сохраняет готовую версию документа, но меняет её состояние.
     for failure in ("worker", "reaper"):
@@ -599,3 +619,46 @@ def test_filename_case_insensitive_sort_and_delete_vs_publish_race(
         f_pub = pool.submit(_do_publish)
         assert f_del.result() == "deleted"
         assert f_pub.result() in ("published", "document_gone")
+
+
+def test_failed_directory_sync_leaves_recoverable_pending_blob(
+    uow_factory: UnitOfWorkFactory, tmp_path: Path, monkeypatch
+) -> None:
+    import errno
+
+    from app.repositories.gc import BlobGarbageCollector
+
+    storage = LocalBlobStorage(tmp_path)
+    workspace, document = uuid4(), uuid4()
+    key = BlobKey(workspace, document, "original")
+    with uow_factory.begin_service() as uow:
+        uow.blobs.reserve(uow, key, workspace, timedelta(hours=1))
+        uow.commit()
+
+    def fail(_directory):
+        raise PermissionError(errno.EACCES, "test")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "_fsync_dir", fail)
+        with pytest.raises(StorageUnavailable), storage.open_writer(key, 1024) as writer:
+            writer.write(b"test")
+            writer.finish()
+    assert (tmp_path / key.path()).exists()
+    with uow_factory.begin_service() as uow:
+        assert (
+            uow.conn.execute(
+                text("SELECT state FROM findocs.blob_objects WHERE storage_key=:key"),
+                {"key": key.path()},
+            ).scalar_one()
+            == "pending"
+        )
+        uow.conn.execute(
+            text(
+                "UPDATE findocs.blob_objects SET not_before=now()-interval '1 second' "
+                "WHERE storage_key=:key"
+            ),
+            {"key": key.path()},
+        )
+        uow.commit()
+    BlobGarbageCollector().cleanup_batch(uow_factory, storage)
+    assert not (tmp_path / key.path()).exists()

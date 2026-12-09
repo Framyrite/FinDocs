@@ -19,6 +19,7 @@ from app.domain.chats import (
     ChatRecord,
     CompleteOutcome,
     DocumentsScope,
+    FoldersScope,
     GenerationOutput,
     NewSource,
     StoredExchange,
@@ -79,11 +80,12 @@ async def ask_question(
             details={"max_length": 2000} if exc.code == "question_too_long" else None,
         ) from exc
 
-    repo_scope = (
-        WorkspaceScope()
-        if normalized.scope.type == "workspace"
-        else DocumentsScope(normalized.scope.document_ids)
-    )
+    if normalized.scope.type == "workspace":
+        repo_scope = WorkspaceScope()
+    elif normalized.scope.type == "folders":
+        repo_scope = FoldersScope(normalized.scope.folder_ids, normalized.scope.include_subfolders)
+    else:
+        repo_scope = DocumentsScope(normalized.scope.document_ids)
     key, fingerprint = command.client_message_id, normalized.fingerprint()
 
     def package(uow, ctx, exchange, replayed):
@@ -91,7 +93,7 @@ async def ask_question(
 
     def begin():
         with factory.begin(user) as uow:
-            ctx = require_workspace(uow, user, workspace_id)
+            ctx = require_workspace(uow, user, workspace_id, action="chat.ask")
             uow.chats.lock_for_replay(ctx, chat_id)
             chat = uow.chats.get_chat(uow, ctx, chat_id)
             previous = uow.chats.find_by_client_id(uow, ctx, chat_id, key)

@@ -346,7 +346,9 @@ it("сохраняет оригинал через безопасный обра
 
 it("404 при скачивании убирает недоступный документ, не сохраняя файл", async () => {
   vi.mocked(documentsApi.getOriginal).mockRejectedValue(
-    new ApiRequestError(404, "document_not_found", "Документ недоступен."),
+    new ApiRequestError(404, "Документ недоступен.", undefined, {
+      code: "document_not_found",
+    }),
   );
 
   mount();
@@ -445,4 +447,47 @@ it("потеря сессии скрывает приватные докумен
   );
 
   expect(signal?.aborted).toBe(true);
+});
+
+it("blob_not_found оставляет документ в библиотеке и позволяет удалить его", async () => {
+  vi.mocked(documentsApi.getOriginal).mockRejectedValue(
+    new ApiRequestError(
+      404,
+      "Оригинал файла отсутствует.",
+      "Оригинал файла отсутствует.",
+      {
+        code: "blob_not_found",
+      },
+    ),
+  );
+  vi.mocked(documentsApi.deleteDocument).mockResolvedValue();
+  mount();
+  await loaded();
+
+  await userEvent.click(
+    screen.getByRole("button", { name: document.filename }),
+  );
+  await screen.findByText("Оригинал файла отсутствует.");
+  expect(screen.getByRole("button", { name: document.filename })).toBeEnabled();
+  expect(
+    screen.queryByText("Документ уже удалён или больше недоступен."),
+  ).not.toBeInTheDocument();
+  expect(saveFile).not.toHaveBeenCalled();
+
+  await userEvent.click(
+    screen.getByRole("button", { name: `Удалить ${document.filename}` }),
+  );
+  vi.mocked(documentsApi.listDocuments).mockResolvedValue(page([]));
+  await userEvent.click(
+    within(screen.getByRole("dialog", { name: "Удалить документ?" })).getByRole(
+      "button",
+      { name: "Удалить", exact: true },
+    ),
+  );
+  await screen.findByText("Здесь будут ваши документы");
+  expect(documentsApi.deleteDocument).toHaveBeenCalledWith(
+    workspaceFixture.id,
+    document.id,
+    expect.any(AbortSignal),
+  );
 });

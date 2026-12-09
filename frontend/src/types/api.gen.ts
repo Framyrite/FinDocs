@@ -1105,6 +1105,7 @@ export interface components {
     /** @enum {string} */
     AnswerStatus: "answered" | "partial" | "insufficient_info";
     UserMessage: {
+      client_message_id: components["schemas"]["Uuid"];
       id: components["schemas"]["Uuid"];
       seq: number;
       /**
@@ -1294,7 +1295,7 @@ export interface components {
       run_id: components["schemas"]["Uuid"];
       /** @enum {string} */
       run_status: "active" | "superseded";
-      /** @description pdf_original — отрисовка оригинала во frontend (только PDF и только для активного run); text — извлечённый текст по блокам (все форматы) */
+      /** @description pdf_original — отрисовка неизменяемого оригинала PDF для активного или доступного superseded run; text — извлечённый текст выбранного run по блокам (все форматы) */
       modes: ("pdf_original" | "text")[];
       page_count: number | null;
       block_count: number;
@@ -1705,6 +1706,7 @@ export interface operations {
       401: components["responses"]["Unauthenticated"];
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
+      413: components["responses"]["PayloadTooLarge"];
     };
   };
   changePassword: {
@@ -1817,6 +1819,7 @@ export interface operations {
       401: components["responses"]["Unauthenticated"];
       403: components["responses"]["Forbidden"];
       409: components["responses"]["Conflict"];
+      413: components["responses"]["PayloadTooLarge"];
     };
   };
   updateMe: {
@@ -1896,6 +1899,8 @@ export interface operations {
       401: components["responses"]["Unauthenticated"];
       403: components["responses"]["Forbidden"];
       409: components["responses"]["Conflict"];
+      413: components["responses"]["PayloadTooLarge"];
+      415: components["responses"]["UnsupportedMedia"];
       422: components["responses"]["Validation"];
     };
   };
@@ -1951,6 +1956,7 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
+      413: components["responses"]["PayloadTooLarge"];
       422: components["responses"]["Validation"];
     };
   };
@@ -1982,6 +1988,8 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
+      413: components["responses"]["PayloadTooLarge"];
+      415: components["responses"]["UnsupportedMedia"];
       422: components["responses"]["Validation"];
     };
   };
@@ -2001,6 +2009,8 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
+      413: components["responses"]["PayloadTooLarge"];
+      415: components["responses"]["UnsupportedMedia"];
     };
   };
   unarchiveWorkspace: {
@@ -2019,6 +2029,8 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
+      413: components["responses"]["PayloadTooLarge"];
+      415: components["responses"]["UnsupportedMedia"];
     };
   };
   restoreWorkspace: {
@@ -2036,6 +2048,8 @@ export interface operations {
       401: components["responses"]["Unauthenticated"];
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
+      413: components["responses"]["PayloadTooLarge"];
+      415: components["responses"]["UnsupportedMedia"];
     };
   };
   transferOwnership: {
@@ -2058,6 +2072,8 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
+      413: components["responses"]["PayloadTooLarge"];
+      415: components["responses"]["UnsupportedMedia"];
     };
   };
   listMembers: {
@@ -2109,6 +2125,7 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
+      413: components["responses"]["PayloadTooLarge"];
     };
   };
   changeMemberRole: {
@@ -2140,6 +2157,8 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
+      413: components["responses"]["PayloadTooLarge"];
+      415: components["responses"]["UnsupportedMedia"];
       422: components["responses"]["Validation"];
     };
   };
@@ -2165,6 +2184,8 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
+      413: components["responses"]["PayloadTooLarge"];
+      415: components["responses"]["UnsupportedMedia"];
     };
   };
   listInvitations: {
@@ -2222,6 +2243,8 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
+      413: components["responses"]["PayloadTooLarge"];
+      415: components["responses"]["UnsupportedMedia"];
       422: components["responses"]["Validation"];
     };
   };
@@ -2247,6 +2270,7 @@ export interface operations {
       401: components["responses"]["Unauthenticated"];
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
+      413: components["responses"]["PayloadTooLarge"];
     };
   };
   lookupInvitation: {
@@ -2270,6 +2294,8 @@ export interface operations {
       401: components["responses"]["Unauthenticated"];
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
+      413: components["responses"]["PayloadTooLarge"];
+      415: components["responses"]["UnsupportedMedia"];
       429: components["responses"]["TooManyRequests"];
     };
   };
@@ -2295,6 +2321,8 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
+      413: components["responses"]["PayloadTooLarge"];
+      415: components["responses"]["UnsupportedMedia"];
       429: components["responses"]["TooManyRequests"];
     };
   };
@@ -2352,6 +2380,8 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
+      413: components["responses"]["PayloadTooLarge"];
+      415: components["responses"]["UnsupportedMedia"];
       422: components["responses"]["Validation"];
     };
   };
@@ -2378,6 +2408,7 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
+      413: components["responses"]["PayloadTooLarge"];
     };
   };
   updateFolder: {
@@ -2409,6 +2440,8 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
+      413: components["responses"]["PayloadTooLarge"];
+      415: components["responses"]["UnsupportedMedia"];
       422: components["responses"]["Validation"];
     };
   };
@@ -2538,6 +2571,7 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
+      413: components["responses"]["PayloadTooLarge"];
     };
   };
   updateDocument: {
@@ -2569,6 +2603,8 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
+      413: components["responses"]["PayloadTooLarge"];
+      415: components["responses"]["UnsupportedMedia"];
       422: components["responses"]["Validation"];
     };
   };
@@ -2597,6 +2633,8 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
+      413: components["responses"]["PayloadTooLarge"];
+      415: components["responses"]["UnsupportedMedia"];
     };
   };
   downloadOriginal: {
@@ -2810,6 +2848,7 @@ export interface operations {
       401: components["responses"]["Unauthenticated"];
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
+      413: components["responses"]["PayloadTooLarge"];
     };
   };
   updateChat: {

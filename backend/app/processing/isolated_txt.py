@@ -15,7 +15,8 @@ def apply_linux_limits() -> None:
     import resource
 
     resource.setrlimit(resource.RLIMIT_AS, (1024**3, 1024**3))
-    resource.setrlimit(resource.RLIMIT_CPU, (35, 40))
+    seconds = {"pdf": 180, "docx": 60}.get(sys.argv[2] if len(sys.argv) > 2 else "txt", 40)
+    resource.setrlimit(resource.RLIMIT_CPU, (seconds - 5, seconds))
     resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
     resource.setrlimit(resource.RLIMIT_FSIZE, (64 * 1024 * 1024, 64 * 1024 * 1024))
 
@@ -28,9 +29,14 @@ def parse_input():
         InvalidTxtEncodingError,
         process_txt_v2,
     )
+    from app.processing.office import OfficeDocumentError, process_docx, process_pdf
 
+    fmt = sys.argv[2] if len(sys.argv) > 2 else "txt"
+    parser = {"txt": process_txt_v2, "pdf": process_pdf, "docx": process_docx}[fmt]
     try:
-        result = process_txt_v2(sys.stdin.buffer.read(), UUID(sys.argv[1]))
+        result = parser(sys.stdin.buffer.read(), UUID(sys.argv[1]))
+    except OfficeDocumentError as exc:
+        json.dump({"document_error": exc.code}, sys.stdout)
     except (
         InvalidTxtEncodingError,
         InvalidTxtContentError,

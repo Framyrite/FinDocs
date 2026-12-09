@@ -1,0 +1,59 @@
+name: Alembic Migrator Role
+
+on:
+  push:
+    branches: [main]
+    paths: ['backend/**', 'docs/mvp2.0/sql/**', 'database/**', '.github/workflows/alembic-migrator.yml']
+  pull_request:
+    branches: [main]
+    paths: ['backend/**', 'docs/mvp2.0/sql/**', 'database/**', '.github/workflows/alembic-migrator.yml']
+
+jobs:
+  migrator-cycle:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.0-pg16@sha256:a132765ec351c65111b5b675928a3a0515a466a40f97277329db8b8209ad8bc9
+        env:
+          POSTGRES_PASSWORD: sqlcheck
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+          python -m pip install -r backend/requirements-dev.txt
+      - name: Verify upgrade and downgrade as findocs_migrator
+        working-directory: backend
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGUSER: postgres
+          PGPASSWORD: sqlcheck
+          FINDOCS_DATABASE_URL: postgresql+psycopg://findocs_migrator:findocs_migrator_dev@127.0.0.1:5432/findocs
+        run: |
+          psql -v ON_ERROR_STOP=1 -d postgres -c 'CREATE DATABASE findocs'
+          if [ -f ../database/00_bootstrap.sql ]; then
+            bootstrap=../database/00_bootstrap.sql
+          else
+            bootstrap=../docs/mvp2.0/sql/00_bootstrap.sql
+          fi
+          psql -v ON_ERROR_STOP=1 -d findocs -f "$bootstrap"
+          psql -v ON_ERROR_STOP=1 -d findocs -c "ALTER ROLE findocs_migrator WITH PASSWORD 'findocs_migrator_dev'"
+          expected=$(alembic heads | awk 'NR==1 {print $1}')
+          alembic upgrade head
+          alembic current | grep -q "$expected"
+          alembic downgrade base
+          test "$(psql -d findocs -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema='findocs' AND table_name IN ('users', 'chats')")" = '0'
+          alembic upgrade head
+          alembic current | grep -q "$expected"
