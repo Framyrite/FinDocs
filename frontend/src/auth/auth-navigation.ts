@@ -4,7 +4,9 @@ const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const PRIVATE_PATH = new RegExp(`^/w/${UUID}/(?:library|chats/${UUID})$`);
 
 function isPrivatePath(path: string): boolean {
-  return path === path.trim() && PRIVATE_PATH.test(path);
+  return (
+    path === path.trim() && (path === "/account" || PRIVATE_PATH.test(path))
+  );
 }
 
 export function getPersonalLibraryPath(workspaceId: string): string {
@@ -30,7 +32,7 @@ export function getSafeReturnPath(
   if (
     typeof candidate === "string" &&
     isPrivatePath(candidate) &&
-    candidate.startsWith(prefix)
+    (candidate === "/account" || candidate.startsWith(prefix))
   ) {
     return candidate;
   }

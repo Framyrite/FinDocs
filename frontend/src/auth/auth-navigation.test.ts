@@ -16,10 +16,13 @@ describe("Возврат после входа", () => {
     expect(getPersonalLibraryPath(workspaceId)).toBe(library);
   });
 
-  it.each([library, chat])("сохраняет известный приватный путь %s", (path) => {
-    expect(getLoginReturnState(path)).toEqual({ returnTo: path });
-    expect(getSafeReturnPath(path, workspaceId)).toBe(path);
-  });
+  it.each([library, chat, "/account"])(
+    "сохраняет известный приватный путь %s",
+    (path) => {
+      expect(getLoginReturnState(path)).toEqual({ returnTo: path });
+      expect(getSafeReturnPath(path, workspaceId)).toBe(path);
+    },
+  );
 
   it("после входа отбрасывает путь другого workspace", () => {
     const path = `/w/${otherWorkspaceId}/chats/${chatId}`;
@@ -37,7 +40,9 @@ describe("Возврат после входа", () => {
     "/login",
     "/register",
     "/set-password#token=secret",
-    "/account",
+    "/account?email=private",
+    "/account#token=secret",
+    "/account/",
     `${library}?question=private`,
     `${chat}#token=secret`,
     `/w/${workspaceId}/library/../chats/${chatId}`,

@@ -1,3 +1,9 @@
+import {
+  PASSWORD_MIN_LENGTH,
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_HINT,
+  weakPasswordMessages,
+} from "../../auth/password-policy";
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { LoginRequest, RegisterRequest } from "../../types/api-v1";
@@ -15,13 +21,6 @@ interface AuthEntryProps {
   onLogin: (data: LoginRequest) => Promise<void>;
   onRegister: (data: RegisterRequest) => Promise<void>;
 }
-
-const weakPasswordMessages: Record<string, string> = {
-  too_short: "Пароль должен содержать не менее 15 символов.",
-  too_long: "Пароль должен содержать не более 128 символов.",
-  compromised: "Выберите менее распространённый пароль.",
-  contains_personal_data: "Пароль не должен содержать имя или email.",
-};
 
 // Читаем DOM только в обработчиках: автозаполнение может не вызвать onChange.
 function readFormValues(
@@ -121,7 +120,7 @@ function AuthField({
         id={feedbackId}
         className={`fd-auth-field-feedback${message ? " fd-auth-field-feedback--error" : ""}`}
       >
-        {message || (isPassword && register ? "От 15 до 128 символов" : "")}
+        {message || (isPassword && register ? PASSWORD_HINT : "")}
       </p>
     </div>
   );
@@ -245,9 +244,9 @@ export function AuthEntry({
 
     if (!length) {
       errors.password = "Введите пароль.";
-    } else if (register && length < 15) {
+    } else if (register && length < PASSWORD_MIN_LENGTH) {
       errors.password = weakPasswordMessages.too_short;
-    } else if (length > 128) {
+    } else if (length > PASSWORD_MAX_LENGTH) {
       errors.password = weakPasswordMessages.too_long;
     }
 

@@ -254,6 +254,15 @@ export async function request<T>(
 }
 
 // Только полное скачивание: частичный ответ 206 нельзя сохранять как оригинал.
+// Для операций без тела принимаем только контрактный HTTP 204.
+export async function requestEmpty(
+  endpoint: string,
+  options: RequestInit = {},
+): Promise<void> {
+  const response = await requestResponse(endpoint, options);
+  if (response.status !== 204) throw new ApiResponseError(response.status);
+}
+
 export async function requestFile(
   endpoint: string,
   options: RequestInit = {},

@@ -194,3 +194,89 @@ describe("Mock авторизации v1", () => {
     expect(response.status).toBe(401);
   });
 });
+
+describe("Mock аккаунта Alpha", () => {
+  async function account() {
+    const mock = createAuthMock();
+    await mock("/v1/auth/login", post(credentials));
+    const options = (body?: unknown, method = "POST") => ({
+      method,
+      headers: { [CSRF_HEADER_NAME]: readCsrfToken()! },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    return { mock, options };
+  }
+  it("обновляет профиль и возвращает текущую сессию", async () => {
+    const { mock, options } = await account();
+    const user = await (
+      await mock(
+        "/v1/users/me",
+        options({ display_name: "Новое имя" }, "PATCH"),
+      )
+    ).json();
+    expect(user.display_name).toBe("Новое имя");
+    expect((await (await mock("/v1/auth/me")).json()).user.display_name).toBe(
+      "Новое имя",
+    );
+    const list = await (await mock("/v1/auth/sessions")).json();
+    expect(list.items).toHaveLength(1);
+    expect(list.items[0].current).toBe(true);
+  });
+  it("неверный текущий пароль не завершает сессию, успешная смена сохраняет её", async () => {
+    const { mock, options } = await account();
+    const bad = await mock(
+      "/v1/auth/password/change",
+      options({
+        current_password: "bad",
+        new_password: "different safe password",
+      }),
+    );
+    expect((await bad.json()).error.code).toBe("invalid_credentials");
+    expect((await mock("/v1/auth/me")).status).toBe(200);
+    const changed = await mock(
+      "/v1/auth/password/change",
+      options({
+        current_password: MOCK_PASSWORD,
+        new_password: "different safe password",
+      }),
+    );
+    expect(changed.status).toBe(204);
+    expect((await mock("/v1/auth/me")).status).toBe(200);
+    await mock("/v1/auth/logout-all", options());
+    expect((await mock("/v1/auth/login", post(credentials))).status).toBe(401);
+    expect(
+      (
+        await mock(
+          "/v1/auth/login",
+          post({ ...credentials, password: "different safe password" }),
+        )
+      ).status,
+    ).toBe(200);
+  });
+  it("новый код подтверждается паролем и CSRF", async () => {
+    const { mock, options } = await account();
+    expect(
+      (await mock("/v1/auth/recovery-code", post({ password: MOCK_PASSWORD })))
+        .status,
+    ).toBe(403);
+    const response = await mock(
+      "/v1/auth/recovery-code",
+      options({ password: MOCK_PASSWORD }),
+    );
+    expect(isRecoveryCodeResponse(await response.json())).toBe(true);
+    expect((await mock("/v1/auth/me")).status).toBe(200);
+  });
+  it("отзыв текущей сессии очищает mock-авторизацию", async () => {
+    const { mock, options } = await account();
+    const list = await (await mock("/v1/auth/sessions")).json();
+    expect(
+      (
+        await mock(
+          `/v1/auth/sessions/${list.items[0].id}`,
+          options(undefined, "DELETE"),
+        )
+      ).status,
+    ).toBe(204);
+    expect((await mock("/v1/auth/me")).status).toBe(401);
+  });
+});

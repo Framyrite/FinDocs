@@ -1,10 +1,12 @@
+import { RequestDiagnostics } from "../components/ApiProblem";
 import { Navigate, Outlet, useLocation, useParams } from "react-router-dom";
 import { useAuth } from "./auth-context";
 import { getLoginReturnState, getPersonalLibraryPath } from "./auth-navigation";
 import "./AuthGuards.css";
 
 export function RequireAuth() {
-  const { status, error, refreshSession, sessionVersion } = useAuth();
+  const { status, error, errorRequestId, refreshSession, sessionVersion } =
+    useAuth();
   const location = useLocation();
 
   if (status === "checking") {
@@ -21,6 +23,7 @@ export function RequireAuth() {
         <section className="auth-state-card">
           <h1>Не удалось открыть FinDocs</h1>
           <p role="alert">{error}</p>
+          <RequestDiagnostics requestId={errorRequestId} />
 
           <button type="button" onClick={() => void refreshSession()}>
             Повторить

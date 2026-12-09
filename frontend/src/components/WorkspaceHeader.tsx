@@ -19,7 +19,7 @@ export function WorkspaceHeader({
 }: {
   workspaceId: string;
   sessionSignal: AbortSignal;
-  tab: "library" | "chats";
+  tab: "library" | "chats" | "account";
   canRead: boolean;
   canWrite: boolean;
 }) {
@@ -301,6 +301,13 @@ export function WorkspaceHeader({
             </section>
           )}
         </div>
+        <Link
+          to="/account"
+          className={`nav-tab ${tab === "account" ? "nav-tab--active" : ""}`}
+          aria-current={tab === "account" ? "page" : undefined}
+        >
+          Аккаунт
+        </Link>
       </nav>
 
       <button

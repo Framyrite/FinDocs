@@ -1,3 +1,4 @@
+import { RequestDiagnostics } from "../../components/ApiProblem";
 import { useEffect, useRef, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../../auth/auth-context";
@@ -27,8 +28,10 @@ function readReturnTo(state: unknown): unknown {
 export function AuthPage({ mode }: { mode: AuthMode }) {
   const {
     status,
+    sessionEnded,
     session,
     error,
+    errorRequestId,
     getIdentitySignal,
     login,
     register,
@@ -116,6 +119,7 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
         <p role="alert" className="fd-auth-field-feedback--error">
           {error}
         </p>
+        <RequestDiagnostics requestId={errorRequestId} />
 
         <button
           type="button"
@@ -180,6 +184,11 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
 
   return (
     <AuthLayout>
+      {sessionEnded && (
+        <p role="status" className="fd-auth-session-ended">
+          Сессия истекла или была завершена. Войдите снова.
+        </p>
+      )}
       <AuthEntry
         mode={mode}
         onModeChange={switchMode}

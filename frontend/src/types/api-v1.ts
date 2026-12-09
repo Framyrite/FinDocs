@@ -78,3 +78,11 @@ export type MessageCreate = Omit<Schemas["MessageCreate"], "scope"> & {
 
 export type MessageDraft = Omit<MessageCreate, "client_message_id">;
 export type MessageExchange = Schemas["MessageExchange"];
+
+// Аккаунт Alpha: схемы и список сессий без дублирования OpenAPI.
+export type UserPatch = Schemas["UserPatch"];
+export type Session = Schemas["Session"];
+export type PasswordChangeRequest = Schemas["PasswordChangeRequest"];
+export type PasswordConfirm = Schemas["PasswordConfirm"];
+export type SessionList =
+  operations["listSessions"]["responses"][200]["content"]["application/json"];

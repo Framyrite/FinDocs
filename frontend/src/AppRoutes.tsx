@@ -1,3 +1,4 @@
+import { AccountPage } from "./pages/account/AccountPage";
 import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
 import { RequireAuth, RequirePersonalWorkspace } from "./auth/AuthGuards";
 import { AuthLayout } from "./pages/auth/AuthLayout";
@@ -37,6 +38,7 @@ export function AppRoutes() {
       <Route path="/register" element={<AuthPage mode="register" />} />
       <Route path="/set-password" element={<SetPasswordPage />} />
 
+      <Route path="/account" element={<AccountPage />} />
       <Route element={<RequireAuth />}>
         <Route path="/w/:workspaceId" element={<RequirePersonalWorkspace />}>
           <Route path="library" element={<LibraryPage />} />

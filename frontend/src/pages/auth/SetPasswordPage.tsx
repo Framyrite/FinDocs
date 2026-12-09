@@ -1,3 +1,9 @@
+import {
+  PASSWORD_MIN_LENGTH,
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_HINT,
+  weakPasswordMessages as passwordErrors,
+} from "../../auth/password-policy";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
@@ -14,13 +20,6 @@ type Step =
   | { kind: "form"; token: string }
   | { kind: "invalid" }
   | { kind: "recovery"; code: string; ownerSignal: AbortSignal };
-
-const passwordErrors: Record<string, string> = {
-  too_short: "Пароль должен содержать не менее 15 символов.",
-  too_long: "Пароль должен содержать не более 128 символов.",
-  compromised: "Выберите менее распространённый пароль.",
-  contains_personal_data: "Пароль не должен содержать имя или email.",
-};
 
 export function SetPasswordPage() {
   const {
@@ -112,9 +111,9 @@ export function SetPasswordPage() {
 
     const length = Array.from(currentPassword).length;
     const message =
-      length < 15
+      length < PASSWORD_MIN_LENGTH
         ? passwordErrors.too_short
-        : length > 128
+        : length > PASSWORD_MAX_LENGTH
           ? passwordErrors.too_long
           : "";
 
@@ -327,7 +326,7 @@ export function SetPasswordPage() {
               id={`${id}-feedback`}
               className={`fd-auth-field-feedback${fieldError ? " fd-auth-field-feedback--error" : ""}`}
             >
-              {fieldError || "От 15 до 128 символов"}
+              {fieldError || PASSWORD_HINT}
             </p>
           </div>
         </fieldset>

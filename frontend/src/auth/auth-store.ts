@@ -1,3 +1,4 @@
+import { accountApi } from "../api/account";
 import { authApi } from "../api/auth";
 import { USE_MOCK } from "../api/config";
 import {
@@ -12,6 +13,11 @@ import type {
   LoginRequest,
   RegisterRequest,
   TokenPasswordRequest,
+  UserPatch,
+  User,
+  Session,
+  PasswordChangeRequest,
+  PasswordConfirm,
 } from "../types/api-v1";
 
 // Recovery code и CSRF-токен не входят в общее состояние авторизации.
@@ -25,7 +31,9 @@ export type AuthSnapshot = {
   status: "checking" | "anonymous" | "authenticated" | "error";
   session: AuthSession | null;
   error: string | null;
+  errorRequestId: string | null;
   isSubmitting: boolean;
+  sessionEnded: boolean;
   sessionVersion: number;
   sessionSignal: AbortSignal;
 };
@@ -51,7 +59,9 @@ export function createAuthStore() {
     status: "checking",
     session: null,
     error: null,
+    errorRequestId: null,
     isSubmitting: false,
+    sessionEnded: false,
     sessionVersion: 0,
     sessionSignal: privateController.signal,
   };
@@ -88,6 +98,7 @@ export function createAuthStore() {
       status,
       session,
       error,
+      errorRequestId: null,
       sessionVersion: snapshot.sessionVersion + 1,
       sessionSignal: privateController.signal,
     });
@@ -102,7 +113,9 @@ export function createAuthStore() {
 
   function handleSessionExpired() {
     const hadSession = snapshot.status === "authenticated";
+    const hadIdentity = hadSession || confirmedIdentity !== null;
     clearSession();
+    if (hadIdentity) update({ sessionEnded: true });
 
     // Ответ auth/me при перепроверке не рассылаем обратно: иначе вкладки
     // с общей истёкшей cookie запустят бесконечные проверки друг у друга.
@@ -116,6 +129,7 @@ export function createAuthStore() {
       throw new ApiResponseError(200);
     }
 
+    update({ sessionEnded: false });
     // Явно выбираем поля: RegisterResponse не сохранит здесь recovery_code.
     replaceSession("authenticated", {
       user: { ...response.user },
@@ -196,6 +210,10 @@ export function createAuthStore() {
             "Не удалось проверить сессию. Попробуйте ещё раз.",
           ),
         );
+        update({
+          errorRequestId:
+            error instanceof ApiRequestError ? (error.requestId ?? null) : null,
+        });
       }
     } finally {
       if (operation === controller) operation = null;
@@ -233,6 +251,23 @@ export function createAuthStore() {
         scheduleDeferredSync();
       }
     }
+  }
+
+  // Изменяющие операции аккаунта используют тот же механизм отложенной
+  // синхронизации, что и регистрация: одноразовый результат не теряем из-за auth/me.
+  function accountAction<T, R>(
+    request: (signal: AbortSignal) => Promise<T>,
+    accept: (value: T, previous: AuthSession) => R,
+  ): Promise<R> {
+    const previous = snapshot.session;
+    if (snapshot.status !== "authenticated" || !previous)
+      return Promise.reject(new Error("Необходимо войти в аккаунт."));
+    const identity = `${previous.user.id}:${previous.personal_workspace_id}`;
+    return submit(request, (result) => {
+      if (confirmedIdentity !== identity)
+        throw new DOMException("Сессия изменена", "AbortError");
+      return accept(result, previous);
+    });
   }
 
   function stop() {
@@ -317,12 +352,62 @@ export function createAuthStore() {
         },
       ),
 
+    updateProfile: (data: UserPatch) =>
+      accountAction(
+        (signal) => accountApi.updateMe(data, signal),
+        (user: User, previous) => {
+          if (user.id !== previous.user.id) throw new ApiResponseError(200);
+          if (
+            snapshot.status === "authenticated" &&
+            snapshot.session?.user.id === user.id
+          )
+            update({ session: { ...snapshot.session, user: { ...user } } });
+          sessionSync?.publish();
+        },
+      ),
+    changePassword: (data: PasswordChangeRequest) =>
+      accountAction(
+        (signal) => accountApi.changePassword(data, signal),
+        () => {
+          sessionSync?.publish();
+        },
+      ),
+    regenerateRecoveryCode: (data: PasswordConfirm) =>
+      accountAction(
+        (signal) => accountApi.regenerateRecoveryCode(data, signal),
+        (response) => {
+          sessionSync?.publish();
+          return response.recovery_code;
+        },
+      ),
+    revokeSession: (target: Session) =>
+      accountAction(
+        (signal) => accountApi.revokeSession(target.id, signal),
+        () => {
+          if (target.current) {
+            replaceSession("anonymous", null);
+            update({ sessionEnded: false });
+          }
+          sessionSync?.publish();
+        },
+      ),
+    logoutAll: () =>
+      accountAction(
+        (signal) => accountApi.logoutAll(signal),
+        () => {
+          replaceSession("anonymous", null);
+          update({ sessionEnded: false });
+          sessionSync?.publish();
+        },
+      ),
+
     // При сбое logout сессия сохраняется; UI сможет предложить повторить выход.
     logout: () =>
       submit(
         (signal) => authApi.logout(signal),
         () => {
           replaceSession("anonymous", null);
+          update({ sessionEnded: false });
           sessionSync?.publish();
         },
       ),
@@ -332,6 +417,7 @@ export function createAuthStore() {
         (signal) => authApi.setPasswordWithToken(data, signal),
         (response) => {
           replaceSession("anonymous", null);
+          update({ sessionEnded: false });
           sessionSync?.publish();
           return response.recovery_code;
         },
