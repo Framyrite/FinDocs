@@ -226,6 +226,7 @@ stateDiagram-v2
 | ошибка | `failed` | `null` | `""` | `false` | `{code, message}` | `[]` |
 
 - Если ответ в `pending` виден в `GET .../messages` после обрыва связи, клиент повторяет `POST` тем же `client_message_id`. При `409 message_in_progress` он ждёт `retry_after_seconds`.
+- После reload клиент связывает `assistant.reply_to_id` с `user.id`, получая из истории `client_message_id`, `content`, `scope` и `use_history`. При `failed` повторяет исходный запрос без хранения текста на устройстве; изменённые параметры требуют нового ключа. Пара сообщений может пересечь границу страниц — клиент загружает нужную страницу. Если вопрос ещё не сохранён сервером, после reload он недоступен и его нужно ввести заново.
 - `Chat.generating = true`, пока в чате есть ответ в `pending`.
 - В архивный чат и в архивное пространство новый вопрос задать нельзя (`409 chat_archived` / `workspace_archived`). Чтение разрешено.
 

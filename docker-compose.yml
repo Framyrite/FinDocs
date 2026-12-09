@@ -11,7 +11,7 @@ services:
       - "127.0.0.1:${FINDOCS_POSTGRES_PORT:-5432}:5432"
     volumes:
       - findocs_pgdata:/var/lib/postgresql/data
-      - ./docs/mvp2.0/sql/00_bootstrap.sql:/docker-entrypoint-initdb.d/00_bootstrap.sql:ro
+      - ./database/00_bootstrap.sql:/docker-entrypoint-initdb.d/00_bootstrap.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-findocs}"]
       interval: 5s

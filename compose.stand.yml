@@ -1,0 +1,131 @@
+name: findocs-stand
+
+x-backend: &backend
+  image: findocs-stand-backend
+  build:
+    context: .
+    dockerfile: deploy/stand/backend.Dockerfile
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  networks: [private]
+
+x-runtime: &runtime
+  FINDOCS_ENV: stand
+  FINDOCS_AUTH_MODE: accounts
+  FINDOCS_REGISTRATION_MODE: closed
+  FINDOCS_DEBUG: "false"
+  FINDOCS_ALLOWED_ORIGINS: '["https://findocs.localhost:${STAND_PORT:-8443}"]'
+  FINDOCS_TRUSTED_PROXIES: '["172.31.253.10/32"]'
+  FINDOCS_EDGE_IP: 172.31.253.10
+  FINDOCS_LLM_PROVIDER: ollama
+  FINDOCS_OLLAMA_BASE_URL: http://ollama:11434
+  FINDOCS_LLM_MODEL: ${STAND_MODEL:-qwen3.5:4b-q4_K_M}
+  FINDOCS_BLOB_DIR: /var/lib/findocs/blobs
+  FINDOCS_PASSWORD_BLOCKLIST: /run/secrets/password_blocklist
+  FINDOCS_MIN_FREE_DISK_GB: ${STAND_MIN_FREE_DISK_GB:-5}
+
+services:
+  db:
+    build:
+      context: .
+      dockerfile: deploy/stand/database.Dockerfile
+    environment:
+      POSTGRES_DB: findocs
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets: [postgres_password, app_password, worker_password, migrator_password]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -h, "127.0.0.1", -U, postgres, -d, findocs]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+    networks: [private]
+
+  migrate:
+    <<: *backend
+    command: [migrate]
+    secrets: [migrator_password]
+    depends_on:
+      db: {condition: service_healthy}
+
+  api:
+    <<: *backend
+    command: [api]
+    environment: *runtime
+    secrets: [app_password, cursor_secret, password_blocklist]
+    volumes: [blobs:/var/lib/findocs/blobs]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      ollama: {condition: service_started}
+
+  worker:
+    <<: *backend
+    command: [worker]
+    environment: *runtime
+    secrets: [worker_password, cursor_secret, password_blocklist]
+    volumes: [blobs:/var/lib/findocs/blobs]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+
+  ollama:
+    image: ollama/ollama:${STAND_OLLAMA_TAG:-0.40.21}
+    volumes: [ollama-models:/root/.ollama]
+    networks: [private]
+
+  model-download:
+    profiles: [provision]
+    image: ollama/ollama:${STAND_OLLAMA_TAG:-0.40.21}
+    volumes: [ollama-models:/root/.ollama]
+    networks: [downloads]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        ollama serve &
+        server=$$!
+        trap 'kill "$$server" 2>/dev/null || true' EXIT
+        for i in $$(seq 1 30); do
+          ollama list >/dev/null 2>&1 && break
+          sleep 1
+        done
+        ollama pull "${STAND_MODEL:-qwen3.5:4b-q4_K_M}"
+
+  caddy:
+    build:
+      context: .
+      dockerfile: deploy/stand/edge.Dockerfile
+    ports:
+      - "127.0.0.1:${STAND_PORT:-8443}:443"
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [api]
+    networks:
+      edge: {}
+      private: {ipv4_address: 172.31.253.10}
+
+secrets:
+  postgres_password: {file: ".stand-secrets/postgres_password"}
+  app_password: {file: ".stand-secrets/app_password"}
+  worker_password: {file: ".stand-secrets/worker_password"}
+  migrator_password: {file: ".stand-secrets/migrator_password"}
+  cursor_secret: {file: ".stand-secrets/cursor_secret"}
+  password_blocklist: {file: ".stand-secrets/password_blocklist"}
+
+networks:
+  edge: {}
+  downloads: {}
+  private:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.253.0/24
+
+volumes:
+  pgdata: {}
+  blobs: {}
+  ollama-models: {}
+  caddy-data: {}
+  caddy-config: {}

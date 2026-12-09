@@ -7,3 +7,4 @@ venv/
 .vscode/
 # Local Docker Compose settings
 /.env
+.stand-secrets/

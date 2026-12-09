@@ -7,6 +7,7 @@ import io
 import logging
 import os
 import shutil
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -33,6 +34,9 @@ def _disk_full(reason: str) -> InsufficientStorage:
 def _write_error(exc: OSError, code: str) -> StorageUnavailable:
     if exc.errno == errno.ENOSPC:
         return _disk_full("ENOSPC")
+    logger.error(
+        "Storage operation failed: code=%s type=%s errno=%s", code, type(exc).__name__, exc.errno
+    )
     return StorageUnavailable(code, str(exc))
 
 
@@ -48,6 +52,7 @@ class _RangeFile(io.RawIOBase):
         return True
 
     def read(self, size: int = -1) -> bytes:
+        self._checkClosed()
         if self._remaining <= 0:
             return b""
         to_read = self._remaining if size < 0 else min(size, self._remaining)
@@ -70,7 +75,13 @@ class LocalBlobWriter:
         self._target = storage._resolve_safe_path(key)
         self._tmp_dir = storage._root / "_tmp"
         self._tmp_path = self._tmp_dir / f"{uuid4().hex}.part"
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        flags = (
+            os.O_WRONLY
+            | os.O_CREAT
+            | os.O_EXCL
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_BINARY", 0)
+        )
         try:
             self._tmp_dir.mkdir(mode=_DIR_MODE, parents=True, exist_ok=True)
             self._fd: int | None = os.open(self._tmp_path, flags, _FILE_MODE)
@@ -147,10 +158,33 @@ class LocalBlobStorage:
         self._min_free_bytes = min_free_bytes
 
     def is_available(self) -> bool:
+        # Exercise the actual _tmp -> document path, using a disposable random key.
+        target = None
         try:
-            return self._root.is_dir() and os.access(self._root, os.R_OK | os.W_OK | os.X_OK)
-        except OSError:
+            key = BlobKey(uuid4(), uuid4(), "original")
+            target = self._resolve_safe_path(key)
+            with self.open_writer(key, 2) as probe:
+                probe.write(b"ok")
+                probe.finish()
+            return True
+        except (OSError, StorageUnavailable) as exc:
+            cause = exc.__cause__ or exc
+            logger.warning(
+                "Storage readiness failed: type=%s errno=%s",
+                type(cause).__name__,
+                getattr(cause, "errno", None),
+            )
             return False
+        finally:
+            if target is not None:
+                with contextlib.suppress(OSError):
+                    target.unlink(missing_ok=True)
+                # Only remove directories inside this probe's private workspace UUID.
+                directory = target.parent
+                for _ in range(3):
+                    with contextlib.suppress(OSError):
+                        directory.rmdir()
+                    directory = directory.parent
 
     def _ensure_no_symlink_components(self, path: Path) -> None:
         rel = path.relative_to(self._root)
@@ -182,6 +216,10 @@ class LocalBlobStorage:
 
     @staticmethod
     def _fsync_dir(directory: Path) -> None:
+        # Windows cannot open a directory with the POSIX interface. File data is
+        # still fsynced before os.replace; directory fsync remains mandatory on Unix.
+        if sys.platform == "win32":
+            return
         fd = os.open(directory, os.O_RDONLY)
         try:
             os.fsync(fd)

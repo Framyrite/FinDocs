@@ -33,8 +33,24 @@ def chat_view(row):
 def source_view(row):
     fields = asdict(row)
     del fields["anchor"]
-    fields["location"] = {"kind": "txt", "start_char": row.start_char, "end_char": row.end_char}
-    fields["location_label"] = f"символы {row.start_char}–{row.end_char}"
+    anchor = row.anchor
+    table = {"table": anchor.table, "row": anchor.row} if anchor.table and anchor.row else None
+    if anchor.kind == "pdf":
+        fields["location"] = {"kind": "pdf", "page": anchor.page, "table": table}
+        fields["location_label"] = f"стр. {anchor.page}"
+    elif anchor.kind == "docx":
+        fields["location"] = {
+            "kind": "docx",
+            "paragraph": anchor.paragraph,
+            "section": anchor.section,
+            "table": table,
+        }
+        fields["location_label"] = (
+            f"таблица {anchor.table}, строка {anchor.row}" if table else f"абзац {anchor.paragraph}"
+        )
+    else:
+        fields["location"] = {"kind": "txt", "start_char": row.start_char, "end_char": row.end_char}
+        fields["location_label"] = f"символы {row.start_char}–{row.end_char}"
     return fields
 
 
@@ -47,7 +63,11 @@ def message_view(row):
         "created_at": timestamp(row.created_at),
     }
     if row.role == "user":
-        return payload | {"scope": row.scope, "use_history": row.use_history}
+        return payload | {
+            "client_message_id": row.client_message_id,
+            "scope": row.scope,
+            "use_history": row.use_history,
+        }
     return payload | {
         "updated_at": timestamp(row.updated_at),
         "reply_to_id": row.reply_to_id,
@@ -122,7 +142,7 @@ def build_pg_chat_routes(
         custom = "title" in body.model_fields_set
         name = title(body.title) if custom else "Новый чат"
         with factory.begin(user) as uow:
-            ctx = require_workspace(uow, user, workspace_id)
+            ctx = require_workspace(uow, user, workspace_id, action="chat.write")
             row = uow.chats.create_chat(
                 uow,
                 ctx,
@@ -152,7 +172,7 @@ def build_pg_chat_routes(
         if fields == {"version"} or ("status" in fields and body.status is None):
             raise ApiError(422, "validation_error", "Укажи изменения.")
         with factory.begin(user) as uow:
-            ctx = require_workspace(uow, user, workspace_id)
+            ctx = require_workspace(uow, user, workspace_id, action="chat.write")
             row = uow.chats.update_chat(
                 uow,
                 ctx,
@@ -224,7 +244,11 @@ def build_pg_chat_routes(
         if selection is None:
             scope = None
         elif selection.type == "folders":
-            raise ApiError(422, "validation_error", "Недопустимая область поиска.")
+            scope = Scope(
+                "folders",
+                folder_ids=tuple(selection.folder_ids),
+                include_subfolders=selection.include_subfolders,
+            )
         elif selection.type == "documents":
             scope = Scope("documents", tuple(selection.document_ids))
         else:

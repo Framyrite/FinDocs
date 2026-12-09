@@ -11,11 +11,15 @@ def workspace_rows(uow: UnitOfWork, user: UUID, workspace_id: UUID | None = None
     return (
         uow.conn.execute(
             text("""
-            SELECT w.*, u.document_count, u.storage_bytes
+            SELECT w.*, m.role AS my_role, COALESCE(u.document_count, 0) AS document_count,
+                   COALESCE(u.storage_bytes, 0) AS storage_bytes,
+                   (SELECT count(*) FROM findocs.workspace_members mm
+                    WHERE mm.workspace_id = w.id) AS member_count
             FROM findocs.workspaces w
-            JOIN findocs.workspace_usage u ON u.workspace_id = w.id
-            WHERE w.personal_owner_id = :user AND w.kind = 'personal'
-              AND w.status = 'active' AND (CAST(:ws AS uuid) IS NULL OR w.id = :ws)
+            JOIN findocs.workspace_members m ON m.workspace_id = w.id AND m.user_id = :user
+            LEFT JOIN findocs.workspace_usage u ON u.workspace_id = w.id
+            WHERE (CAST(:ws AS uuid) IS NULL OR w.id = :ws)
+            ORDER BY w.kind, lower(w.name), w.id
             """),
             {"user": user, "ws": workspace_id},
         )

@@ -28,7 +28,7 @@ class AlphaSource(BaseModel):
     id: UUID
     document_id: UUID
     filename: str
-    format: Literal["txt"]
+    format: Literal["txt", "pdf", "docx"]
     run_id: UUID
     block_id: UUID
     chunk_id: UUID
@@ -59,8 +59,7 @@ def build_alpha_sources(
         extracted = extracted_by_run.get(chunk.run_id)
         filename = filenames.get(chunk.document_id)
         if (
-            chunk.anchor.kind != "txt"
-            or filename is None
+            filename is None
             or extracted is None
             or not 0 <= chunk.start_char < chunk.end_char <= len(extracted)
             or chunk.content != extracted[chunk.start_char : chunk.end_char]
@@ -74,7 +73,7 @@ def build_alpha_sources(
                 id=uuid4(),
                 document_id=chunk.document_id,
                 filename=filename,
-                format="txt",
+                format=chunk.anchor.kind,
                 run_id=chunk.run_id,
                 block_id=chunk.block_id,
                 chunk_id=chunk.chunk_id,

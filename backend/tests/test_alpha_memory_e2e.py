@@ -77,6 +77,14 @@ def test_full_memory_vertical_and_isolation():
         response = first.post(messages, json=question, headers=headers)
         assert response.status_code == 201, response.text
         body = response.json()
+        assert body["user_message"]["client_message_id"] == question["client_message_id"]
+        assert body["user_message"]["id"] != question["client_message_id"]
+        last_page = first.get(messages, params={"limit": 1}).json()
+        user_page = first.get(
+            messages, params={"limit": 1, "cursor": last_page["next_cursor"]}
+        ).json()
+        assert user_page["items"][0]["client_message_id"] == question["client_message_id"]
+        assert last_page["items"][0]["reply_to_id"] == user_page["items"][0]["id"]
         assert body["chat"]["title"] == "Мой чат"
         assert body["chat"]["version"] == 3
         assert not body["chat"]["generating"]
@@ -198,7 +206,17 @@ def test_document_deleted_during_generation_never_publishes():
             pending = pool.submit(client.post, url, json=question, headers=headers)
             try:
                 assert started.wait(5)
-                retry = client.post(url, json=question, headers=headers)
+                items = client.get(url).json()["items"]
+                saved = items[-2]
+                assert items[-1]["reply_to_id"] == saved["id"]
+                restored = {
+                    "client_message_id": saved["client_message_id"],
+                    "question": saved["content"],
+                    "scope": saved["scope"],
+                    "use_history": saved["use_history"],
+                }
+                assert restored == question
+                retry = client.post(url, json=restored, headers=headers)
                 assert retry.status_code == 409
                 assert retry.json()["error"]["code"] == "message_in_progress"
                 assert client.delete(doc_url, headers=headers).status_code == 204
@@ -342,3 +360,51 @@ def test_memory_history_limit_one_keeps_only_most_recent_pair():
     assert not adapter.requests[0].history
     assert len(adapter.requests[1].history) == len(adapter.requests[2].history) == 1
     assert adapter.requests[2].history[0].question == questions[1]
+
+
+def test_failed_message_retries_from_server_history():
+    from app.llm.errors import LLMUnavailable
+    from app.llm.mock import MockLLM
+
+    class RetryLLM:
+        failing = True
+
+        def generate(self, request):
+            if self.failing:
+                raise LLMUnavailable("unavailable")
+            return MockLLM().generate(request)
+
+    llm = RetryLLM()
+    with TestClient(create_memory_app(llm=llm), base_url="https://testserver") as client:
+        user, headers = register(client, "recover@example.test")
+        workspace = f"/api/v1/workspaces/{user['personal_workspace_id']}"
+        put_document(client, workspace, headers, "The tax rate is seven percent.")
+        chat = client.post(workspace + "/chats", json={}, headers=headers).json()
+        messages = f"{workspace}/chats/{chat['id']}/messages"
+        original = {
+            "client_message_id": str(uuid4()),
+            "question": "What is the tax rate?",
+            "scope": {"type": "workspace"},
+            "use_history": True,
+        }
+        assert client.post(messages, json=original, headers=headers).status_code == 503
+        first_page = client.get(messages, params={"limit": 1}).json()
+        saved_answer = first_page["items"][0]
+        second_page = client.get(
+            messages, params={"limit": 1, "cursor": first_page["next_cursor"]}
+        ).json()
+        saved = second_page["items"][0]
+        assert saved_answer["generation_status"] == "failed"
+        assert saved_answer["reply_to_id"] == saved["id"]
+        restored = {
+            "client_message_id": saved["client_message_id"],
+            "question": saved["content"],
+            "scope": saved["scope"],
+            "use_history": saved["use_history"],
+        }
+        assert restored == original
+        llm.failing = False
+        response = client.post(messages, json=restored, headers=headers)
+        assert response.status_code == 201
+        assert response.json()["assistant_message"]["id"] == saved_answer["id"]
+        assert len(client.get(messages).json()["items"]) == 2

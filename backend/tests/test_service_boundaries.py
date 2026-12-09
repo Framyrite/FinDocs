@@ -33,6 +33,9 @@ def test_services_do_not_import_http_modules():
     ("code", "status"),
     [
         ("workspace_not_found", 404),
+        ("forbidden", 403),
+        ("workspace_archived", 409),
+        ("format_mismatch", 415),
         ("empty_file", 422),
         ("file_too_large", 413),
         ("validation_error", 422),
@@ -91,3 +94,31 @@ def test_chat_service_accepts_application_command_without_http_objects():
         "scope",
         "use_history",
     }
+
+
+def test_mutating_alpha_and_beta_operations_document_body_limit_errors(tmp_path):
+    import yaml
+
+    settings = AlphaSettings(
+        _env_file=None,
+        env="test",
+        database_url="postgresql+psycopg://user:pass@localhost/db",
+        cursor_secret="test-secret",
+        blob_dir=tmp_path,
+        min_free_disk_gb=0,
+    )
+    generated = create_postgres_app(settings).openapi()["paths"]
+    contract_path = Path(__file__).resolve().parents[2] / "docs/mvp2.0/openapi.yaml"
+    contract = yaml.safe_load(contract_path.read_text(encoding="utf-8"))["paths"]
+    for path, methods in generated.items():
+        if not path.startswith("/api/v1/"):
+            continue
+        for method in ("post", "put", "patch", "delete"):
+            if method not in methods:
+                continue
+            statuses = {"413"} if method == "delete" else {"413", "415"}
+            assert statuses <= methods[method]["responses"].keys(), (path, method)
+            assert statuses <= contract[path.removeprefix("/api")][method]["responses"].keys(), (
+                path,
+                method,
+            )

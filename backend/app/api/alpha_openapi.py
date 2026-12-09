@@ -21,11 +21,12 @@ def configure_alpha_openapi(app: FastAPI, *, accounts: bool) -> None:
         for path, methods in spec.get("paths", {}).items():
             if not path.startswith("/api/v1/"):
                 continue
-            for method in ("post", "put", "patch"):
+            for method in ("post", "put", "patch", "delete"):
                 if method not in methods:
                     continue
                 responses = methods[method].setdefault("responses", {})
-                for status in ("413", "415"):
+                statuses = ("413",) if method == "delete" else ("413", "415")
+                for status in statuses:
                     responses.setdefault(
                         status,
                         {

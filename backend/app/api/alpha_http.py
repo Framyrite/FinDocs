@@ -16,7 +16,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 logger = logging.getLogger("uvicorn.error.findocs")
 ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 MAX_JSON_BYTES = 1024 * 1024
-MAX_MULTIPART_BYTES = 11 * 1024 * 1024
+MAX_MULTIPART_BYTES = 51 * 1024 * 1024
 
 
 class ApiError(Exception):
@@ -176,8 +176,13 @@ def configure_alpha_http(app: FastAPI) -> None:
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
         errors = exc.errors()
-        if len(errors) == 1 and errors[0]["type"] == "scope_empty":
-            return _error_response(request, ApiError(422, "scope_empty", errors[0]["msg"]))
+        scope_errors = [error for error in errors if error["type"] == "scope_empty"]
+        if len(scope_errors) == 1 and all(
+            error["type"] == "scope_empty"
+            or (error["type"] == "none_required" and tuple(error["loc"][:2]) == ("body", "scope"))
+            for error in errors
+        ):
+            return _error_response(request, ApiError(422, "scope_empty", scope_errors[0]["msg"]))
         fields = [
             {"path": ".".join(map(str, field["loc"])), "reason": field["type"]} for field in errors
         ]

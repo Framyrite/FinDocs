@@ -18,7 +18,7 @@ from app.domain.auth import (
     TokenPurpose,
     UserRecord,
 )
-from app.domain.exceptions import NotFound
+from app.domain.exceptions import NotFound, OwnershipTransferRequired
 from app.repositories.errors import translate_db_error
 
 
@@ -269,6 +269,83 @@ class PgUserRepository:
         if row is None:
             raise NotFound("user_not_found", "Пользователь не найден.")
         return _row_to_user(row)
+
+    def delete_account(self, uow, user_id: UUID) -> None:
+        params = {"user": user_id}
+        owned = (
+            self._conn.execute(
+                text("""
+                SELECT w.id FROM findocs.workspaces w
+                JOIN findocs.workspace_members m ON m.workspace_id = w.id
+                WHERE w.kind = 'shared' AND m.user_id = :user AND m.role = 'owner'
+                ORDER BY w.id
+            """),
+                params,
+            )
+            .scalars()
+            .all()
+        )
+        if owned:
+            raise OwnershipTransferRequired(tuple(owned))
+
+        personal = self._conn.execute(
+            text("""
+                SELECT id, version FROM findocs.workspaces
+                WHERE kind = 'personal' AND personal_owner_id = :user AND status = 'active'
+                FOR UPDATE
+            """),
+            params,
+        ).one()
+        params |= {"workspace": personal.id, "version": personal.version + 1}
+        self._conn.execute(
+            text("""
+                WITH removed AS (
+                    DELETE FROM findocs.workspace_members m
+                    WHERE m.user_id = :user AND m.workspace_id <> :workspace
+                      AND m.role <> 'owner'
+                    RETURNING m.workspace_id
+                )
+                INSERT INTO findocs.deletion_journal (entity_type, entity_id, workspace_id, action)
+                SELECT 'membership', :user, workspace_id, 'removed' FROM removed
+            """),
+            params,
+        )
+        self._conn.execute(
+            text("DELETE FROM findocs.chats WHERE workspace_id = :workspace AND owner_id = :user"),
+            params,
+        )
+        self._conn.execute(text("DELETE FROM findocs.auth_sessions WHERE user_id = :user"), params)
+        self._conn.execute(
+            text("DELETE FROM findocs.one_time_tokens WHERE user_id = :user"), params
+        )
+        uow.jobs.enqueue(
+            uow,
+            "purge_workspace",
+            f"purge_ws:{personal.id}:{params['version']}",
+            workspace_id=personal.id,
+            document_id=None,
+            payload={"version": params["version"]},
+        )
+        self.soft_delete(user_id)
+        self._conn.execute(
+            text("UPDATE findocs.users SET email_verified_at = NULL WHERE id = :user"), params
+        )
+        self._conn.execute(
+            text("""
+                UPDATE findocs.workspaces SET status = 'pending_deletion', delete_after = now(),
+                    updated_at = now(), version = :version
+                WHERE id = :workspace
+            """),
+            params,
+        )
+        self._conn.execute(
+            text("""
+                INSERT INTO findocs.deletion_journal (entity_type, entity_id, workspace_id, action)
+                VALUES ('user', :user, NULL, 'anonymized'),
+                       ('workspace', :workspace, :workspace, 'pending_deletion')
+            """),
+            params,
+        )
 
     def soft_delete(self, user_id: UUID) -> UserRecord:
         ts = _utcnow()

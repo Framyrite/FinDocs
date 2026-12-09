@@ -9,13 +9,14 @@ down_revision = "0001_core"
 branch_labels = None
 depends_on = None
 
-SQL_DIR = Path(__file__).resolve().parents[3] / "docs" / "mvp2.0" / "sql"
+SQL_DIR = Path(__file__).resolve().parents[3] / "database"
 
 
 def _exec_sql(sql: str) -> None:
     raw = op.get_bind().connection.driver_connection
     with raw.cursor() as cur:
         cur.execute(sql, prepare=False)
+        cur.execute("SET ROLE findocs_owner")
 
 
 def upgrade() -> None:
