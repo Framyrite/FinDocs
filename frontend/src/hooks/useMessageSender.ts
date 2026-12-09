@@ -6,12 +6,15 @@ import {
   useRef,
   useState,
 } from "react";
+import { recoverMessageRequest } from "../utils/message-recovery";
 import { messagesApi } from "../api/messages";
 import { ApiRequestError, getApiErrorMessage } from "../api/errors";
 import type {
   MessageCreate,
   MessageDraft,
   MessageExchange,
+  AssistantMessage,
+  Message,
 } from "../types/api-v1";
 
 export type SendPhase =
@@ -33,6 +36,8 @@ interface State {
 
 interface Options extends Owner {
   canSend: boolean;
+  canStart?: boolean;
+  historyMessages?: Message[];
   generating: boolean;
   onExchange: (exchange: MessageExchange) => void;
   onRefresh: (received: boolean) => void;
@@ -257,6 +262,7 @@ export function useMessageSender(options: Options) {
         actual.owner !== owner ||
         context.controller.signal.aborted ||
         !actual.options.canSend ||
+        actual.options.canStart === false ||
         actual.options.generating ||
         context.state.request
       )
@@ -310,6 +316,65 @@ export function useMessageSender(options: Options) {
     return true;
   }, [owner]);
 
+  const recover = useCallback(
+    (answer: AssistantMessage): boolean => {
+      const context = active.current;
+      const actual = latest.current;
+      if (
+        !context ||
+        context.owner !== owner ||
+        actual.owner !== owner ||
+        context.controller.signal.aborted ||
+        !actual.options.canSend ||
+        context.state.request
+      )
+        return false;
+      const messages = actual.options.historyMessages ?? [];
+      // Берём актуальную версию ответа, а не сохранённый обработчиком снимок.
+      const current = messages.find((item) => item.id === answer.id);
+      if (!current || current.role !== "assistant") return false;
+      const request = recoverMessageRequest(messages, current);
+      if (!request || draftError(request)) return false;
+      context.edited = null;
+      context.state = { ...empty(owner), request };
+      void context.run();
+      return true;
+    },
+    [owner],
+  );
+
+  // Чтение истории может подтвердить завершение попытки без повторного POST.
+  useEffect(() => {
+    const context = active.current;
+    if (
+      !context ||
+      context.owner !== owner ||
+      context.controller.signal.aborted ||
+      !context.state.request ||
+      context.state.phase === "sending"
+    )
+      return;
+    const messages = options.historyMessages ?? [];
+    const user = messages.find(
+      (item) =>
+        item.role === "user" &&
+        item.client_message_id === context.state.request?.client_message_id,
+    );
+    const answer = messages.find(
+      (item) => item.role === "assistant" && item.reply_to_id === user?.id,
+    );
+    if (
+      user &&
+      answer?.role === "assistant" &&
+      answer.seq === user.seq + 1 &&
+      (answer.generation_status === "completed" || answer.redacted)
+    ) {
+      context.edited = null;
+      context.state = empty(owner);
+      setState(context.state);
+    }
+  }, [owner, options.historyMessages]);
+
   const edit = useCallback((): MessageDraft | null => {
     const context = active.current;
 
@@ -344,6 +409,7 @@ export function useMessageSender(options: Options) {
     hasAttempt: visible.request !== null,
     send,
     retry,
+    recover,
     edit,
   };
 }

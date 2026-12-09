@@ -9,6 +9,7 @@ import { ApiRequestError, getApiErrorMessage } from "../../api/errors";
 import { messagesApi } from "../../api/messages";
 import { Icon } from "../../components/Icon";
 import { useChatMessages } from "../../hooks/useChatMessages";
+import { recoverMessageRequest } from "../../utils/message-recovery";
 import type { AssistantMessage, SourceDetail } from "../../types/api-v1";
 import "../../App.css";
 import "./chat-history.css";
@@ -18,6 +19,9 @@ interface Props {
   chatId: string;
   sessionSignal: AbortSignal;
   history?: ReturnType<typeof useChatMessages>;
+  onRefresh?: () => void;
+  onRetry?: (answer: AssistantMessage) => void;
+  retryDisabled?: boolean;
 }
 
 interface Selection {
@@ -256,6 +260,9 @@ function History({
   chatId,
   sessionSignal,
   history,
+  onRefresh,
+  onRetry,
+  retryDisabled = false,
 }: Props & { history: ReturnType<typeof useChatMessages> }) {
   const { reload, redact } = history;
   const [selection, setSelection] = useState<Selection | null>(null);
@@ -298,7 +305,8 @@ function History({
     anchor.current = null;
     initial.current = true;
     reload();
-  }, [reload]);
+    onRefresh?.();
+  }, [reload, onRefresh]);
 
   useEffect(() => {
     // Возврат в приложение требует свежей истории, без фонового polling.
@@ -462,6 +470,24 @@ function History({
                           }}
                         />
                       )}
+                      {onRetry &&
+                        message.role === "assistant" &&
+                        recoverMessageRequest(history.messages, message) && (
+                          <button
+                            type="button"
+                            className="upload-cancel-button"
+                            disabled={
+                              retryDisabled ||
+                              history.isLoading ||
+                              history.isLoadingOlder
+                            }
+                            onClick={() => onRetry(message)}
+                          >
+                            {message.generation_status === "pending"
+                              ? "Проверить ответ"
+                              : "Повторить отправку"}
+                          </button>
+                        )}
                     </li>
                   ))}
                 </ol>

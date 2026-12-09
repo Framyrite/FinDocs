@@ -249,14 +249,21 @@ it.each([403, 404])(
 
     mount({ type: "documents", document_ids: [first.id] });
     await open();
+    await screen.findByText(/Часть выбранных файлов недоступна/);
+    expect(selection()).toEqual({
+      type: "documents",
+      document_ids: [first.id],
+    });
+    await userEvent.click(
+      screen.getByRole("button", { name: "Убрать недоступные файлы" }),
+    );
     await waitFor(() => expect(selection()).toBeNull());
 
-    expect(screen.getByRole("alert")).toHaveTextContent("Недоступные файлы");
     expect(change).not.toHaveBeenCalledWith({ type: "workspace" });
   },
 );
 
-it("убирает только подтверждённо недоступный ID и сохраняет остальные", async () => {
+it("исключает подтверждённо недоступный ID только после явного подтверждения", async () => {
   vi.mocked(documentsApi.getDocument).mockImplementation(
     async (_workspace, id) => ({
       ...first,
@@ -268,6 +275,14 @@ it("убирает только подтверждённо недоступны�
   mount({ type: "documents", document_ids: [first.id, second.id] });
   await open();
 
+  await screen.findByText(/Часть выбранных файлов недоступна/);
+  expect(selection()).toEqual({
+    type: "documents",
+    document_ids: [first.id, second.id],
+  });
+  await userEvent.click(
+    screen.getByRole("button", { name: "Убрать недоступные файлы" }),
+  );
   await waitFor(() =>
     expect(selection()).toEqual({
       type: "documents",
@@ -277,7 +292,7 @@ it("убирает только подтверждённо недоступны�
 });
 
 it("сетевой сбой проверки не удаляет выбор и позволяет повторить открытием", async () => {
-  vi.mocked(documentsApi.getDocument).mockRejectedValueOnce(
+  vi.mocked(documentsApi.getDocument).mockRejectedValue(
     new ApiNetworkError(new TypeError()),
   );
 
@@ -287,6 +302,7 @@ it("сетевой сбой проверки не удаляет выбор и �
 
   expect(selection()).toEqual({ type: "documents", document_ids: [first.id] });
 
+  vi.mocked(documentsApi.getDocument).mockResolvedValue(first);
   await userEvent.keyboard("{Escape}");
   await open();
 
@@ -303,8 +319,15 @@ it("возврат в окно проверяет выбор и при закр�
   );
 
   fireEvent.focus(window);
-  await waitFor(() => expect(selection()).toBeNull());
-
+  await screen.findByText(/Часть выбранных файлов недоступна/);
+  expect(selection()).toEqual({ type: "documents", document_ids: [first.id] });
+  expect(
+    screen.queryByRole("group", { name: "Документы для вопроса" }),
+  ).not.toBeInTheDocument();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Убрать недоступные файлы" }),
+  );
+  expect(selection()).toBeNull();
   expect(documentsApi.listDocuments).not.toHaveBeenCalled();
 });
 

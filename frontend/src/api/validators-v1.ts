@@ -343,7 +343,11 @@ export function isMessage(value: unknown): value is Message {
   }
 
   if (value.role === "user") {
-    return isStoredScope(value.scope) && typeof value.use_history === "boolean";
+    return (
+      isNonEmptyString(value.client_message_id) &&
+      isStoredScope(value.scope) &&
+      typeof value.use_history === "boolean"
+    );
   }
 
   if (

@@ -706,3 +706,54 @@ it("поздний обработчик при смене чата не доба
     expect(receive([user(7), answer(8)])).toBe(false);
   });
 });
+
+it.each(["pending", "failed"] as const)(
+  "догружает вопрос для %s с другой страницы истории без POST",
+  async (generation_status) => {
+    const pending = {
+      ...answer(),
+      generation_status,
+      status: null,
+      content: "",
+      sources: [],
+      error:
+        generation_status === "failed"
+          ? { code: "llm_timeout" as const, message: "Таймаут" }
+          : null,
+    };
+    vi.mocked(messagesApi.listMessages)
+      .mockResolvedValueOnce(page([pending], "question-page"))
+      .mockResolvedValueOnce(page([user()]));
+    const { result } = mount();
+    await waitFor(() => expect(result.current.messages).toHaveLength(2));
+    expect(result.current.messages.map((item) => item.id)).toEqual([
+      user().id,
+      pending.id,
+    ]);
+    expect(result.current.isRecovering).toBe(false);
+    expect(messagesApi.listMessages).toHaveBeenNthCalledWith(
+      2,
+      workspaceId,
+      chatId,
+      { limit: 30, cursor: "question-page" },
+      expect.any(AbortSignal),
+    );
+  },
+);
+
+it("не зацикливает восстановление при повторённом курсоре", async () => {
+  const pending = {
+    ...answer(),
+    generation_status: "pending" as const,
+    status: null,
+    content: "",
+    sources: [],
+    error: null,
+  };
+  vi.mocked(messagesApi.listMessages).mockResolvedValue(
+    page([pending], "same-cursor"),
+  );
+  const { result } = mount();
+  await waitFor(() => expect(result.current.error).not.toBeNull());
+  expect(messagesApi.listMessages).toHaveBeenCalledTimes(3);
+});

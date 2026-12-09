@@ -50,6 +50,7 @@ export const messagesApi = {
           !isMessageExchange(value) ||
           value.chat.id !== chatId ||
           value.chat.workspace_id !== workspaceId ||
+          value.user_message.client_message_id !== body.client_message_id ||
           value.user_message.content !== body.question ||
           value.user_message.use_history !== body.use_history
         )

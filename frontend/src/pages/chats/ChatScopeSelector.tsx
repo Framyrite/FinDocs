@@ -24,6 +24,7 @@ interface Props {
   value: ChatScope | null;
   onChange: (value: ChatScope | null) => void;
   disabled?: boolean;
+  onValidationChange?: (value: ChatScope | null, blocked: boolean) => void;
 }
 
 interface Verification {
@@ -39,11 +40,19 @@ export function ChatScopeSelector({
   value,
   onChange,
   disabled = false,
+  onValidationChange,
 }: Props) {
   const [opened, setOpened] = useState(false);
   const [query, setQuery] = useState("");
   const [applied, setApplied] = useState("");
   const [error, setError] = useState("");
+  const [verification, setVerification] = useState<{
+    owner: object;
+    value: ChatScope;
+    invalid: string[];
+    message: string;
+    status: "checking" | "valid" | "invalid" | "error";
+  } | null>(null);
 
   const open = opened && !disabled && !sessionSignal.aborted;
   const scope = useMemo(
@@ -51,10 +60,10 @@ export function ChatScopeSelector({
     [workspaceId, sessionSignal],
   );
 
-  const latest = useRef({ scope, value, onChange });
+  const latest = useRef({ scope, value, onChange, onValidationChange });
   useLayoutEffect(() => {
-    latest.current = { scope, value, onChange };
-  }, [scope, value, onChange]);
+    latest.current = { scope, value, onChange, onValidationChange };
+  }, [scope, value, onChange, onValidationChange]);
 
   const active = useRef<Verification | null>(null);
   const container = useRef<HTMLDivElement>(null);
@@ -117,6 +126,14 @@ export function ChatScopeSelector({
           context.again = false;
           const selected = latest.current.value;
           if (selected?.type !== "documents") continue;
+          latest.current.onValidationChange?.(selected, true);
+          setVerification({
+            owner: scope,
+            value: selected,
+            invalid: [],
+            status: "checking",
+            message: "Проверяем выбранные файлы…",
+          });
 
           const invalid = new Set<string>();
           let failure: unknown;
@@ -157,36 +174,31 @@ export function ChatScopeSelector({
 
           if (!current()) return;
 
-          const actual = latest.current.value;
-          if (actual?.type !== "documents") continue;
-
-          let removed = false;
-
-          if (actual?.type === "documents") {
-            const remaining = actual.document_ids.filter(
-              (documentId) => !invalid.has(documentId),
-            );
-
-            if (remaining.length !== actual.document_ids.length) {
-              removed = true;
-              latest.current.onChange(
-                remaining.length
-                  ? { type: "documents", document_ids: remaining }
-                  : null,
-              );
-            }
+          // Поздняя проверка не заменяет новый выбор и не подтверждает его.
+          if (latest.current.value !== selected) {
+            context.again = true;
+            continue;
           }
-
-          setError(
-            failure
-              ? getApiErrorMessage(
-                  failure,
-                  "Не удалось проверить выбранные файлы. Попробуйте снова.",
-                )
-              : removed
-                ? "Недоступные файлы убраны из выбора. Проверьте область поиска."
+          const blocked = invalid.size > 0 || failure !== undefined;
+          setVerification({
+            owner: scope,
+            value: selected,
+            invalid: [...invalid],
+            status: invalid.size
+              ? "invalid"
+              : failure !== undefined
+                ? "error"
+                : "valid",
+            message: invalid.size
+              ? "Часть выбранных файлов недоступна. Измените выбор или подтвердите их исключение перед отправкой."
+              : failure !== undefined
+                ? getApiErrorMessage(
+                    failure,
+                    "Не удалось проверить выбранные файлы. Попробуйте снова.",
+                  )
                 : "",
-          );
+          });
+          latest.current.onValidationChange?.(selected, blocked);
         }
       } finally {
         context.busy = false;
@@ -199,6 +211,11 @@ export function ChatScopeSelector({
       if (active.current === context) active.current = null;
     };
   }, [scope, workspaceId, sessionSignal]);
+
+  useEffect(() => {
+    if (value?.type === "documents") void active.current?.verify();
+    else latest.current.onValidationChange?.(value, false);
+  }, [scope, value]);
 
   useEffect(() => {
     if (open) void active.current?.verify();
@@ -284,6 +301,49 @@ export function ChatScopeSelector({
           className={open ? "search-scope-chevron--open" : ""}
         />
       </button>
+
+      {/* Предупреждение видно и при закрытом селекторе. Выбор меняется только явно. */}
+      {!sessionSignal.aborted &&
+        verification?.owner === scope &&
+        verification.value === value &&
+        verification.status !== "valid" && (
+          <div
+            className="chat-scope-warning"
+            role={verification.status === "checking" ? "status" : "alert"}
+          >
+            <p>{verification.message}</p>
+            {verification.status === "invalid" && (
+              <button
+                type="button"
+                className="upload-cancel-button"
+                disabled={disabled}
+                onClick={() => {
+                  if (value?.type !== "documents") return;
+                  const remaining = value.document_ids.filter(
+                    (id) => !verification.invalid.includes(id),
+                  );
+                  onChange(
+                    remaining.length
+                      ? { type: "documents", document_ids: remaining }
+                      : null,
+                  );
+                }}
+              >
+                Убрать недоступные файлы
+              </button>
+            )}
+            {verification.status === "error" && (
+              <button
+                type="button"
+                className="upload-cancel-button"
+                disabled={disabled}
+                onClick={() => void active.current?.verify()}
+              >
+                Проверить выбор снова
+              </button>
+            )}
+          </div>
+        )}
 
       {open && (
         <div

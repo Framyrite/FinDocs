@@ -8,7 +8,13 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import {
+  MemoryRouter,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import authFixture from "../../../../qa/contracts/fixtures/auth_response.json";
 import workspaceFixture from "../../../../qa/contracts/fixtures/workspace.json";
@@ -71,7 +77,25 @@ function Location() {
   return <p data-testid="location">{useLocation().pathname}</p>;
 }
 
-function mount() {
+function NavigationControls() {
+  const navigate = useNavigate();
+  return (
+    <>
+      <button
+        onClick={() =>
+          navigate(
+            `/w/${chat.workspace_id}/chats/cccccccc-cccc-4ccc-8ccc-cccccccccccc`,
+          )
+        }
+      >
+        Другой чат
+      </button>
+      <button onClick={() => navigate(path)}>Исходный чат</button>
+    </>
+  );
+}
+
+function mount(withNavigation = false) {
   return render(
     <MemoryRouter initialEntries={[path]}>
       <AuthProvider>
@@ -89,6 +113,7 @@ function mount() {
           <Route path="/login" element={<h1>Вход</h1>} />
         </Routes>
         <Location />
+        {withNavigation && <NavigationControls />}
       </AuthProvider>
     </MemoryRouter>,
   );
@@ -827,4 +852,324 @@ it("сбой обновления после сетевой ошибки не п
   expect(vi.mocked(messagesApi.createMessage).mock.calls[1][2]).toEqual(
     vi.mocked(messagesApi.createMessage).mock.calls[0][2],
   );
+});
+
+it("обновление истории снимает устаревший generating и разрешает новый вопрос", async () => {
+  const pending = {
+    ...exchange.assistant_message,
+    generation_status: "pending" as const,
+    status: null,
+    content: "",
+    sources: [],
+    error: null,
+  };
+  vi.mocked(chatsApi.getChat)
+    .mockResolvedValueOnce({ ...chat, generating: true })
+    .mockResolvedValue({ ...chat, generating: false });
+  vi.mocked(messagesApi.listMessages)
+    .mockResolvedValueOnce({
+      items: [exchange.user_message, pending],
+      next_cursor: null,
+    })
+    .mockResolvedValue({
+      items: [exchange.user_message, exchange.assistant_message],
+      next_cursor: null,
+    });
+  mount();
+  await loaded();
+  await screen.findByText("Готовим ответ…");
+  expect(screen.getByRole("textbox", { name: "Вопрос" })).toBeDisabled();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Обновить историю" }),
+  );
+  await waitFor(() =>
+    expect(screen.getByRole("textbox", { name: "Вопрос" })).toBeEnabled(),
+  );
+  expect(chatsApi.getChat).toHaveBeenCalledTimes(2);
+  await userEvent.click(
+    screen.getByRole("button", { name: /^Область поиска:/ }),
+  );
+  await userEvent.click(
+    await screen.findByRole("button", {
+      name: "Все документы пространства",
+      exact: true,
+    }),
+  );
+  await userEvent.keyboard("{Escape}");
+  await userEvent.type(
+    screen.getByRole("textbox", { name: "Вопрос" }),
+    "Новый вопрос",
+  );
+  expect(
+    screen.getByRole("button", { name: "Отправить вопрос" }),
+  ).toBeEnabled();
+});
+
+it.each(["pending", "failed"] as const)(
+  "после возвращения в чат повторяет %s с исходным fingerprint на границе страниц",
+  async (generation_status) => {
+    const answer = {
+      ...exchange.assistant_message,
+      generation_status,
+      status: null,
+      content: "",
+      sources: [],
+      error:
+        generation_status === "failed"
+          ? { code: "llm_timeout" as const, message: "Таймаут" }
+          : null,
+    };
+    vi.mocked(messagesApi.listMessages).mockImplementation(
+      async (_ws, _chat, params) =>
+        params?.cursor
+          ? { items: [exchange.user_message], next_cursor: null }
+          : { items: [answer], next_cursor: "older-question" },
+    );
+    vi.mocked(messagesApi.createMessage).mockResolvedValue({
+      ...exchange,
+      chat: { ...chat, generating: false },
+    });
+    const first = mount();
+    await loaded();
+    await screen.findByText(exchange.user_message.content);
+    expect(messagesApi.createMessage).not.toHaveBeenCalled();
+    first.unmount();
+    mount();
+    await loaded();
+    await screen.findByText(exchange.user_message.content);
+    const button = await screen.findByRole("button", {
+      name:
+        generation_status === "pending"
+          ? "Проверить ответ"
+          : "Повторить отправку",
+    });
+    await waitFor(() => expect(button).toBeEnabled());
+    await userEvent.click(button);
+    await screen.findByText(exchange.assistant_message.content);
+    expect(messagesApi.createMessage).toHaveBeenCalledExactlyOnceWith(
+      chat.workspace_id,
+      chat.id,
+      {
+        client_message_id: exchange.user_message.client_message_id,
+        question: exchange.user_message.content,
+        scope: exchange.user_message.scope,
+        use_history: exchange.user_message.use_history,
+      },
+      expect.any(AbortSignal),
+    );
+    expect(screen.getAllByLabelText("Ваш вопрос")).toHaveLength(1);
+    expect(screen.getAllByLabelText("Ответ FinDocs")).toHaveLength(1);
+    expect(
+      screen.queryByRole("button", { name: "Повторить отправку" }),
+    ).not.toBeInTheDocument();
+  },
+);
+
+it("completed в истории не предлагает повторную генерацию", async () => {
+  vi.mocked(messagesApi.listMessages).mockResolvedValue({
+    items: [exchange.user_message, exchange.assistant_message],
+    next_cursor: null,
+  });
+  mount();
+  await screen.findByText(exchange.assistant_message.content);
+  expect(
+    screen.queryByRole("button", {
+      name: /Повторить отправку|Проверить ответ/,
+    }),
+  ).not.toBeInTheDocument();
+  expect(messagesApi.createMessage).not.toHaveBeenCalled();
+});
+
+it("частичная потеря документов при закрытом селекторе видна и блокирует отправку до подтверждения", async () => {
+  vi.mocked(messagesApi.createMessage).mockResolvedValue(exchange);
+  const second = {
+    ...documentFixture,
+    id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    filename: "second.txt",
+  };
+  vi.mocked(documentsApi.listDocuments).mockResolvedValue({
+    items: [documentFixture, second],
+    total: 2,
+    next_cursor: null,
+  });
+  vi.mocked(documentsApi.getDocument).mockImplementation(async (_ws, id) =>
+    id === second.id ? second : documentFixture,
+  );
+  mount();
+  await loaded();
+  await waitFor(() =>
+    expect(screen.getByRole("textbox", { name: "Вопрос" })).toBeEnabled(),
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: /^Область поиска:/ }),
+  );
+  await userEvent.click(
+    await screen.findByRole("checkbox", { name: documentFixture.filename }),
+  );
+  await userEvent.click(
+    screen.getByRole("checkbox", { name: second.filename }),
+  );
+  await userEvent.keyboard("{Escape}");
+  await userEvent.type(
+    screen.getByRole("textbox", { name: "Вопрос" }),
+    "Вопрос по двум файлам",
+  );
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Отправить вопрос" }),
+    ).toBeEnabled(),
+  );
+  vi.mocked(documentsApi.getDocument).mockImplementation(async (_ws, id) => {
+    if (id === documentFixture.id)
+      throw new ApiRequestError(404, "Нет доступа", undefined, {
+        code: "document_not_found",
+      });
+    return second;
+  });
+  fireEvent.focus(window);
+  await screen.findByText(/Часть выбранных файлов недоступна/);
+  expect(
+    screen.queryByRole("group", { name: "Документы для вопроса" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: /Область поиска: Выбрано файлов: 2/ }),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "Отправить вопрос" }),
+  ).toBeDisabled();
+  fireEvent.keyDown(screen.getByRole("textbox", { name: "Вопрос" }), {
+    key: "Enter",
+  });
+  expect(messagesApi.createMessage).not.toHaveBeenCalled();
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Убрать недоступные файлы" }),
+    ).toBeEnabled(),
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Убрать недоступные файлы" }),
+  );
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Отправить вопрос" }),
+    ).toBeEnabled(),
+  );
+  expect(
+    screen.getByRole("button", { name: /Область поиска: Выбрано файлов: 1/ }),
+  ).toBeInTheDocument();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Отправить вопрос" }),
+  );
+  expect(vi.mocked(messagesApi.createMessage).mock.calls[0][2].scope).toEqual({
+    type: "documents",
+    document_ids: [second.id],
+  });
+  await screen.findByText(exchange.assistant_message.content);
+});
+
+it("редактирование запроса не делает недоступный исходный документ допустимым", async () => {
+  vi.mocked(messagesApi.createMessage).mockRejectedValueOnce(
+    new ApiNetworkError(new TypeError()),
+  );
+  mount();
+  await loaded();
+  await waitFor(() =>
+    expect(screen.getByRole("textbox", { name: "Вопрос" })).toBeEnabled(),
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: /^Область поиска:/ }),
+  );
+  await userEvent.click(
+    await screen.findByRole("checkbox", { name: documentFixture.filename }),
+  );
+  await userEvent.keyboard("{Escape}");
+  await userEvent.type(
+    screen.getByRole("textbox", { name: "Вопрос" }),
+    "Исходный вопрос",
+  );
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Отправить вопрос" }),
+    ).toBeEnabled(),
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Отправить вопрос" }),
+  );
+  await screen.findByRole("button", { name: "Изменить вопрос" });
+  vi.mocked(documentsApi.getDocument).mockResolvedValue({
+    ...documentFixture,
+    status: "error",
+  });
+  fireEvent.focus(window);
+  await screen.findByText(/Часть выбранных файлов недоступна/);
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Изменить вопрос" }),
+    ).toBeEnabled(),
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Изменить вопрос" }),
+  );
+  await screen.findByText(/Часть выбранных файлов недоступна/);
+  expect(screen.getByRole("textbox", { name: "Вопрос" })).toHaveValue(
+    "Исходный вопрос",
+  );
+  expect(
+    screen.getByRole("button", { name: "Отправить вопрос" }),
+  ).toBeDisabled();
+  expect(messagesApi.createMessage).toHaveBeenCalledTimes(1);
+});
+
+it("переход в другой чат удаляет прежнее состояние, а возврат восстанавливает ключ из истории", async () => {
+  const answer = {
+    ...exchange.assistant_message,
+    generation_status: "failed" as const,
+    status: null,
+    content: "",
+    sources: [],
+    error: { code: "llm_timeout" as const, message: "Таймаут" },
+  };
+  vi.mocked(chatsApi.getChat).mockImplementation(async (_ws, id) => ({
+    ...chat,
+    id,
+    title: id === chat.id ? chat.title : "Другой разговор",
+  }));
+  vi.mocked(messagesApi.listMessages).mockImplementation(async (_ws, id) => ({
+    items: id === chat.id ? [exchange.user_message, answer] : [],
+    next_cursor: null,
+  }));
+  vi.mocked(messagesApi.createMessage).mockResolvedValue(exchange);
+  const storage = vi.spyOn(Storage.prototype, "setItem");
+  mount(true);
+  await screen.findByText(exchange.user_message.content);
+  await userEvent.click(
+    screen.getByRole("button", { name: "Другой чат", exact: true }),
+  );
+  await screen.findByRole("heading", { name: "Другой разговор" });
+  await screen.findByText("В этом чате пока нет сообщений.");
+  expect(
+    screen.queryByText(exchange.user_message.content),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Повторить отправку" }),
+  ).not.toBeInTheDocument();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Исходный чат", exact: true }),
+  );
+  await screen.findByText(exchange.user_message.content);
+  const retry = await screen.findByRole("button", {
+    name: "Повторить отправку",
+  });
+  await waitFor(() => expect(retry).toBeEnabled());
+  await userEvent.click(retry);
+  await screen.findByText(exchange.assistant_message.content);
+  expect(messagesApi.createMessage).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(messagesApi.createMessage).mock.calls[0][2]).toEqual({
+    client_message_id: exchange.user_message.client_message_id,
+    question: exchange.user_message.content,
+    scope: exchange.user_message.scope,
+    use_history: exchange.user_message.use_history,
+  });
+  expect(storage).not.toHaveBeenCalled();
+  storage.mockRestore();
 });

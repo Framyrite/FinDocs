@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { chatsApi } from "../../api/chats";
 import {
@@ -201,6 +201,28 @@ function ChatDetails({
   const navigate = useNavigate();
   const [chat, setChat] = useState<Chat | null>(null);
   const [scope, setScope] = useState<ChatScope | null>(null);
+  const [scopeReview, setScopeReview] = useState<{
+    value: ChatScope | null;
+    blocked: boolean;
+  }>({ value: null, blocked: false });
+  const scopeBlocked =
+    scope?.type === "documents" &&
+    (scopeReview.value !== scope || scopeReview.blocked);
+  const reviewScope = useCallback(
+    (value: ChatScope | null, blocked: boolean) => {
+      setScopeReview((previous) =>
+        previous.value === value && previous.blocked === blocked
+          ? previous
+          : { value, blocked },
+      );
+    },
+    [],
+  );
+  const [metadataRefresh, setMetadataRefresh] = useState(0);
+  const refreshMetadata = useCallback(
+    () => setMetadataRefresh((value) => value + 1),
+    [],
+  );
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
@@ -230,6 +252,12 @@ function ChatDetails({
     chatId,
     sessionSignal,
     canSend: writable && chat?.status === "active",
+    canStart:
+      !scopeBlocked &&
+      !history.isLoading &&
+      !history.error &&
+      !history.isRecovering,
+    historyMessages: history.messages,
     generating,
     onExchange: (exchange) => {
       const context = active.current;
@@ -364,6 +392,10 @@ function ChatDetails({
     };
   }, [workspaceId, chatId, sessionSignal]);
 
+  useEffect(() => {
+    if (metadataRefresh > 0) void active.current?.reload();
+  }, [metadataRefresh]);
+
   async function mutate(target: Chat, patch?: ChatPatch) {
     const context = active.current;
 
@@ -476,6 +508,7 @@ function ChatDetails({
               sessionSignal={sessionSignal}
               value={scope}
               onChange={setScope}
+              onValidationChange={reviewScope}
               disabled={
                 !writable ||
                 busy ||
@@ -550,12 +583,25 @@ function ChatDetails({
             chatId={chat.id}
             sessionSignal={sessionSignal}
             history={history}
+            onRefresh={refreshMetadata}
+            onRetry={sender.recover}
+            retryDisabled={
+              !writable ||
+              busy ||
+              refreshing ||
+              sender.hasAttempt ||
+              chat.status === "archived"
+            }
           />
           <MessageComposer
             sender={sender}
             scope={scope}
             generating={generating}
-            historyReady={!history.isLoading && !history.error}
+            historyReady={
+              !history.isLoading && !history.error && !history.isRecovering
+            }
+            scopeBlocked={scopeBlocked}
+            onScopeChange={setScope}
             disabled={
               !writable || busy || refreshing || chat.status === "archived"
             }

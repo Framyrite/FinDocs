@@ -39,3 +39,13 @@
   background: transparent;
   color: var(--fd-accent);
 }
+
+/* Предупреждение остаётся в потоке страницы, независимо от выпадающего списка. */
+.chat-scope-warning {
+  max-width: 420px;
+  color: #a43828;
+  font-size: 14px;
+}
+.chat-scope-warning p {
+  margin: 8px 0;
+}

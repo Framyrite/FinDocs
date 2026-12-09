@@ -236,7 +236,7 @@ it("кодирует все идентификаторы приватного п
 });
 
 const draft: MessageCreate = {
-  client_message_id: "99999999-9999-4999-8999-999999999999",
+  client_message_id: exchange.user_message.client_message_id,
   question: exchange.user_message.content,
   scope: exchange.user_message.scope as MessageCreate["scope"],
   use_history: exchange.user_message.use_history,
@@ -386,6 +386,36 @@ it("POST не принимает одинаковый ID вопроса и от�
     }),
   );
 
+  await expect(
+    messagesApi.createMessage(chat.workspace_id, chat.id, draft),
+  ).rejects.toBeInstanceOf(ApiResponseError);
+});
+
+it.each([undefined, null, ""])(
+  "отклоняет UserMessage без исходного client_message_id (%s)",
+  async (key) => {
+    fetchMock.mockResolvedValue(
+      reply({
+        items: [{ ...exchange.user_message, client_message_id: key }],
+        next_cursor: null,
+      }),
+    );
+    await expect(
+      messagesApi.listMessages(chat.workspace_id, chat.id),
+    ).rejects.toBeInstanceOf(ApiResponseError);
+  },
+);
+
+it("отклоняет POST-ответ с чужим ключом идемпотентности", async () => {
+  fetchMock.mockResolvedValue(
+    reply({
+      ...exchange,
+      user_message: {
+        ...exchange.user_message,
+        client_message_id: "different-key",
+      },
+    }),
+  );
   await expect(
     messagesApi.createMessage(chat.workspace_id, chat.id, draft),
   ).rejects.toBeInstanceOf(ApiResponseError);

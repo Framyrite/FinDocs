@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { missingRecoveryQuestion } from "../utils/message-recovery";
 import { messagesApi } from "../api/messages";
 import {
   ApiRequestError,
@@ -41,6 +42,7 @@ interface Context {
   controller: AbortController;
   busy: boolean;
   state: HistoryState;
+  cursors: Set<string>;
   loadPage: (cursor?: string) => Promise<void>;
 }
 
@@ -179,6 +181,7 @@ export function useChatMessages(
       controller,
       busy: false,
       state: emptyState(scope, revision, true),
+      cursors: new Set(),
       loadPage: async () => {},
     };
 
@@ -236,6 +239,9 @@ export function useChatMessages(
         );
 
         if (!isCurrent()) return;
+        if (page.next_cursor !== null && context.cursors.has(page.next_cursor))
+          throw new ApiResponseError(200);
+        if (cursor !== undefined) context.cursors.add(cursor);
 
         let messages = mergeMessages(
           older ? context.state.messages : [],
@@ -311,6 +317,16 @@ export function useChatMessages(
       } finally {
         if (isCurrent()) context.busy = false;
       }
+      // POST не повторяем автоматически. Читаем недостающий вопрос по курсору,
+      // чтобы ручной повтор использовал его исходный ключ и fingerprint.
+      if (
+        isCurrent() &&
+        !context.state.error &&
+        !context.state.olderError &&
+        context.state.nextCursor !== null &&
+        missingRecoveryQuestion(context.state.messages)
+      )
+        await context.loadPage(context.state.nextCursor);
     };
 
     void context.loadPage();
@@ -456,6 +472,8 @@ export function useChatMessages(
     isLoadingOlder: visible.isLoadingOlder,
     error: visible.error,
     olderError: visible.olderError,
+    isRecovering:
+      visible.nextCursor !== null && missingRecoveryQuestion(visible.messages),
     loadOlder,
     receive,
     reload,

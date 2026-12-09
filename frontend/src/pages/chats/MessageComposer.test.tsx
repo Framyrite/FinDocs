@@ -25,10 +25,12 @@ function Harness({
   scope = { type: "workspace" },
   disabled = false,
   generating = false,
+  onScopeChange,
 }: {
   scope?: ChatScope | null;
   disabled?: boolean;
   generating?: boolean;
+  onScopeChange?: (scope: ChatScope) => void;
 }) {
   const sender = useMessageSender({
     workspaceId: exchange.chat.workspace_id,
@@ -45,6 +47,7 @@ function Harness({
       scope={scope}
       disabled={disabled}
       generating={generating}
+      onScopeChange={onScopeChange}
     />
   );
 }
@@ -232,4 +235,42 @@ it("pending блокирует редактирование, сохраняя в
   expect(
     screen.getByRole("button", { name: "Повторить отправку" }),
   ).toBeEnabled();
+});
+
+it("редактирование восстанавливает исходный scope вместе с вопросом и use_history", async () => {
+  vi.mocked(messagesApi.createMessage).mockRejectedValueOnce(
+    new ApiNetworkError(new TypeError()),
+  );
+  const originalScope: ChatScope = {
+    type: "documents",
+    document_ids: ["original-document"],
+  };
+  const onScopeChange = vi.fn();
+  const { rerender } = render(
+    <Harness scope={originalScope} onScopeChange={onScopeChange} />,
+  );
+  await userEvent.click(
+    screen.getByRole("checkbox", { name: "Учитывать предыдущие сообщения" }),
+  );
+  await userEvent.type(
+    screen.getByRole("textbox", { name: "Вопрос" }),
+    "Исходный вопрос",
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Отправить вопрос" }),
+  );
+  await screen.findByRole("button", { name: "Изменить вопрос" });
+  rerender(
+    <Harness scope={{ type: "workspace" }} onScopeChange={onScopeChange} />,
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Изменить вопрос" }),
+  );
+  expect(onScopeChange).toHaveBeenCalledExactlyOnceWith(originalScope);
+  expect(screen.getByRole("textbox", { name: "Вопрос" })).toHaveValue(
+    "Исходный вопрос",
+  );
+  expect(
+    screen.getByRole("checkbox", { name: "Учитывать предыдущие сообщения" }),
+  ).not.toBeChecked();
 });

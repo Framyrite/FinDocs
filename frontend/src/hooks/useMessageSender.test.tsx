@@ -1,5 +1,5 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import exchangeFixture from "../../../qa/contracts/fixtures/message_exchange.json";
 import { messagesApi } from "../api/messages";
 import {
@@ -425,4 +425,216 @@ it("logout и размонтирование не оставляют дейст�
   });
 
   expect(received).not.toHaveBeenCalled();
+});
+
+describe("Редактирование запроса", () => {
+  it("редактирование без изменения параметров сохраняет исходный UUID", async () => {
+    vi.mocked(messagesApi.createMessage).mockRejectedValueOnce(
+      new ApiNetworkError(new TypeError()),
+    );
+    const { result } = mount();
+    send(result);
+    await waitFor(() => expect(result.current.phase).toBe("retryable"));
+    const original = structuredClone(
+      vi.mocked(messagesApi.createMessage).mock.calls[0][2],
+    );
+    let editing: MessageDraft | null = null;
+    act(() => {
+      editing = result.current.edit();
+    });
+    expect(editing).not.toBeNull();
+    send(result, editing!);
+    await waitFor(() => expect(result.current.phase).toBe("idle"));
+    expect(vi.mocked(messagesApi.createMessage).mock.calls[1][2]).toEqual(
+      original,
+    );
+  });
+  it("известный pending не позволяет отбросить ключ через редактирование", async () => {
+    vi.mocked(messagesApi.createMessage).mockRejectedValueOnce(
+      new ApiNetworkError(new TypeError()),
+    );
+    const { result, rerender, initialProps } = mount();
+    send(result);
+    await waitFor(() => expect(result.current.phase).toBe("retryable"));
+    rerender({ ...initialProps, generating: true });
+    act(() => {
+      expect(result.current.edit()).toBeNull();
+    });
+    expect(result.current.hasAttempt).toBe(true);
+  });
+
+  it("изменение порядка ID и крайних пробелов не создаёт новый запрос", async () => {
+    vi.mocked(messagesApi.createMessage).mockRejectedValueOnce(
+      new ApiNetworkError(new TypeError()),
+    );
+    const { result } = mount();
+    send(result, {
+      ...draft,
+      scope: { type: "documents", document_ids: ["a", "b"] },
+    });
+    await waitFor(() => expect(result.current.phase).toBe("retryable"));
+    const original = structuredClone(
+      vi.mocked(messagesApi.createMessage).mock.calls[0][2],
+    );
+    act(() => {
+      result.current.edit();
+    });
+    send(result, {
+      ...draft,
+      question: ` ${draft.question} `,
+      scope: { type: "documents", document_ids: ["b", "a"] },
+    });
+    await waitFor(() => expect(result.current.phase).toBe("idle"));
+    expect(vi.mocked(messagesApi.createMessage).mock.calls[1][2]).toEqual(
+      original,
+    );
+  });
+  it.each(["scope", "history"])(
+    "изменение %s после редактирования получает новый UUID",
+    async (field) => {
+      vi.mocked(messagesApi.createMessage).mockRejectedValueOnce(
+        new ApiNetworkError(new TypeError()),
+      );
+      const { result } = mount();
+      send(result);
+      await waitFor(() => expect(result.current.phase).toBe("retryable"));
+      const original = vi.mocked(messagesApi.createMessage).mock.calls[0][2]
+        .client_message_id;
+      act(() => {
+        result.current.edit();
+      });
+      send(
+        result,
+        field === "scope"
+          ? { ...draft, scope: { type: "workspace" } }
+          : { ...draft, use_history: false },
+      );
+      await waitFor(() => expect(result.current.phase).toBe("idle"));
+      expect(
+        vi.mocked(messagesApi.createMessage).mock.calls[1][2].client_message_id,
+      ).not.toBe(original);
+    },
+  );
+  it("смена чата удаляет ключ, сохранённый во время редактирования", async () => {
+    vi.mocked(messagesApi.createMessage).mockRejectedValueOnce(
+      new ApiNetworkError(new TypeError()),
+    );
+    const { result, rerender, initialProps } = mount();
+    send(result);
+    await waitFor(() => expect(result.current.phase).toBe("retryable"));
+    const original = vi.mocked(messagesApi.createMessage).mock.calls[0][2]
+      .client_message_id;
+    act(() => {
+      result.current.edit();
+    });
+    rerender({ ...initialProps, chatId: "another" });
+    send(result);
+    await waitFor(() => expect(result.current.phase).toBe("idle"));
+    expect(
+      vi.mocked(messagesApi.createMessage).mock.calls[1][2].client_message_id,
+    ).not.toBe(original);
+  });
+});
+
+describe("Восстановление из серверной истории", () => {
+  const user = exchange.user_message;
+  const original = {
+    client_message_id: user.client_message_id,
+    question: user.content,
+    scope: user.scope as MessageDraft["scope"],
+    use_history: user.use_history,
+  };
+
+  it.each(["pending", "failed"] as const)(
+    "после нового монтирования восстанавливает %s без нового UUID и дубликатов",
+    async (generation_status) => {
+      const answer = {
+        ...exchange.assistant_message,
+        generation_status,
+        status: null,
+        content: "",
+        sources: [],
+        error:
+          generation_status === "failed"
+            ? { code: "llm_timeout" as const, message: "Таймаут" }
+            : null,
+      };
+      const first = mount({ historyMessages: [user, answer] });
+      expect(messagesApi.createMessage).not.toHaveBeenCalled();
+      first.unmount();
+      const uuid = vi.spyOn(crypto, "randomUUID");
+      const pending = deferred<MessageExchange>();
+      vi.mocked(messagesApi.createMessage).mockReturnValueOnce(pending.promise);
+      const { result } = mount({
+        historyMessages: [user, answer],
+        generating: generation_status === "pending",
+      });
+      act(() => {
+        expect(result.current.recover(answer)).toBe(true);
+        expect(result.current.recover(answer)).toBe(false);
+      });
+      expect(uuid).not.toHaveBeenCalled();
+      expect(messagesApi.createMessage).toHaveBeenCalledExactlyOnceWith(
+        exchange.chat.workspace_id,
+        exchange.chat.id,
+        original,
+        expect.any(AbortSignal),
+      );
+      await act(async () => pending.resolve(exchange));
+      expect(result.current.phase).toBe("idle");
+      expect(received).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("completed и ответ без исходного вопроса не допускают повторной генерации", () => {
+    const { result } = mount({
+      historyMessages: [user, exchange.assistant_message],
+    });
+    act(() =>
+      expect(result.current.recover(exchange.assistant_message)).toBe(false),
+    );
+    expect(messagesApi.createMessage).not.toHaveBeenCalled();
+  });
+
+  it("отмена сессии не позволяет восстановить запрос предыдущего владельца", () => {
+    const answer = {
+      ...exchange.assistant_message,
+      generation_status: "pending" as const,
+      status: null,
+      content: "",
+      sources: [],
+      error: null,
+    };
+    const { result, session } = mount({ historyMessages: [user, answer] });
+    act(() => session.abort());
+    act(() => expect(result.current.recover(answer)).toBe(false));
+    expect(messagesApi.createMessage).not.toHaveBeenCalled();
+    expect(result.current.request).toBeNull();
+  });
+
+  it("завершение по GET очищает ожидающий запрос без ещё одного POST", async () => {
+    const answer = {
+      ...exchange.assistant_message,
+      generation_status: "pending" as const,
+      status: null,
+      content: "",
+      sources: [],
+      error: null,
+    };
+    vi.mocked(messagesApi.createMessage).mockResolvedValueOnce({
+      ...exchange,
+      assistant_message: answer,
+    });
+    const { result, rerender, initialProps } = mount({
+      historyMessages: [user, answer],
+    });
+    act(() => expect(result.current.recover(answer)).toBe(true));
+    await waitFor(() => expect(result.current.phase).toBe("waiting"));
+    rerender({
+      ...initialProps,
+      historyMessages: [user, exchange.assistant_message],
+    });
+    await waitFor(() => expect(result.current.hasAttempt).toBe(false));
+    expect(messagesApi.createMessage).toHaveBeenCalledTimes(1);
+  });
 });

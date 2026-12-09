@@ -10,6 +10,8 @@ interface Props {
   disabled: boolean;
   generating: boolean;
   historyReady?: boolean;
+  scopeBlocked?: boolean;
+  onScopeChange?: (scope: ChatScope) => void;
 }
 
 export function MessageComposer({
@@ -18,6 +20,8 @@ export function MessageComposer({
   disabled,
   generating,
   historyReady = true,
+  scopeBlocked = false,
+  onScopeChange,
 }: Props) {
   const [question, setQuestion] = useState("");
   const [useHistory, setUseHistory] = useState(true);
@@ -58,7 +62,7 @@ export function MessageComposer({
 
   function submit() {
     // В т.ч. Enter проходит через те же ограничения, что и кнопка.
-    if (locked || !scope || length < 1 || length > 2000) return;
+    if (locked || scopeBlocked || !scope || length < 1 || length > 2000) return;
     if (sender.send({ question, scope, use_history: useHistory }))
       setQuestion("");
   }
@@ -99,6 +103,7 @@ export function MessageComposer({
                 onClick={() => {
                   const previous = sender.edit();
                   if (previous) {
+                    onScopeChange?.(previous.scope);
                     setQuestion(previous.question);
                     setUseHistory(previous.use_history);
                     focusAfterEdit.current = true;
@@ -155,7 +160,9 @@ export function MessageComposer({
             type="submit"
             className="chat-send-button"
             aria-label="Отправить вопрос"
-            disabled={locked || !scope || length < 1 || length > 2000}
+            disabled={
+              locked || scopeBlocked || !scope || length < 1 || length > 2000
+            }
           >
             <Icon name="send" size={22} />
           </button>
