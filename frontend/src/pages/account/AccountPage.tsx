@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { Navigate } from "react-router-dom";
+import { Navigate, useBlocker, useBeforeUnload } from "react-router-dom";
 import { accountApi } from "../../api/account";
 import { ApiRequestError } from "../../api/errors";
 import { useAuth } from "../../auth/auth-context";
@@ -65,6 +65,9 @@ export function AccountPage() {
   const auth = useAuth();
   const { cancelPendingAction } = auth;
   const alive = useRef(false);
+  // Локальная блокировка охватывает POST и проверку владельца результата.
+  const issuingRef = useRef(false);
+  const [issuingCode, setIssuingCode] = useState(false);
   const [code, setCode] = useState<{
     value: string;
     owner: AbortSignal;
@@ -80,6 +83,20 @@ export function AccountPage() {
     failure: unknown;
   } | null>(null);
   const currentUserId = auth.session?.user.id;
+  const navigationLocked =
+    auth.status !== "anonymous" &&
+    (issuingCode || Boolean(code && !code.owner.aborted));
+  const blocker = useBlocker(navigationLocked);
+  useEffect(() => {
+    if (blocker.state === "blocked") blocker.reset();
+  }, [blocker]);
+  useBeforeUnload(
+    useCallback((event) => {
+      if (!issuingRef.current) return;
+      event.preventDefault();
+      event.returnValue = "";
+    }, []),
+  );
 
   useEffect(() => {
     alive.current = true;
@@ -201,6 +218,7 @@ export function AccountPage() {
 
   function recovery(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (issuingRef.current || auth.isSubmitting) return;
     const form = event.currentTarget;
     const password = field(form, "password");
     if (!password || Array.from(password).length > PASSWORD_MAX_LENGTH) {
@@ -213,6 +231,8 @@ export function AccountPage() {
       )
     )
       return;
+    issuingRef.current = true;
+    setIssuingCode(true);
     void run(
       async () => {
         const value = await auth.regenerateRecoveryCode({ password });
@@ -225,7 +245,10 @@ export function AccountPage() {
       },
       "",
       form,
-    );
+    ).finally(() => {
+      issuingRef.current = false;
+      if (alive.current) setIssuingCode(false);
+    });
   }
 
   const validCode = code && !code.owner.aborted ? code : null;
@@ -278,6 +301,12 @@ export function AccountPage() {
           />
           <main className="account-main">
             <h1>Аккаунт</h1>
+            {issuingCode && (
+              <p role="status" className="account-notice">
+                Выпускаем код восстановления. Дождитесь завершения — переходы
+                временно заблокированы.
+              </p>
+            )}
             {notice && (
               <p role="status" className="account-notice">
                 {notice}

@@ -7,7 +7,11 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import {
+  createMemoryRouter,
+  RouterProvider,
+  useLocation,
+} from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import authFixture from "../../../../qa/contracts/fixtures/auth_response.json";
 import sessionFixture from "../../../../qa/contracts/fixtures/session.json";
@@ -60,15 +64,29 @@ function deferred<T>() {
 function Location() {
   return <output data-testid="path">{useLocation().pathname}</output>;
 }
-function mount() {
-  return render(
-    <MemoryRouter initialEntries={["/account"]}>
-      <AuthProvider>
-        <AppRoutes />
-        <Location />
-      </AuthProvider>
-    </MemoryRouter>,
+function mount(initialEntries = ["/account"]) {
+  const router = createMemoryRouter(
+    [
+      {
+        path: "*",
+        element: (
+          <>
+            <AppRoutes />
+            <Location />
+          </>
+        ),
+      },
+    ],
+    { initialEntries },
   );
+  return {
+    ...render(
+      <AuthProvider>
+        <RouterProvider router={router} />
+      </AuthProvider>,
+    ),
+    router,
+  };
 }
 async function loaded() {
   await screen.findByRole("heading", { name: "Аккаунт", exact: true });
@@ -409,4 +427,107 @@ it("404 отзыва сессии сохраняет профиль и свер�
     expect(screen.queryByText("Other browser")).not.toBeInTheDocument(),
   );
   expect(screen.getByTestId("path")).toHaveTextContent("/account");
+});
+
+it("переход в библиотеку и Назад во время выпуска кода не размонтируют страницу и не отменяют запрос", async () => {
+  const result = deferred<RecoveryCodeResponse>();
+  vi.mocked(accountApi.regenerateRecoveryCode).mockReturnValueOnce(
+    result.promise,
+  );
+  const { router } = mount(["/not-found", "/account"]);
+  await loaded();
+  await userEvent.type(
+    screen.getByLabelText("Пароль для нового кода"),
+    "current password",
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Выпустить новый код" }),
+  );
+  const signal = vi.mocked(accountApi.regenerateRecoveryCode).mock.calls[0][1];
+  await userEvent.click(screen.getByRole("link", { name: /Мои документы/ }));
+  expect(screen.getByTestId("path")).toHaveTextContent("/account");
+  expect(signal?.aborted).toBe(false);
+  await act(async () => {
+    await router.navigate(
+      `/w/${authFixture.personal_workspace_id}/chats/cccccccc-cccc-4ccc-8ccc-cccccccccccc`,
+    );
+  });
+  expect(screen.getByTestId("path")).toHaveTextContent("/account");
+  expect(signal?.aborted).toBe(false);
+  await act(async () => {
+    await router.navigate(-1);
+  });
+  expect(screen.getByTestId("path")).toHaveTextContent("/account");
+  expect(signal?.aborted).toBe(false);
+  const unload = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(unload);
+  expect(unload.defaultPrevented).toBe(true);
+  await act(async () => result.resolve(recoveryFixture));
+  await screen.findByText(recoveryFixture.recovery_code);
+  expect(accountApi.regenerateRecoveryCode).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    await router.navigate(`/w/${authFixture.personal_workspace_id}/library`);
+  });
+  expect(screen.getByTestId("path")).toHaveTextContent("/account");
+  await userEvent.click(
+    screen.getByRole("checkbox", { name: "Код восстановления сохранён" }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Продолжить" }));
+  const cleared = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(cleared);
+  expect(cleared.defaultPrevented).toBe(false);
+  await act(async () => {
+    await router.navigate("/not-found");
+  });
+  expect(screen.getByTestId("path")).toHaveTextContent("/not-found");
+});
+
+it("ошибка выпуска кода снимает блокировку переходов и предупреждение закрытия", async () => {
+  vi.mocked(accountApi.regenerateRecoveryCode).mockRejectedValueOnce(
+    new ApiRequestError(401, "bad", undefined, { code: "invalid_credentials" }),
+  );
+  const { router } = mount();
+  await loaded();
+  await userEvent.type(
+    screen.getByLabelText("Пароль для нового кода"),
+    "wrong",
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Выпустить новый код" }),
+  );
+  await screen.findByText("Неверный текущий пароль.");
+  const event = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(false);
+  await act(async () => {
+    await router.navigate("/not-found");
+  });
+  expect(screen.getByTestId("path")).toHaveTextContent("/not-found");
+});
+
+it("блокировка выпуска не препятствует принудительному выходу и не показывает поздний код", async () => {
+  const result = deferred<RecoveryCodeResponse>();
+  vi.mocked(accountApi.regenerateRecoveryCode).mockReturnValueOnce(
+    result.promise,
+  );
+  mount();
+  await loaded();
+  await userEvent.type(
+    screen.getByLabelText("Пароль для нового кода"),
+    "current password",
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Выпустить новый код" }),
+  );
+  act(() => notifySessionExpired());
+  await waitFor(() =>
+    expect(screen.getByTestId("path")).toHaveTextContent("/login"),
+  );
+  await act(async () => result.resolve(recoveryFixture));
+  expect(
+    screen.queryByText(recoveryFixture.recovery_code),
+  ).not.toBeInTheDocument();
+  const event = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(false);
 });
