@@ -460,7 +460,13 @@ export function useDocumentActions(options: Options) {
       } catch (error) {
         if (!requestIsCurrent(context, key, controller)) return false;
 
-        if (error instanceof ApiRequestError && error.status === 404) {
+        // Отсутствие оригинала (blob_not_found) не означает удаление записи.
+        // Только подтверждённый document_not_found инвалидирует документ.
+        if (
+          error instanceof ApiRequestError &&
+          error.status === 404 &&
+          error.code === "document_not_found"
+        ) {
           publish(context, () => ({
             notice: "Документ уже удалён или больше недоступен.",
           }));

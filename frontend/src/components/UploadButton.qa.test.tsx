@@ -22,7 +22,7 @@ describe("UploadButton QA Edge Cases", () => {
     fireEvent.change(input, { target: { files: [largeFile] } });
 
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "Размер файла превышает 10 МБ.",
+      "Размер файла превышает 10 МиБ.",
     );
     expect(screen.getByRole("button", { name: "Загрузить" })).toBeDisabled();
     expect(handleUpload).not.toHaveBeenCalled();

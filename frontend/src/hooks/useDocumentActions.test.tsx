@@ -352,9 +352,11 @@ it("удаление отменяет незавершённое скачива�
   expect(saveFile).not.toHaveBeenCalled();
 });
 
-it("404 оригинала очищает связанные данные без запуска скачивания", async () => {
+it("document_not_found при скачивании очищает связанные данные без запуска скачивания", async () => {
   vi.mocked(documentsApi.getOriginal).mockRejectedValueOnce(
-    new ApiRequestError(404, "document_not_found", "Документ недоступен."),
+    new ApiRequestError(404, "Документ недоступен.", undefined, {
+      code: "document_not_found",
+    }),
   );
 
   const { result, onUnavailable } = mount();
@@ -530,3 +532,31 @@ it("в архивном пространстве разрешает чтение
   expect(documentsApi.deleteDocument).not.toHaveBeenCalled();
   expect(saveFile).toHaveBeenCalledTimes(1);
 });
+
+it.each(["blob_not_found", undefined] as const)(
+  "404 с кодом %s сохраняет документ и показывает ошибку скачивания",
+  async (code) => {
+    vi.mocked(documentsApi.getOriginal).mockRejectedValueOnce(
+      new ApiRequestError(404, "Оригинал недоступен.", "Оригинал недоступен.", {
+        code,
+      }),
+    );
+    const { result, onUnavailable, reloadDocuments } = mount();
+
+    await act(async () => {
+      expect(await result.current.download(document)).toBe(false);
+    });
+
+    expect(onUnavailable).not.toHaveBeenCalled();
+    expect(reloadDocuments).not.toHaveBeenCalled();
+    expect(result.current.errors[document.id]).toBe("Оригинал недоступен.");
+    expect(result.current.notice).toBeNull();
+    expect(saveFile).not.toHaveBeenCalled();
+
+    await act(async () => {
+      expect(await result.current.download(document)).toBe(true);
+    });
+    expect(saveFile).toHaveBeenCalledTimes(1);
+    expect(result.current.errors[document.id]).toBe("");
+  },
+);

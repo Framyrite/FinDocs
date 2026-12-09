@@ -1,3 +1,4 @@
+import { formatFileSize } from "../../utils/format-file-size";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { getApiErrorMessage } from "../../api/errors";
@@ -22,16 +23,6 @@ const labels: Record<DocumentStatus, string> = {
   ready: "Готов",
   error: "Ошибка",
 };
-
-function size(bytes: number) {
-  if (bytes < 1024 * 1024) {
-    return `${Math.ceil(bytes / 1024).toLocaleString("ru-RU")} КиБ`;
-  }
-
-  return `${(bytes / 1024 / 1024).toLocaleString("ru-RU", {
-    maximumFractionDigits: 2,
-  })} МиБ`;
-}
 
 interface DeleteConfirmationProps {
   document: Document;
@@ -298,8 +289,8 @@ function LibraryWorkspace({
                 {usage && (
                   <span>
                     Документы: {usage.document_count} из {usage.document_limit}
-                    {" · "}Место: {size(usage.storage_bytes)} из{" "}
-                    {size(usage.storage_limit_bytes)}
+                    {" · "}Место: {formatFileSize(usage.storage_bytes)} из{" "}
+                    {formatFileSize(usage.storage_limit_bytes)}
                   </span>
                 )}
 
@@ -403,7 +394,7 @@ function LibraryWorkspace({
                           </button>
 
                           <p className="document-size">
-                            {size(document.size_bytes)}
+                            {formatFileSize(document.size_bytes)}
                             {actions.downloadingIds.includes(document.id)
                               ? " · Скачиваем…"
                               : ""}
