@@ -14,11 +14,45 @@
   margin-left: auto;
 }
 
-.library-usage {
+.library-page .app-workspace {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: 12px;
+}
+.library-page .documents-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+}
+.library-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--fd-heading);
+}
+.library-limits {
+  position: relative;
+  margin-left: auto;
+}
+.library-limits summary {
+  cursor: pointer;
+  color: var(--fd-text);
+}
+.library-limits-content {
+  position: absolute;
+  z-index: 5;
+  right: 0;
+  bottom: calc(100% + 12px);
+  width: min(320px, calc(100vw - 64px));
+  padding: 16px;
+  border: 1px solid var(--fd-border);
+  border-radius: 12px;
+  background: var(--fd-surface);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 8%);
+  color: var(--fd-text);
+  line-height: 1.5;
+}
+.library-limits-content p + p {
+  margin-top: 8px;
 }
 
 .library-filters {
@@ -88,10 +122,13 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  justify-content: center;
-  gap: 12px;
-  padding: 20px;
-  font-size: 12px;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: auto;
+  padding: 16px 24px;
+  border-top: 1px solid var(--fd-border);
+  font-size: 13px;
+  color: var(--fd-text);
 }
 
 .library-confirm {

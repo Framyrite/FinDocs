@@ -93,7 +93,11 @@ it("показывает библиотеку, серверные квоты и 
   mount();
   await loaded();
 
-  expect(screen.getByText(/Документы: 1 из 200/)).toBeInTheDocument();
+  const limits = screen.getByText("Лимиты").closest("details");
+  expect(limits).not.toHaveAttribute("open");
+  await userEvent.click(screen.getByText("Лимиты"));
+  expect(limits).toHaveAttribute("open");
+  expect(screen.getByText(/Документы: 1 из 200/)).toBeVisible();
   expect(
     within(screen.getByRole("table")).getByText("Готов"),
   ).toBeInTheDocument();

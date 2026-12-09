@@ -16,7 +16,7 @@ describe("Возврат после входа", () => {
     expect(getPersonalLibraryPath(workspaceId)).toBe(library);
   });
 
-  it.each([library, chat, "/account"])(
+  it.each([library, chat, `/w/${workspaceId}/chats`, "/account"])(
     "сохраняет известный приватный путь %s",
     (path) => {
       expect(getLoginReturnState(path)).toEqual({ returnTo: path });

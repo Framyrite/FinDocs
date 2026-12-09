@@ -42,6 +42,7 @@ export function AppRoutes() {
       <Route element={<RequireAuth />}>
         <Route path="/w/:workspaceId" element={<RequirePersonalWorkspace />}>
           <Route path="library" element={<LibraryPage />} />
+          <Route path="chats" element={<ChatsPage />} />
           <Route path="chats/:chatId" element={<ChatsPage />} />
         </Route>
       </Route>

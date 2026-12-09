@@ -101,6 +101,7 @@ function mount(withNavigation = false) {
       <AuthProvider>
         <Routes>
           <Route element={<RequireAuth />}>
+            <Route path="/w/:workspaceId/chats" element={<ChatsPage />} />
             <Route
               path="/w/:workspaceId/chats/:chatId"
               element={<ChatsPage />}
@@ -123,11 +124,22 @@ async function loaded() {
   await screen.findByRole("heading", { name: chat.title });
 }
 
-async function menu() {
-  await userEvent.click(
-    screen.getByRole("button", { name: "Чаты", exact: true }),
-  );
+async function sidebar() {
   return screen.findByRole("region", { name: "Список чатов" });
+}
+
+async function actionButton(name: string, title?: string) {
+  const panel = await sidebar();
+  const link = title
+    ? await within(panel).findByRole("link", { name: title, exact: true })
+    : panel.querySelector('a[aria-current="page"]');
+  if (!link) throw new Error("Не найден выбранный чат в списке");
+  const row = link.closest("li")!;
+  const menu = row.querySelector("details")!;
+  const summary = menu.querySelector("summary")!;
+  if (!menu.open && summary.getAttribute("aria-disabled") !== "true")
+    await userEvent.click(summary);
+  return within(row).getByRole("button", { name, exact: true, hidden: true });
 }
 
 beforeEach(() => {
@@ -176,26 +188,31 @@ it("открывает чат по адресу и читает его серв�
     chat.id,
     expect.any(AbortSignal),
   );
-  expect(chatsApi.listChats).not.toHaveBeenCalled();
+  expect(chatsApi.listChats).toHaveBeenCalled();
 });
 
-it("меню чатов загружает список только после открытия; Escape закрывает его", async () => {
+it("постоянный список не закрывается Escape, вкладка Чаты открывает отдельный раздел", async () => {
   mount();
   await loaded();
-  const panel = await menu();
-
+  const panel = await sidebar();
   expect(
     await within(panel).findByRole("link", { name: chat.title }),
   ).toHaveAttribute("href", path);
-
   await userEvent.keyboard("{Escape}");
-
+  expect(panel).toBeInTheDocument();
+  const tab = screen.getByRole("link", { name: "Чаты", exact: true });
+  expect(tab).toHaveAttribute("aria-current", "page");
+  await userEvent.click(tab);
+  await screen.findByRole("heading", { name: "Ваши чаты" });
+  expect(screen.getByTestId("location")).toHaveTextContent(
+    `/w/${chat.workspace_id}/chats`,
+  );
   expect(
-    screen.queryByRole("region", { name: "Список чатов" }),
+    screen.queryByRole("textbox", { name: "Вопрос" }),
   ).not.toBeInTheDocument();
   expect(
-    screen.getByRole("button", { name: "Чаты", exact: true }),
-  ).toHaveFocus();
+    screen.getByRole("region", { name: "Список чатов" }),
+  ).toBeInTheDocument();
 });
 
 it("поиск и архив передаются серверу; следующая страница использует курсор", async () => {
@@ -206,7 +223,7 @@ it("поиск и архив передаются серверу; следующ
 
   mount();
   await loaded();
-  const panel = await menu();
+  const panel = await sidebar();
   await within(panel).findByRole("link", { name: chat.title });
 
   await userEvent.click(
@@ -221,6 +238,7 @@ it("поиск и архив передаются серверу; следующ
     ),
   );
 
+  await userEvent.click(within(panel).getByLabelText("Фильтры чатов"));
   await userEvent.selectOptions(
     within(panel).getByLabelText("Статус чатов"),
     "archived",
@@ -246,7 +264,7 @@ it("создание не подставляет локальный заголо
 
   mount();
   await loaded();
-  const panel = await menu();
+  const panel = await sidebar();
 
   await userEvent.dblClick(
     within(panel).getByRole("button", { name: "Новый чат" }),
@@ -283,9 +301,7 @@ it("переименование отправляет исходную верс�
   mount();
   await loaded();
 
-  await userEvent.click(
-    screen.getByRole("button", { name: "Переименовать", exact: true }),
-  );
+  await userEvent.click(await actionButton("Переименовать"));
   await userEvent.clear(screen.getByLabelText("Название чата"));
   await userEvent.type(screen.getByLabelText("Название чата"), "  Мой чат  ");
   await userEvent.click(
@@ -306,9 +322,7 @@ it("пустое и слишком длинное имя не отправляю
   mount();
   await loaded();
 
-  await userEvent.click(
-    screen.getByRole("button", { name: "Переименовать", exact: true }),
-  );
+  await userEvent.click(await actionButton("Переименовать"));
 
   const input = screen.getByLabelText("Название чата");
   fireEvent.change(input, { target: { value: "   " } });
@@ -347,7 +361,7 @@ it("409 перечитывает версию без автоматическо�
     version: 2,
   });
 
-  await userEvent.click(screen.getByRole("button", { name: "В архив" }));
+  await userEvent.click(await actionButton("В архив"));
   await screen.findByRole("heading", { name: "Из другой вкладки" });
 
   expect(chatsApi.updateChat).toHaveBeenCalledTimes(1);
@@ -361,19 +375,13 @@ it("архивирование и возврат используют новые
 
   mount();
   await loaded();
-  await userEvent.click(screen.getByRole("button", { name: "В архив" }));
+  await userEvent.click(await actionButton("В архив"));
   await screen.findByText("Чат в архиве. Доступно только чтение.");
 
-  expect(
-    screen.getByRole("button", { name: "Переименовать", exact: true }),
-  ).toBeDisabled();
-  expect(
-    screen.getByRole("button", { name: "Удалить чат", exact: true }),
-  ).toBeEnabled();
+  expect(await actionButton("Переименовать")).toBeDisabled();
+  expect(await actionButton("Удалить чат")).toBeEnabled();
 
-  await userEvent.click(
-    screen.getByRole("button", { name: "Вернуть из архива" }),
-  );
+  await userEvent.click(await actionButton("Вернуть из архива"));
 
   await waitFor(() =>
     expect(chatsApi.updateChat).toHaveBeenLastCalledWith(
@@ -385,13 +393,11 @@ it("архивирование и возврат используют новые
   );
 });
 
-it("удаление требует подтверждения и возвращает в библиотеку", async () => {
+it("удаление требует подтверждения и возвращает к списку чатов", async () => {
   mount();
   await loaded();
 
-  await userEvent.click(
-    screen.getByRole("button", { name: "Удалить чат", exact: true }),
-  );
+  await userEvent.click(await actionButton("Удалить чат"));
   expect(chatsApi.deleteChat).not.toHaveBeenCalled();
 
   await userEvent.click(
@@ -399,14 +405,12 @@ it("удаление требует подтверждения и возвращ
   );
   expect(chatsApi.deleteChat).not.toHaveBeenCalled();
 
-  await userEvent.click(
-    screen.getByRole("button", { name: "Удалить чат", exact: true }),
-  );
+  await userEvent.click(await actionButton("Удалить чат"));
   await userEvent.click(
     screen.getByRole("button", { name: "Удалить", exact: true }),
   );
 
-  await screen.findByRole("heading", { name: "Библиотека" });
+  await screen.findByRole("heading", { name: "Ваши чаты" });
   expect(chatsApi.deleteChat).toHaveBeenCalledTimes(1);
 });
 
@@ -418,9 +422,7 @@ it("сетевая ошибка PATCH сохраняет диалог и поз�
   mount();
   await loaded();
 
-  await userEvent.click(
-    screen.getByRole("button", { name: "Переименовать", exact: true }),
-  );
+  await userEvent.click(await actionButton("Переименовать"));
   await userEvent.click(
     screen.getByRole("button", { name: "Сохранить", exact: true }),
   );
@@ -441,7 +443,7 @@ it("возврат во время PATCH не отменяет его и отк�
 
   mount();
   await loaded();
-  await userEvent.click(screen.getByRole("button", { name: "В архив" }));
+  await userEvent.click(await actionButton("В архив"));
 
   const signal = vi.mocked(chatsApi.updateChat).mock.calls[0][3];
 
@@ -495,12 +497,10 @@ it("архивное пространство блокирует изменен�
   mount();
   await loaded();
 
-  expect(screen.getByRole("button", { name: "В архив" })).toBeDisabled();
-  expect(
-    screen.getByRole("button", { name: "Удалить чат", exact: true }),
-  ).toBeDisabled();
+  expect(await actionButton("В архив")).toBeDisabled();
+  expect(await actionButton("Удалить чат")).toBeDisabled();
 
-  const panel = await menu();
+  const panel = await sidebar();
   expect(
     within(panel).getByRole("button", { name: "Новый чат" }),
   ).toBeDisabled();
@@ -512,7 +512,7 @@ it("истечение сессии отменяет незавершённое 
 
   mount();
   await loaded();
-  const panel = await menu();
+  const panel = await sidebar();
 
   await userEvent.click(
     within(panel).getByRole("button", { name: "Новый чат" }),
@@ -536,7 +536,7 @@ it("ошибка создания видна внутри открытого с�
 
   mount();
   await loaded();
-  const panel = await menu();
+  const panel = await sidebar();
 
   await userEvent.click(
     within(panel).getByRole("button", { name: "Новый чат" }),
@@ -569,7 +569,7 @@ it("переход в другой чат сбрасывает явный выб
   ).toBeInTheDocument();
 
   await userEvent.keyboard("{Escape}");
-  const panel = await menu();
+  const panel = await sidebar();
 
   const next = {
     ...chat,
@@ -1172,4 +1172,269 @@ it("переход в другой чат удаляет прежнее сост
   });
   expect(storage).not.toHaveBeenCalled();
   storage.mockRestore();
+});
+
+it("переход между списком и разговором сохраняет поиск и выбранный фильтр списка", async () => {
+  mount();
+  await loaded();
+  const panel = await sidebar();
+  await within(panel).findByRole("link", { name: chat.title });
+  await userEvent.click(within(panel).getByLabelText("Фильтры чатов"));
+  await userEvent.selectOptions(
+    within(panel).getByLabelText("Статус чатов"),
+    "archived",
+  );
+  await userEvent.type(within(panel).getByLabelText("Поиск чатов"), "аренда");
+  await userEvent.click(within(panel).getByRole("button", { name: "Найти" }));
+  await within(panel).findByRole("link", { name: chat.title });
+  await userEvent.click(
+    screen.getByRole("link", { name: "Чаты", exact: true }),
+  );
+  await screen.findByRole("heading", { name: "Ваши чаты" });
+  expect(screen.getByLabelText("Поиск чатов")).toHaveValue("аренда");
+  expect(screen.getByLabelText("Статус чатов")).toHaveValue("archived");
+  await userEvent.click(screen.getByRole("link", { name: chat.title }));
+  await loaded();
+  expect(screen.getByLabelText("Поиск чатов")).toHaveValue("аренда");
+  expect(screen.getByLabelText("Статус чатов")).toHaveValue("archived");
+});
+
+function anotherChat(): Chat {
+  return {
+    ...chat,
+    id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    title: "Другой разговор",
+  };
+}
+
+it("компактная шапка списка содержит плюс, поиск и скрытый фильтр статуса", async () => {
+  mount();
+  await loaded();
+  const panel = await sidebar();
+  expect(
+    within(panel).getByRole("button", { name: "Новый чат" }),
+  ).toHaveAttribute("title", "Новый чат");
+  expect(within(panel).getByLabelText("Поиск чатов")).toBeVisible();
+  const filter = within(panel).getByLabelText("Фильтры чатов");
+  expect(filter.closest("details")).not.toHaveAttribute("open");
+  await userEvent.click(filter);
+  expect(within(panel).getByLabelText("Статус чатов")).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  expect(filter.closest("details")).not.toHaveAttribute("open");
+  const row = panel.querySelector('a[aria-current="page"]')!.closest("li")!;
+  expect(within(row).getByText("Переименовать")).not.toBeVisible();
+  expect(await actionButton("Переименовать")).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  expect(within(row).getByText("Переименовать")).not.toBeVisible();
+});
+
+it("сворачивание панели сохраняет поиск, область поиска и набранный вопрос", async () => {
+  mount();
+  await loaded();
+  await screen.findByText(exchange.assistant_message.content);
+  const panel = await sidebar();
+  await userEvent.type(within(panel).getByLabelText("Поиск чатов"), "аренда");
+  await userEvent.click(within(panel).getByRole("button", { name: "Найти" }));
+  await userEvent.click(
+    screen.getByRole("button", { name: /^Область поиска:/ }),
+  );
+  await userEvent.click(
+    await screen.findByRole("button", {
+      name: "Все документы пространства",
+      exact: true,
+    }),
+  );
+  await userEvent.keyboard("{Escape}");
+  await userEvent.type(
+    screen.getByRole("textbox", { name: "Вопрос" }),
+    "Мой черновик",
+  );
+  const reads = vi.mocked(messagesApi.listMessages).mock.calls.length;
+  await userEvent.click(
+    screen.getByRole("button", { name: "Свернуть панель чатов" }),
+  );
+  expect(within(panel).getByLabelText("Поиск чатов")).not.toBeVisible();
+  expect(screen.getByRole("textbox", { name: "Вопрос" })).toHaveValue(
+    "Мой черновик",
+  );
+  expect(
+    screen.getByRole("button", {
+      name: "Область поиска: Все документы пространства",
+    }),
+  ).toBeInTheDocument();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Развернуть панель чатов" }),
+  );
+  expect(within(panel).getByLabelText("Поиск чатов")).toHaveValue("аренда");
+  expect(messagesApi.listMessages).toHaveBeenCalledTimes(reads);
+});
+
+it("переименование другого чата не меняет открытую переписку и её черновик", async () => {
+  let other = anotherChat();
+  vi.mocked(chatsApi.listChats).mockImplementation(async () => ({
+    items: [chat, other],
+    next_cursor: null,
+  }));
+  vi.mocked(chatsApi.updateChat).mockImplementation(async (_ws, id, patch) => {
+    expect(id).toBe(other.id);
+    other = { ...other, title: patch.title!, version: 2 };
+    return other;
+  });
+  mount();
+  await loaded();
+  await waitFor(() =>
+    expect(screen.getByRole("textbox", { name: "Вопрос" })).toBeEnabled(),
+  );
+  await userEvent.type(
+    screen.getByRole("textbox", { name: "Вопрос" }),
+    "Не терять черновик",
+  );
+  expect(screen.getByRole("textbox", { name: "Вопрос" })).toHaveValue(
+    "Не терять черновик",
+  );
+  await userEvent.click(await actionButton("Переименовать", other.title));
+  expect(screen.getByLabelText("Название чата")).toHaveValue(other.title);
+  await userEvent.clear(screen.getByLabelText("Название чата"));
+  await userEvent.type(
+    screen.getByLabelText("Название чата"),
+    "Новое имя другого",
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Сохранить", exact: true }),
+  );
+  await screen.findByRole("link", { name: "Новое имя другого" });
+  expect(chatsApi.updateChat).toHaveBeenCalledWith(
+    chat.workspace_id,
+    other.id,
+    { title: "Новое имя другого", version: 1 },
+    expect.any(AbortSignal),
+  );
+  expect(screen.getByTestId("location")).toHaveTextContent(path);
+  expect(screen.getByRole("heading", { name: chat.title })).toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "Вопрос" })).toHaveValue(
+    "Не терять черновик",
+  );
+  expect(chatsApi.getChat).toHaveBeenCalledTimes(1);
+});
+
+it("архивирование другого чата обновляет список и сохраняет выбранный разговор", async () => {
+  let other = anotherChat();
+  vi.mocked(chatsApi.listChats).mockImplementation(async () => ({
+    items: other.status === "active" ? [chat, other] : [chat],
+    next_cursor: null,
+  }));
+  vi.mocked(chatsApi.updateChat).mockImplementation(async () => {
+    other = { ...other, status: "archived", version: 2 };
+    return other;
+  });
+  mount();
+  await loaded();
+  await userEvent.click(await actionButton("В архив", other.title));
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("link", { name: other.title }),
+    ).not.toBeInTheDocument(),
+  );
+  expect(screen.getByTestId("location")).toHaveTextContent(path);
+  expect(chatsApi.updateChat).toHaveBeenCalledWith(
+    chat.workspace_id,
+    other.id,
+    { status: "archived", version: 1 },
+    expect.any(AbortSignal),
+  );
+});
+
+it("удаление другого чата требует подтверждения и не закрывает текущий", async () => {
+  const other = anotherChat();
+  let exists = true;
+  vi.mocked(chatsApi.listChats).mockImplementation(async () => ({
+    items: exists ? [chat, other] : [chat],
+    next_cursor: null,
+  }));
+  vi.mocked(chatsApi.deleteChat).mockImplementation(async () => {
+    exists = false;
+  });
+  mount();
+  await loaded();
+  await userEvent.click(await actionButton("Удалить чат", other.title));
+  expect(chatsApi.deleteChat).not.toHaveBeenCalled();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Отмена", exact: true }),
+  );
+  expect(chatsApi.deleteChat).not.toHaveBeenCalled();
+  await userEvent.click(await actionButton("Удалить чат", other.title));
+  await userEvent.click(
+    screen.getByRole("button", { name: "Удалить", exact: true }),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("link", { name: other.title }),
+    ).not.toBeInTheDocument(),
+  );
+  expect(screen.getByTestId("location")).toHaveTextContent(path);
+  expect(chatsApi.deleteChat).toHaveBeenCalledExactlyOnceWith(
+    chat.workspace_id,
+    other.id,
+    expect.any(AbortSignal),
+  );
+});
+
+it("409 другого чата обновляет версии без автоматического повторного PATCH", async () => {
+  let other = anotherChat();
+  vi.mocked(chatsApi.listChats).mockImplementation(async () => ({
+    items: [chat, other],
+    next_cursor: null,
+  }));
+  vi.mocked(chatsApi.updateChat)
+    .mockImplementationOnce(async () => {
+      other = { ...other, version: 2, title: "Изменён другим клиентом" };
+      throw new ApiRequestError(
+        409,
+        "conflict",
+        "Чат изменён в другой вкладке.",
+        { code: "version_conflict" },
+      );
+    })
+    .mockImplementationOnce(async (_ws, _id, patch) => {
+      other = { ...other, title: patch.title!, version: 3 };
+      return other;
+    });
+  mount();
+  await loaded();
+  await userEvent.click(await actionButton("Переименовать", other.title));
+  await userEvent.click(
+    screen.getByRole("button", { name: "Сохранить", exact: true }),
+  );
+  await screen.findByRole("link", { name: "Изменён другим клиентом" });
+  expect(chatsApi.updateChat).toHaveBeenCalledTimes(1);
+  await userEvent.click(await actionButton("Переименовать", other.title));
+  await userEvent.click(
+    screen.getByRole("button", { name: "Сохранить", exact: true }),
+  );
+  await waitFor(() => expect(chatsApi.updateChat).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(chatsApi.updateChat).mock.calls[1][2].version).toBe(2);
+});
+
+it("выход отменяет действие над другим чатом и игнорирует поздний ответ", async () => {
+  const other = anotherChat();
+  const pending = deferred<Chat>();
+  vi.mocked(chatsApi.listChats).mockResolvedValue({
+    items: [chat, other],
+    next_cursor: null,
+  });
+  vi.mocked(chatsApi.updateChat).mockReturnValueOnce(pending.promise);
+  mount();
+  await loaded();
+  await userEvent.click(await actionButton("В архив", other.title));
+  const signal = vi.mocked(chatsApi.updateChat).mock.calls[0][3];
+  act(() => notifySessionExpired());
+  await screen.findByRole("heading", { name: "Вход" });
+  expect(signal?.aborted).toBe(true);
+  await act(async () =>
+    pending.resolve({ ...other, title: "Поздние личные данные", version: 2 }),
+  );
+  expect(screen.queryByText("Поздние личные данные")).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("link", { name: other.title }),
+  ).not.toBeInTheDocument();
 });

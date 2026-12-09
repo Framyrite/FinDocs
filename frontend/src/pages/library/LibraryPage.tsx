@@ -225,34 +225,25 @@ function LibraryWorkspace({
         ) : (
           <section className="documents-panel" aria-label="Список документов">
             <div className="documents-toolbar">
-              <div className="library-usage">
-                <span>TXT · до 10 МиБ на файл</span>
-
-                {usage && (
-                  <span>
-                    Документы: {usage.document_count} из {usage.document_limit}
-                    {" · "}Место: {formatFileSize(usage.storage_bytes)} из{" "}
-                    {formatFileSize(usage.storage_limit_bytes)}
-                  </span>
-                )}
-
-                {workspace.workspace?.status === "archived" && (
-                  <p>Пространство в архиве. Доступно только чтение.</p>
-                )}
-
-                {workspace.workspace?.status === "active" &&
-                  !workspace.canUpload && (
-                    <p>
-                      Лимит пространства исчерпан. Удалите ненужные документы.
-                    </p>
-                  )}
-              </div>
+              <h1 className="library-title">Мои документы</h1>
 
               <UploadButton
                 onUpload={actions.upload}
                 disabled={!workspace.canUpload || actions.uploading}
               />
             </div>
+
+            {workspace.workspace?.status === "archived" && (
+              <p role="status" className="library-message">
+                Пространство в архиве. Доступно только чтение.
+              </p>
+            )}
+            {workspace.workspace?.status === "active" &&
+              !workspace.canUpload && (
+                <p role="alert" className="library-message">
+                  Лимит пространства исчерпан. Удалите ненужные документы.
+                </p>
+              )}
 
             <LibraryFilters onChange={setFilters} />
 
@@ -431,7 +422,10 @@ function LibraryWorkspace({
             )}
 
             {!list.isLoading && !list.error && (
-              <div className="library-pagination">
+              <footer
+                className="library-pagination"
+                aria-label="Итоги списка документов"
+              >
                 <span>Найдено: {list.total}</span>
 
                 {list.loadMoreError && <p role="alert">{list.loadMoreError}</p>}
@@ -449,7 +443,21 @@ function LibraryWorkspace({
                         : "Показать ещё"}
                   </button>
                 )}
-              </div>
+                <details className="library-limits">
+                  <summary>Лимиты</summary>
+                  <div className="library-limits-content">
+                    <p>TXT · до 10 МиБ на файл</p>
+                    {usage && (
+                      <p>
+                        Документы: {usage.document_count} из{" "}
+                        {usage.document_limit}
+                        {" · "}Место: {formatFileSize(usage.storage_bytes)} из{" "}
+                        {formatFileSize(usage.storage_limit_bytes)}
+                      </p>
+                    )}
+                  </div>
+                </details>
+              </footer>
             )}
 
             {deleting && (

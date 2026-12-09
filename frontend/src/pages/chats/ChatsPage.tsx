@@ -1,4 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
+import { ChatDialog } from "./ChatDialog";
+import { useChatListActions } from "../../hooks/useChatListActions";
+import { Icon } from "../../components/Icon";
+import type {
+  ChatActionKind,
+  SelectedChatActions,
+  SelectedChatState,
+} from "./chat-actions";
+import { ChatSidebar } from "./ChatSidebar";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useId,
+} from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { chatsApi } from "../../api/chats";
 import {
@@ -7,7 +24,6 @@ import {
   getApiErrorMessage,
 } from "../../api/errors";
 import { useAuth } from "../../auth/auth-context";
-import { getPersonalLibraryPath } from "../../auth/auth-navigation";
 import { WorkspaceHeader } from "../../components/WorkspaceHeader";
 import { usePersonalWorkspace } from "../../hooks/usePersonalWorkspace";
 import { useChatMessages } from "../../hooks/useChatMessages";
@@ -20,106 +36,15 @@ import type { ChatScope } from "./ChatScopeSelector";
 import "../../App.css";
 import "./chats.css";
 
-function ChatDialog({
-  chat,
-  kind,
-  busy,
-  error,
-  onCancel,
-  onConfirm,
-}: {
-  chat: Chat;
-  kind: "rename" | "delete";
-  busy: boolean;
-  error: string;
-  onCancel: () => void;
-  onConfirm: (title: string) => void;
-}) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [title, setTitle] = useState(chat.title);
-  const [validation, setValidation] = useState("");
-
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
-
-  return (
-    <dialog
-      ref={dialog}
-      className="upload-dialog chats-dialog"
-      aria-labelledby="chat-dialog-title"
-      onCancel={(event) => {
-        event.preventDefault();
-        if (!busy) onCancel();
-      }}
-    >
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          const value = title.trim();
-
-          if (
-            kind === "rename" &&
-            (Array.from(value).length < 1 || Array.from(value).length > 120)
-          ) {
-            setValidation("Название должно содержать от 1 до 120 символов.");
-            return;
-          }
-
-          setValidation("");
-          onConfirm(value);
-        }}
-      >
-        <h2 id="chat-dialog-title">
-          {kind === "rename" ? "Переименовать чат" : "Удалить чат?"}
-        </h2>
-
-        {kind === "rename" ? (
-          <label>
-            Название чата
-            <input
-              autoFocus
-              value={title}
-              disabled={busy}
-              onChange={(event) => setTitle(event.target.value)}
-            />
-          </label>
-        ) : (
-          <p>«{chat.title}» и его история будут удалены.</p>
-        )}
-
-        {(validation || error) && <p role="alert">{validation || error}</p>}
-
-        <div className="chats-dialog-actions">
-          <button
-            type="button"
-            className="upload-cancel-button"
-            autoFocus={kind === "delete"}
-            disabled={busy}
-            onClick={onCancel}
-          >
-            Отмена
-          </button>
-          <button type="submit" className="upload-button" disabled={busy}>
-            {busy ? "Сохраняем…" : kind === "rename" ? "Сохранить" : "Удалить"}
-          </button>
-        </div>
-      </form>
-    </dialog>
-  );
-}
-
 export function ChatsPage() {
   const { session, sessionSignal, sessionVersion } = useAuth();
   const { chatId } = useParams();
 
-  if (!session || !chatId || sessionSignal.aborted) return null;
+  if (!session || sessionSignal.aborted) return null;
 
   return (
     <ChatWorkspace
-      key={`${sessionVersion}:${session.personal_workspace_id}:${chatId}`}
+      key={`${sessionVersion}:${session.personal_workspace_id}`}
       workspaceId={session.personal_workspace_id}
       chatId={chatId}
       sessionSignal={sessionSignal}
@@ -133,10 +58,95 @@ function ChatWorkspace({
   sessionSignal,
 }: {
   workspaceId: string;
-  chatId: string;
+  chatId?: string;
   sessionSignal: AbortSignal;
 }) {
+  const navigate = useNavigate();
   const workspace = usePersonalWorkspace(workspaceId, sessionSignal);
+  const writable = workspace.workspace?.status === "active";
+  const [collapsed, setCollapsed] = useState(false);
+  const sidebarId = useId();
+  const selectedActions = useRef<SelectedChatActions | null>(null);
+  const [selectedState, setSelectedState] = useState<SelectedChatState | null>(
+    null,
+  );
+  const registerActions = useCallback((value: SelectedChatActions) => {
+    selectedActions.current = value;
+    return () => {
+      if (selectedActions.current === value) {
+        selectedActions.current = null;
+        setSelectedState(null);
+      }
+    };
+  }, []);
+  const reportState = useCallback((next: SelectedChatState) => {
+    setSelectedState((previous) =>
+      previous?.chatId === next.chatId &&
+      previous.chat === next.chat &&
+      previous.blocked === next.blocked &&
+      previous.busy === next.busy &&
+      previous.dialogOpen === next.dialogOpen
+        ? previous
+        : next,
+    );
+  }, []);
+  const toggleSidebar = useCallback(() => setCollapsed((value) => !value), []);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const changed = useCallback(() => setRefreshKey((value) => value + 1), []);
+  const listActions = useChatListActions({
+    workspaceId,
+    sessionSignal,
+    writable,
+    onUpdated: (value) => {
+      if (selectedActions.current?.chatId === value.id)
+        selectedActions.current.apply(value);
+    },
+    onDeleted: (id) => {
+      if (chatId === id)
+        navigate(`/w/${encodeURIComponent(workspaceId)}/chats`, {
+          replace: true,
+        });
+    },
+    onUnavailable: (id) => {
+      if (selectedActions.current?.chatId === id)
+        selectedActions.current.unavailable();
+    },
+    onConflict: (id) => {
+      if (selectedActions.current?.chatId === id)
+        selectedActions.current.refresh();
+    },
+    onChanged: changed,
+  });
+  function requestAction(target: Chat, kind: ChatActionKind) {
+    if (
+      !writable ||
+      listActions.busy ||
+      listActions.dialog ||
+      selectedState?.busy ||
+      selectedState?.dialogOpen
+    )
+      return;
+    if (target.id === chatId) selectedActions.current?.request(kind);
+    else listActions.open(target, kind);
+  }
+  const collapseButton = (
+    <button
+      type="button"
+      className="chat-sidebar-toggle"
+      aria-label={
+        collapsed ? "Развернуть панель чатов" : "Свернуть панель чатов"
+      }
+      title={collapsed ? "Развернуть панель чатов" : "Свернуть панель чатов"}
+      aria-expanded={!collapsed}
+      aria-controls={sidebarId}
+      onClick={toggleSidebar}
+    >
+      <Icon
+        name={collapsed ? "sidebar-expand" : "sidebar-collapse"}
+        size={22}
+      />
+    </button>
+  );
 
   return (
     <div className="app-shell chats-page">
@@ -164,12 +174,71 @@ function ChatWorkspace({
             </button>
           </div>
         ) : (
-          <ChatDetails
-            workspaceId={workspaceId}
-            chatId={chatId}
-            sessionSignal={sessionSignal}
-            writable={workspace.workspace?.status === "active"}
-          />
+          <div
+            className={`chats-workspace ${collapsed ? "chats-workspace--collapsed" : ""}`}
+          >
+            <ChatSidebar
+              workspaceId={workspaceId}
+              chatId={chatId}
+              sessionSignal={sessionSignal}
+              canWrite={workspace.workspace?.status === "active"}
+              refreshKey={refreshKey}
+              id={sidebarId}
+              collapsed={collapsed}
+              currentChat={
+                selectedState && selectedState.chatId === chatId
+                  ? selectedState.chat
+                  : null
+              }
+              currentBlocked={Boolean(
+                chatId &&
+                (selectedState?.chatId !== chatId || selectedState.blocked),
+              )}
+              actionsBusy={
+                listActions.busy ||
+                Boolean(selectedState?.busy || selectedState?.dialogOpen) ||
+                Boolean(listActions.dialog)
+              }
+              onAction={requestAction}
+              notice={listActions.notice}
+            />
+            {chatId ? (
+              <ChatDetails
+                key={chatId}
+                workspaceId={workspaceId}
+                chatId={chatId}
+                sessionSignal={sessionSignal}
+                writable={workspace.workspace?.status === "active"}
+                onChanged={changed}
+                externalBusy={listActions.busyId === chatId}
+                collapseButton={collapseButton}
+                onRegisterActions={registerActions}
+                onState={reportState}
+              />
+            ) : (
+              <section
+                className="chat-panel chats-detail"
+                aria-label="Выбранный чат"
+              >
+                <div className="chat-header">
+                  {collapseButton}
+                  <h1 className="chat-title">Ваши чаты</h1>
+                </div>
+                <div className="chats-empty chats-selection-empty">
+                  <p>Выберите разговор слева или создайте новый чат.</p>
+                </div>
+              </section>
+            )}
+            {listActions.dialog && writable && (
+              <ChatDialog
+                {...listActions.dialog}
+                busy={listActions.busy}
+                error={listActions.error}
+                onCancel={listActions.cancel}
+                onConfirm={listActions.confirm}
+              />
+            )}
+          </div>
         )}
       </main>
     </div>
@@ -183,6 +252,7 @@ interface Runtime {
   controller: AbortController;
   busy: boolean;
   reading: boolean;
+  externalBusy: boolean;
   refreshRequested: boolean;
   reload: () => Promise<void>;
 }
@@ -192,13 +262,33 @@ function ChatDetails({
   chatId,
   sessionSignal,
   writable,
+  onChanged,
+  externalBusy,
+  collapseButton,
+  onRegisterActions,
+  onState,
 }: {
   workspaceId: string;
   chatId: string;
   sessionSignal: AbortSignal;
   writable: boolean;
+  onChanged: () => void;
+  externalBusy: boolean;
+  collapseButton: ReactNode;
+  onRegisterActions: (value: SelectedChatActions) => () => void;
+  onState: (value: SelectedChatState) => void;
 }) {
   const navigate = useNavigate();
+  const active = useRef<Runtime | null>(null);
+  const externalStatus = useRef(externalBusy);
+  useLayoutEffect(() => {
+    externalStatus.current = externalBusy;
+    const context = active.current;
+    if (context) {
+      context.externalBusy = externalBusy;
+      if (!externalBusy && context.refreshRequested) void context.reload();
+    }
+  }, [externalBusy]);
   const [chat, setChat] = useState<Chat | null>(null);
   const [scope, setScope] = useState<ChatScope | null>(null);
   const [scopeReview, setScopeReview] = useState<{
@@ -233,8 +323,6 @@ function ChatDetails({
     kind: "rename" | "delete";
     chat: Chat;
   } | null>(null);
-
-  const active = useRef<Runtime | null>(null);
 
   const history = useChatMessages(
     chat ? workspaceId : null,
@@ -272,6 +360,7 @@ function ChatDetails({
           ? previous
           : exchange.chat,
       );
+      onChanged();
       if (!history.receive([exchange.user_message, exchange.assistant_message]))
         history.reload();
     },
@@ -289,6 +378,7 @@ function ChatDetails({
       controller: new AbortController(),
       busy: false,
       reading: false,
+      externalBusy: externalStatus.current,
       refreshRequested: false,
       reload: async () => {},
     };
@@ -314,7 +404,7 @@ function ChatDetails({
       context.refreshRequested = true;
 
       // Перепроверка не отменяет уже отправленный PATCH или DELETE.
-      if (context.busy || context.reading) return;
+      if (context.busy || context.reading || context.externalBusy) return;
 
       context.reading = true;
       setRefreshing(true);
@@ -403,6 +493,7 @@ function ChatDetails({
       !context ||
       context.busy ||
       context.reading ||
+      context.externalBusy ||
       context.controller.signal.aborted ||
       !writable
     )
@@ -428,6 +519,7 @@ function ChatDetails({
         if (!current()) return;
         setChat(value);
         setDialog(null);
+        onChanged();
       } else {
         await chatsApi.deleteChat(
           workspaceId,
@@ -435,8 +527,12 @@ function ChatDetails({
           context.controller.signal,
         );
 
-        if (current())
-          navigate(getPersonalLibraryPath(workspaceId), { replace: true });
+        if (current()) {
+          onChanged();
+          navigate(`/w/${encodeURIComponent(workspaceId)}/chats`, {
+            replace: true,
+          });
+        }
       }
     } catch (failure) {
       if (!current()) return;
@@ -446,7 +542,10 @@ function ChatDetails({
         failure instanceof ApiRequestError &&
         failure.status === 404
       ) {
-        navigate(getPersonalLibraryPath(workspaceId), { replace: true });
+        onChanged();
+        navigate(`/w/${encodeURIComponent(workspaceId)}/chats`, {
+          replace: true,
+        });
         return;
       }
 
@@ -480,6 +579,88 @@ function ChatDetails({
     }
   }
 
+  const currentAction = useRef<(kind: ChatActionKind) => void>(() => {});
+  useLayoutEffect(() => {
+    currentAction.current = (kind) => {
+      const context = active.current;
+      if (
+        !chat ||
+        !context ||
+        context.controller.signal.aborted ||
+        context.reading ||
+        context.busy ||
+        context.externalBusy ||
+        context.blocked ||
+        !context.loaded ||
+        !writable ||
+        sender.hasAttempt
+      )
+        return;
+      if (kind === "rename" && chat.status === "archived") return;
+      setNotice("");
+      if (kind === "archive")
+        void mutate(chat, {
+          version: chat.version,
+          status: chat.status === "active" ? "archived" : "active",
+        });
+      else setDialog({ kind, chat });
+    };
+  });
+  useEffect(
+    () =>
+      onRegisterActions({
+        chatId,
+        request: (kind) => currentAction.current(kind),
+        apply: (value) => {
+          const context = active.current;
+          if (!context || context.controller.signal.aborted || context.blocked)
+            return;
+          context.epoch++;
+          setChat((previous) =>
+            previous && previous.version > value.version ? previous : value,
+          );
+        },
+        refresh: () => {
+          void active.current?.reload();
+        },
+        unavailable: () => {
+          const context = active.current;
+          if (!context || context.controller.signal.aborted) return;
+          context.blocked = true;
+          context.epoch++;
+          setChat(null);
+          setDialog(null);
+          setError("Чат больше недоступен.");
+        },
+      }),
+    [chatId, onRegisterActions],
+  );
+  useEffect(() => {
+    onState({
+      chatId,
+      chat,
+      blocked:
+        !chat ||
+        loading ||
+        busy ||
+        refreshing ||
+        externalBusy ||
+        sender.hasAttempt,
+      busy,
+      dialogOpen: dialog !== null,
+    });
+  }, [
+    chatId,
+    chat,
+    loading,
+    busy,
+    refreshing,
+    externalBusy,
+    sender.hasAttempt,
+    dialog,
+    onState,
+  ]);
+
   return (
     <section className="chat-panel chats-detail" aria-label="Выбранный чат">
       {loading ? (
@@ -502,6 +683,7 @@ function ChatDetails({
       ) : (
         <>
           <div className="chat-header">
+            {collapseButton}
             <h1 className="chat-title">{chat.title}</h1>
             <ChatScopeSelector
               workspaceId={workspaceId}
@@ -513,55 +695,11 @@ function ChatDetails({
                 !writable ||
                 busy ||
                 refreshing ||
+                externalBusy ||
                 sender.hasAttempt ||
                 chat.status === "archived"
               }
             />
-            <div className="chats-actions">
-              <button
-                type="button"
-                className="upload-cancel-button"
-                disabled={
-                  !writable ||
-                  busy ||
-                  refreshing ||
-                  sender.hasAttempt ||
-                  chat.status === "archived"
-                }
-                onClick={() => {
-                  setNotice("");
-                  setDialog({ kind: "rename", chat });
-                }}
-              >
-                Переименовать
-              </button>
-
-              <button
-                type="button"
-                className="upload-cancel-button"
-                disabled={!writable || busy || refreshing || sender.hasAttempt}
-                onClick={() =>
-                  void mutate(chat, {
-                    version: chat.version,
-                    status: chat.status === "active" ? "archived" : "active",
-                  })
-                }
-              >
-                {chat.status === "active" ? "В архив" : "Вернуть из архива"}
-              </button>
-
-              <button
-                type="button"
-                className="upload-cancel-button"
-                disabled={!writable || busy || refreshing || sender.hasAttempt}
-                onClick={() => {
-                  setNotice("");
-                  setDialog({ kind: "delete", chat });
-                }}
-              >
-                Удалить чат
-              </button>
-            </div>
           </div>
 
           {!dialog && (notice || metadataWarning) && (
@@ -603,7 +741,11 @@ function ChatDetails({
             scopeBlocked={scopeBlocked}
             onScopeChange={setScope}
             disabled={
-              !writable || busy || refreshing || chat.status === "archived"
+              !writable ||
+              busy ||
+              refreshing ||
+              externalBusy ||
+              chat.status === "archived"
             }
           />
 

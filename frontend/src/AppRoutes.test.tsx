@@ -341,7 +341,7 @@ it("из библиотеки открывает список чатов и вы
   await screen.findByText("Здесь будут ваши документы");
 
   await userEvent.click(
-    screen.getByRole("button", { name: "Чаты", exact: true }),
+    screen.getByRole("link", { name: "Чаты", exact: true }),
   );
   await userEvent.click(
     await screen.findByRole("link", { name: chatFixture.title }),
@@ -353,4 +353,17 @@ it("из библиотеки открывает список чатов и вы
   );
   expect(messagesApi.listMessages).toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it("после входа возвращает на отдельный список чатов без автоматического выбора разговора", async () => {
+  const target = `/w/${authFixture.personal_workspace_id}/chats`;
+  mount(target);
+  await login();
+  await screen.findByRole("heading", { name: "Ваши чаты" });
+  expect(screen.getByTestId("pathname")).toHaveTextContent(target);
+  expect(
+    screen.getByRole("region", { name: "Список чатов" }),
+  ).toBeInTheDocument();
+  expect(messagesApi.listMessages).not.toHaveBeenCalled();
+  expect(chatsApi.getChat).not.toHaveBeenCalled();
 });
