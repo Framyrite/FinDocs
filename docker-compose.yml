@@ -8,7 +8,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-findocs_dev_postgres}
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${FINDOCS_POSTGRES_PORT:-5432}:5432"
     volumes:
       - findocs_pgdata:/var/lib/postgresql/data
       - ./database/00_bootstrap.sql:/docker-entrypoint-initdb.d/00_bootstrap.sql:ro

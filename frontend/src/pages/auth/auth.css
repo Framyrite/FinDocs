@@ -1,0 +1,570 @@
+/* Локальные шрифты из согласованного прототипа. */
+@font-face {
+  font-family: "FinDocs Auth";
+  src: url("../../assets/auth/Inter-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "FinDocs Auth";
+  src: url("../../assets/auth/Inter-Medium.ttf") format("truetype");
+  font-weight: 500;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "FinDocs Auth";
+  src: url("../../assets/auth/Inter-SemiBold.ttf") format("truetype");
+  font-weight: 600;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "FinDocs Auth";
+  src: url("../../assets/auth/Inter-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-display: swap;
+}
+
+/* Общий фон и локальные переменные авторизации. */
+.fd-auth-page {
+  /* Ошибки авторизации независимы от переменных статусов документов. */
+  --fd-auth-error: #b81d23;
+  --fd-auth-error-bg: #fff1f2;
+  --fd-auth-card-surface: rgb(255 255 255 / 97%);
+  --fd-auth-shadow: 0 16px 48px rgb(7 49 73 / 8%);
+  --fd-auth-backdrop: rgb(7 49 73 / 30%);
+
+  min-width: 1024px;
+  min-height: 100dvh;
+  padding: 20px;
+  color: var(--fd-text);
+  background: var(--fd-background);
+  font-family: "FinDocs Auth", Inter, Arial, sans-serif;
+}
+
+.fd-auth-shell {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: 52% 48%;
+  min-height: calc(100dvh - 40px);
+  border: 1px solid var(--fd-border);
+  border-radius: 20px;
+  overflow: clip;
+}
+
+.fd-auth-background {
+  position: absolute;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 60%;
+  pointer-events: none;
+}
+
+/* Левая часть: логотип, описание и преимущества. */
+.fd-auth-story {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 42px 48px 36px;
+}
+
+.fd-auth-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.fd-auth-brand > img {
+  width: 64px;
+  height: 64px;
+  object-fit: contain;
+}
+
+.fd-auth-wordmark {
+  font-size: 32px;
+  line-height: 38px;
+  font-weight: 700;
+  letter-spacing: -1.2px;
+}
+
+.fd-auth-wordmark span:first-child {
+  color: var(--fd-logo-fin);
+}
+
+.fd-auth-wordmark span:last-child {
+  color: var(--fd-logo-docs);
+}
+
+.fd-auth-tagline {
+  margin-top: 3px;
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.fd-auth-story-copy {
+  margin-top: clamp(56px, 12vh, 132px);
+}
+
+.fd-auth-story-copy h1 {
+  font-size: 40px;
+  line-height: 1.17;
+  font-weight: 700;
+  letter-spacing: -1.35px;
+}
+
+.fd-auth-story-copy > p {
+  margin-top: 20px;
+  font-size: 15px;
+  line-height: 25px;
+}
+
+.fd-auth-features {
+  display: grid;
+  gap: 14px;
+  padding: 0;
+  margin: 30px 0 0;
+  list-style: none;
+}
+
+.fd-auth-features li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--fd-heading);
+}
+
+.fd-auth-features li > span {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  place-items: center;
+  border-radius: 9px;
+  color: var(--fd-accent);
+  background: var(--fd-accent-soft);
+}
+
+.fd-auth-quote {
+  margin-top: auto;
+  padding-top: 32px;
+  font-size: 12px;
+  line-height: 20px;
+  font-weight: 500;
+}
+
+/* Правая часть: общая карточка для всех форм. */
+.fd-auth-form-side {
+  display: grid;
+  align-items: center;
+  justify-items: center;
+  min-width: 0;
+  padding: 18px 32px;
+}
+
+.fd-auth-card {
+  /* Одна геометрия для входа, регистрации, ошибок и ожидания. */
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 500px);
+  height: 640px;
+  padding: 32px 36px;
+  border: 1px solid var(--fd-border);
+  border-radius: 18px;
+  background: var(--fd-auth-card-surface);
+  box-shadow: var(--fd-auth-shadow);
+}
+
+/* Заголовок и переключение между входом и регистрацией. */
+.fd-auth-heading {
+  flex: 0 0 82px;
+}
+
+.fd-auth-heading h2 {
+  font-size: 26px;
+  line-height: 34px;
+  font-weight: 700;
+  letter-spacing: -0.65px;
+}
+
+.fd-auth-heading > p {
+  margin-top: 8px;
+  max-width: 370px;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.fd-auth-nav {
+  display: flex;
+  height: 44px;
+  flex-shrink: 0;
+  margin: 16px 0 20px;
+  border-bottom: 1px solid var(--fd-border);
+}
+
+.fd-auth-nav button {
+  position: relative;
+  flex: 1;
+  padding: 10px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--fd-text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.fd-auth-nav button[aria-current="page"] {
+  color: var(--fd-heading);
+}
+
+.fd-auth-nav button[aria-current="page"]::after {
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  height: 3px;
+  border-radius: 3px;
+  background: var(--fd-accent);
+  content: "";
+}
+
+/* Место под поля, сообщение и основную кнопку зарезервировано заранее. */
+.fd-auth-form {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) 48px 48px;
+  gap: 12px;
+  flex: 1;
+  min-height: 0;
+}
+
+.fd-auth-fields {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+
+/* Подписи, поля и подсказки. */
+.fd-auth-field > label {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--fd-heading);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+}
+
+.fd-auth-input {
+  display: flex;
+  height: 46px;
+  align-items: center;
+  border: 1px solid var(--fd-border);
+  border-radius: 9px;
+  background: var(--fd-surface);
+}
+
+.fd-auth-input:focus-within {
+  border-color: var(--fd-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--fd-accent) 12%, transparent);
+}
+
+.fd-auth-input input {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  padding: 0 12px;
+  border: 0;
+  border-radius: inherit;
+  outline: none;
+  color: var(--fd-heading);
+  background: transparent;
+  font-size: 14px;
+}
+
+.fd-auth-input input:focus-visible {
+  outline: none;
+}
+
+.fd-auth-input--invalid {
+  border-color: var(--fd-auth-error);
+}
+
+.fd-auth-input--invalid:focus-within {
+  border-color: var(--fd-auth-error);
+  box-shadow: 0 0 0 3px
+    color-mix(in srgb, var(--fd-auth-error) 12%, transparent);
+}
+
+.fd-auth-password-toggle {
+  height: 32px;
+  flex-shrink: 0;
+  margin-right: 7px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  color: var(--fd-accent);
+  background: transparent;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.fd-auth-field-feedback {
+  height: 16px;
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.fd-auth-field-feedback--error {
+  color: var(--fd-auth-error);
+}
+
+.fd-auth-forgot {
+  justify-self: end;
+  padding: 0;
+  border: 0;
+  color: var(--fd-accent);
+  background: transparent;
+  font-size: 12px;
+  line-height: 20px;
+}
+
+/* Общая ошибка и кнопка отправки: их положение не зависит от текста. */
+.fd-auth-notice {
+  display: grid;
+  min-width: 0;
+  height: 48px;
+  align-items: center;
+}
+
+.fd-auth-notice > p {
+  padding: 6px 10px;
+  border-radius: 7px;
+  color: var(--fd-auth-error);
+  background: var(--fd-auth-error-bg);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.fd-auth-submit {
+  width: 100%;
+  height: 48px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 9px;
+  color: var(--fd-surface);
+  background: var(--fd-accent);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.fd-auth-submit:hover:not(:disabled) {
+  filter: brightness(0.94);
+}
+
+.fd-auth-submit:disabled {
+  opacity: 0.65;
+}
+
+.fd-auth-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Инструкция восстановления доступа в модальном окне. */
+.fd-auth-help {
+  width: min(480px, calc(100% - 48px));
+  padding: 32px;
+  border: 1px solid var(--fd-border);
+  border-radius: 16px;
+  color: var(--fd-text);
+  background: var(--fd-surface);
+  font-family: inherit;
+}
+
+.fd-auth-help::backdrop {
+  background: var(--fd-auth-backdrop);
+}
+
+.fd-auth-help h2 {
+  padding-right: 24px;
+  font-size: 22px;
+  line-height: 30px;
+}
+
+.fd-auth-help p {
+  margin-top: 16px;
+  font-size: 14px;
+  line-height: 23px;
+}
+
+.fd-auth-help-close {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--fd-text);
+  background: transparent;
+}
+
+/* Общие стили кода восстановления и результата действия. */
+.fd-auth-result {
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.fd-auth-result h2 {
+  font-size: 26px;
+  line-height: 34px;
+}
+
+.fd-auth-result p {
+  font-size: 14px;
+  line-height: 23px;
+}
+
+.fd-auth-result code {
+  display: block;
+  padding: 18px 8px;
+  border: 1px solid var(--fd-border);
+  border-radius: 8px;
+  color: var(--fd-heading);
+  background: var(--fd-accent-soft);
+  font-size: 17px;
+  line-height: 26px;
+  text-align: center;
+  user-select: all;
+}
+
+.fd-auth-result .fd-auth-submit {
+  margin-top: auto;
+}
+
+.fd-auth-secondary {
+  align-self: flex-start;
+  padding: 8px 12px;
+  border: 1px solid var(--fd-border);
+  border-radius: 7px;
+  color: var(--fd-accent);
+  background: var(--fd-accent-soft);
+}
+
+.fd-auth-result label {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.fd-auth-result input {
+  accent-color: var(--fd-accent);
+}
+
+/* Компактный вариант для невысоких desktop-окон. */
+@media (max-height: 780px) {
+  .fd-auth-background {
+    object-position: center 50%;
+  }
+
+  .fd-auth-card {
+    height: 616px;
+    padding-top: 28px;
+    padding-bottom: 28px;
+  }
+
+  .fd-auth-form {
+    grid-template-rows: minmax(0, 1fr) 40px 46px;
+    gap: 10px;
+  }
+
+  .fd-auth-fields {
+    gap: 10px;
+  }
+
+  .fd-auth-input {
+    height: 44px;
+  }
+
+  .fd-auth-notice {
+    height: 40px;
+  }
+
+  .fd-auth-notice > p {
+    padding: 4px 8px;
+    line-height: 16px;
+  }
+
+  .fd-auth-submit {
+    height: 46px;
+  }
+
+  .fd-auth-story {
+    padding: 30px 36px 26px;
+  }
+
+  .fd-auth-story-copy {
+    margin-top: 44px;
+  }
+
+  .fd-auth-story-copy h1 {
+    font-size: 34px;
+  }
+
+  .fd-auth-features {
+    margin-top: 24px;
+    gap: 10px;
+  }
+}
+
+/* Уменьшаем боковые отступы на небольших desktop-экранах. */
+@media (max-width: 1150px) {
+  .fd-auth-story {
+    padding-right: 20px;
+    padding-left: 28px;
+  }
+
+  .fd-auth-form-side {
+    padding-right: 20px;
+    padding-left: 12px;
+  }
+
+  .fd-auth-card {
+    padding-right: 28px;
+    padding-left: 28px;
+  }
+
+  .fd-auth-story-copy h1 {
+    font-size: 32px;
+  }
+}
+
+/* Место сообщения о копировании сохраняется и до его появления. */
+.fd-auth-copy-status {
+  min-height: 23px;
+}

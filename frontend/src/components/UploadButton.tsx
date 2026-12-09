@@ -1,11 +1,13 @@
+import { formatFileSize } from "../utils/format-file-size";
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Icon } from "./Icon";
+import { getUploadFileError } from "../utils/upload-validation";
 
 interface UploadButtonProps {
-  // Контракт API не меняется: один файл на один POST /documents.
+  // Один файл передаётся одним multipart-запросом.
   onUpload: (file: File) => Promise<void>;
-  // Внешний флаг общей загрузки из App.
+  // Внешний флаг общей загрузки.
   disabled?: boolean;
   // Одна очередь и один диалог для кнопки документов и скрепки чата.
   iconOnly?: boolean;
@@ -20,8 +22,6 @@ interface UploadItem {
   error: string | null;
 }
 
-const MAX_FILE_SIZE = 10 * 1024 * 1024;
-
 const stateLabels: Record<UploadState, string> = {
   pending: "Ожидает отправки",
   uploading: "Отправляется…",
@@ -29,30 +29,6 @@ const stateLabels: Record<UploadState, string> = {
   invalid: "Файл не подходит",
   failed: "Не удалось отправить",
 };
-
-// Проверяем каждый файл отдельно. Сервер повторяет проверки и проверяет
-// содержимое TXT. Лимит библиотеки (по умолчанию 100) также контролирует сервер;
-// отдельного ограничения количества файлов в одном выборе контракт не задаёт.
-function validateFile(file: File): string | null {
-  if (!file.name.toLowerCase().endsWith(".txt")) {
-    return "Поддерживаются только файлы TXT.";
-  }
-  if (file.size === 0) {
-    return "Файл пустой. Выберите файл с текстом.";
-  }
-  if (file.size > MAX_FILE_SIZE) {
-    return "Размер файла превышает 10 МБ.";
-  }
-  return null;
-}
-
-function formatSize(bytes: number) {
-  if (bytes === 0) return "0 Б";
-  if (bytes < 1024 * 1024) return `${Math.ceil(bytes / 1024)} КБ`;
-  return `${(bytes / (1024 * 1024)).toLocaleString("ru-RU", {
-    maximumFractionDigits: 1,
-  })} МБ`;
-}
 
 export function UploadButton({
   onUpload,
@@ -98,7 +74,8 @@ export function UploadButton({
   };
 
   const closeDialog = () => {
-    if (disabled || submittingRef.current) return;
+    // Квота может запретить новую отправку, но не закрытие готового диалога.
+    if (submittingRef.current) return;
     dialogRef.current?.close();
     setIsOpen(false);
     buttonRef.current?.focus();
@@ -108,7 +85,7 @@ export function UploadButton({
     if (disabled || submittingRef.current) return;
 
     const addedItems: UploadItem[] = files.map((file) => {
-      const error = validateFile(file);
+      const error = getUploadFileError(file);
       nextIdRef.current += 1;
       return {
         id: nextIdRef.current,
@@ -154,8 +131,8 @@ export function UploadButton({
     let requestFailed = false;
 
     try {
-      // Каждый файл — отдельный запрос и отдельный результат. Отправляем
-      // последовательно, не меняя API и существующий обработчик в App.
+      // Каждый файл — отдельный запрос и отдельный результат.
+      // Отправляем последовательно через переданный обработчик.
       for (const item of queue) {
         updateItem(item.id, "uploading");
         try {
@@ -165,6 +142,15 @@ export function UploadButton({
           updateItem(item.id, "accepted");
         } catch (error) {
           requestFailed = true;
+
+          if (
+            (error instanceof DOMException || error instanceof Error) &&
+            error.name === "AbortError"
+          ) {
+            updateItem(item.id, "failed", "Загрузка отменена.");
+            break;
+          }
+
           updateItem(
             item.id,
             "failed",
@@ -209,13 +195,13 @@ export function UploadButton({
           aria-describedby={descriptionId}
           onCancel={(event) => {
             event.preventDefault();
-            if (!isBusy) closeDialog();
+            if (!submittingRef.current) closeDialog();
           }}
         >
           <form
             className="upload-form"
             onSubmit={handleSubmit}
-            aria-busy={isBusy}
+            aria-busy={isSubmitting}
           >
             <div className="upload-dialog-header">
               <h2 id={titleId}>Загрузить документы</h2>
@@ -224,14 +210,14 @@ export function UploadButton({
                 className="upload-close-button"
                 aria-label="Закрыть окно загрузки"
                 onClick={closeDialog}
-                disabled={isBusy}
+                disabled={isSubmitting}
               >
                 <Icon name="x" size={24} />
               </button>
             </div>
 
             <p id={descriptionId} className="upload-description">
-              Выберите один или несколько файлов TXT. До 10 МБ на каждый файл.
+              Выберите один или несколько файлов TXT. До 10 МиБ на каждый файл.
               Повторный выбор добавляет файлы к списку.
             </p>
 
@@ -263,7 +249,7 @@ export function UploadButton({
                   ? "Добавить файлы"
                   : "Выбрать файлы на компьютере"}
               </span>
-              <span>TXT · до 10 МБ на файл</span>
+              <span>TXT · до 10 МиБ на файл</span>
             </button>
 
             {items.length > 0 && (
@@ -275,7 +261,7 @@ export function UploadButton({
                         {item.file.name}
                       </span>
                       <span className="upload-file-size">
-                        {formatSize(item.file.size)}
+                        {formatFileSize(item.file.size)}
                       </span>
                       {item.state !== "invalid" && (
                         <span
@@ -333,7 +319,7 @@ export function UploadButton({
                 type="button"
                 className="upload-cancel-button"
                 onClick={closeDialog}
-                disabled={isBusy}
+                disabled={isSubmitting}
               >
                 {acceptedCount > 0 ? "Закрыть" : "Отмена"}
               </button>
@@ -342,7 +328,7 @@ export function UploadButton({
                 className="upload-button"
                 disabled={!hasCandidates || hasInvalidFiles || isBusy}
               >
-                {isBusy ? "Загружаем…" : "Загрузить"}
+                {isSubmitting ? "Загружаем…" : "Загрузить"}
               </button>
             </div>
           </form>

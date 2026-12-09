@@ -88,7 +88,7 @@ describe("UploadButton", () => {
       new File([new Uint8Array(10 * 1024 * 1024 + 1)], "large.txt"),
     );
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "Размер файла превышает 10 МБ.",
+      "Размер файла превышает 10 МиБ.",
     );
     expect(
       screen.getByRole("button", { name: "Загрузить", exact: true }),
@@ -334,4 +334,44 @@ describe("UploadButton", () => {
     expect(screen.queryByText("first.txt")).not.toBeInTheDocument();
     expect(onUpload).not.toHaveBeenCalled();
   });
+});
+
+it("отмена загрузки останавливает очередь и не отправляет следующие файлы", async () => {
+  const onUpload = vi
+    .fn()
+    .mockRejectedValueOnce(new DOMException("Отменено", "AbortError"));
+
+  const input = openUpload(onUpload);
+
+  chooseFiles(input, txt("first.txt"), txt("second.txt"));
+  confirmUpload();
+
+  await waitFor(() =>
+    expect(screen.getByRole("alert")).toHaveTextContent("Загрузка отменена."),
+  );
+
+  expect(onUpload).toHaveBeenCalledTimes(1);
+  expect(screen.getByText("Ожидает отправки")).toBeInTheDocument();
+});
+
+it("запрет новой загрузки не удерживает пользователя в уже открытом диалоге", () => {
+  const onUpload = vi.fn();
+
+  const { rerender } = render(<UploadButton onUpload={onUpload} />);
+
+  fireEvent.click(screen.getByRole("button", { name: "Загрузить документ" }));
+
+  rerender(<UploadButton onUpload={onUpload} disabled />);
+
+  expect(
+    screen.getByRole("button", { name: "Загрузить", exact: true }),
+  ).toBeDisabled();
+
+  expect(
+    screen.getByRole("button", { name: "Закрыть окно загрузки" }),
+  ).toBeEnabled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });

@@ -1,0 +1,83 @@
+.chats-page {
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.chats-page .app-workspace {
+  display: flex;
+  min-height: 0;
+}
+
+.chats-detail {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.chats-detail .chat-header {
+  flex-wrap: wrap;
+}
+
+.chats-detail .chat-title {
+  flex: 1;
+  min-width: 160px;
+}
+
+.chats-actions,
+.chats-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chats-message {
+  padding: 12px 24px;
+  overflow-wrap: anywhere;
+}
+
+.chats-dialog {
+  max-width: 480px;
+  padding: 24px;
+}
+
+.chats-dialog h2 {
+  margin-bottom: 16px;
+  font-size: 20px;
+}
+
+.chats-dialog label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chats-dialog input {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid var(--fd-border);
+  border-radius: 8px;
+  background: var(--fd-surface);
+  color: var(--fd-text);
+}
+
+.chats-dialog p {
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+
+.chats-dialog-actions {
+  justify-content: flex-end;
+  margin-top: 24px;
+}
+
+@media (max-width: 700px) {
+  .chats-page .app-workspace {
+    padding: 12px;
+  }
+
+  .chats-detail .chat-header {
+    padding: 16px;
+  }
+}

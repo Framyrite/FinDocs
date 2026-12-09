@@ -1,0 +1,42 @@
+.message-composer-area > .chat-notice,
+.message-send-status {
+  max-width: 840px;
+  margin: 0 auto 12px;
+}
+.message-composer-area > .chat-notice {
+  max-height: 28dvh;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.message-history-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 840px;
+  margin: 0 auto 10px;
+  font-size: 12px;
+}
+.message-history-option input {
+  accent-color: var(--fd-accent);
+}
+.message-retry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.message-attempt-question {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin-bottom: 8px;
+}
+.message-send-status .chat-user-message {
+  max-height: 18dvh;
+  overflow-y: auto;
+  margin-bottom: 8px;
+}
+@media (max-width: 700px) {
+  .message-composer-area {
+    padding: 12px 16px;
+  }
+}
