@@ -39,5 +39,12 @@
    - **Где:** `backend/tests/test_alpha_postgres_e2e.py:997`.
    - **Воспроизведение:** запустить тест на БД, где остались просроченные задачи `purge_document` от прошлых запусков (`Requeued 83 overdue document purge(s)`). `worker.run_one()` берёт старую задачу вместо новой, падает `assert (0, None) == (1, 'purge_failed')`. На чистой БД тест проходит (`24/24`).
 
+3. **DEF-03 (Medium) — Уязвимые зависимости в `requirements.txt` / `requirements-dev.txt` (`pip-audit`):**
+   - **Где:** `backend/requirements.txt`, `backend/requirements-dev.txt` (поймано новым CI `Security QA / pip-audit`).
+   - **Найдено 6 CVE в 3 пакетах:**
+     - `opentelemetry-api 1.45.0`: `CVE-2026-114603`, `CVE-2026-126360` (фикс в `1.45.1` / `1.45.2`);
+     - `dnspython 2.7.0`: `CVE-2026-114605`, `CVE-2026-128089` (фикс в `2.9.0` / `2.9.2`);
+     - `pytest 8.4.2`: `PYSEC-2026-1845` (фикс в `9.0.3`).
+
 ## 5. Итоговый вердикт
 **Conditional Pass (условно принято):** архитектура БД, миграции, RLS, RBAC, контракты OpenAPI (53/54 до Beta), удаление/восстановление, `Range`/превью, DOCX-пайплайн и HTTPS-прокси Caddy работают стабильно и соответствуют ТЗ. Перед финальным релизом требуется исправить склейку переносов/токенизацию при извлечении текста из PDF (**DEF-01**).
