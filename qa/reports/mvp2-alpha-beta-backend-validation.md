@@ -1,10 +1,5 @@
 # Отчёт о независимой приёмке Backend Alpha & Beta (FinDocs MVP 2.0)
 
-- **Дата:** 2026-12-10
-- **Базовый коммит `main`:** `994a406c2c77a420a1b9b4834c67849c95c06c63`
-- **Ветка PR:** `qa/mvp2-alpha-beta-validation`
-- **Исполнитель:** Артём Дмитриенко (QA / DevOps)
-
 ## 1. Окружение и версии
 - **ОС:** macOS (Apple Silicon, MacBook Air)
 - **Python:** `3.12.7` (`backend/venv`)
