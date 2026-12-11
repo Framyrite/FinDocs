@@ -1,0 +1,10 @@
+{
+  "user": {
+    "id": "22222222-2222-4222-8222-222222222222",
+    "display_name": "Артём",
+    "deleted": false
+  },
+  "email": "qa-member@example.test",
+  "role": "owner",
+  "joined_at": "2026-12-09T10:00:00Z"
+}

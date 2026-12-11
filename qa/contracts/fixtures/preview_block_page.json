@@ -1,0 +1,19 @@
+{
+  "run_id": "33333333-3333-4333-8333-333333333333",
+  "items": [
+    {
+      "block_id": "44444444-4444-4444-8444-444444444444",
+      "position": 0,
+      "block_type": "heading",
+      "text": "Раздел 1. Базовые ставки",
+      "start_char": 0,
+      "end_char": 24,
+      "location": {
+        "kind": "pdf",
+        "page": 1,
+        "table": null
+      }
+    }
+  ],
+  "next_cursor": null
+}
