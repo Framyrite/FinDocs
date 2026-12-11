@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 
 from app.alpha_pg import create_postgres_app
 from app.core.alpha_config import AlphaSettings
@@ -84,7 +84,7 @@ def test_direct_rls_without_context_and_pool_isolation(tmp_path: Path) -> None:
         )
         assert chat.status_code == 201, chat.text
 
-    pool_engine = create_engine(APP_DSN, pool_size=1, max_overflow=0)
+    pool_engine = create_db_engine(APP_DSN, pool_size=1, max_overflow=0)
     try:
         with pool_engine.connect() as conn:
             for table in ("workspaces", "documents", "chats", "chat_messages"):
@@ -261,7 +261,13 @@ def test_concurrent_folder_version_conflict_and_range_boundaries(tmp_path: Path)
                 files={"file": ("range.txt", b"0123456789")},
             )
             assert upload.status_code == 202, upload.text
-            doc_url = f"/api/v1/workspaces/{ws_id}/documents/{upload.json()['id']}"
+            doc_id = upload.json()["id"]
+            doc_url = f"/api/v1/workspaces/{ws_id}/documents/{doc_id}"
+            with engine.begin() as conn:
+                conn.execute(
+                    text("DELETE FROM findocs.jobs WHERE document_id IS DISTINCT FROM :doc_id"),
+                    {"doc_id": UUID(doc_id)},
+                )
             for _ in range(10):
                 worker.run_one()
                 if http.get(doc_url).json()["status"] == "ready":
