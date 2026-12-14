@@ -14,10 +14,10 @@
 - **Независимые QA-тесты (`backend/tests/test_qa_alpha_beta_gaps.py`):** `3/3 PASSED` (включены в `.github/workflows/backend-tests.yml` в интеграционный postgres-job):
   - прямой доступ под `findocs_app` без контекста RLS (0 строк) + проверка производственного сброса контекста пула (`RESET findocs.user_id`) через `app.repositories.db.create_db_engine`;
   - полная матрица 4 ролей RBAC (`owner`, `editor`, `viewer`, `stranger` -> `404` для чужих, `403` при нехватке прав);
-  - гонка обновлений папок (`200` / `409 version_conflict`), отклонение path-traversal имени файла (`422`), изоляция очереди `findocs.jobs` в тесте `Range` (`206` и `416`).
-- **Интеграционный E2E с PostgreSQL (`backend/tests/test_alpha_postgres_e2e.py` + `test_qa_alpha_beta_gaps.py`):** `27/27 PASSED` (инфраструктурный фикс `DEF-02` в `backend/tests/conftest.py` очищает `findocs.jobs` перед сессией при `FINDOCS_REQUIRE_DB_TESTS=1`).
+  - гонка обновлений папок (`200` / `409 version_conflict`), отклонение path-traversal имени файла (`422`), тест `Range` (`206` и `416`) без удаления чужих задач из `findocs.jobs`.
+- **Интеграционный E2E с PostgreSQL (`backend/tests/test_alpha_postgres_e2e.py` + `test_qa_alpha_beta_gaps.py`):** `27/27 PASSED` (инфраструктурный фикс `DEF-02` в `backend/tests/conftest.py` очищает только тестовые задачи `@example.test` / `deleted+...@invalid` / осиротевшие записи в `findocs.jobs` с проверкой локального хоста и тестовой БД).
 - **Проверка HTTPS-прокси Caddy (`./deploy/stand/check-proxy-errors.sh`):** `PASS` (`503 service_unavailable`, `504 llm_timeout`, `502 proxy_error`, логи без query-параметров и заголовков).
-- **CI (`.github/workflows/security-qa.yml`):** добавлены `gitleaks` (`PASS`) и `pip-audit` (`FAIL`, см. `DEF-03`) без изменения и ослабления `backend-tests.yml`.
+- **CI (`.github/workflows/security-qa.yml`):** добавлены `gitleaks` (`PASS`) и `pip-audit` (`FAIL`, см. `DEF-03`) без ослабления проверок; в `backend-tests.yml` зафиксированы совместимые версии `schemathesis==3.39.16` и `hypothesis==6.170.26`.
 
 ## 3. Ручная проверка с живой `qwen3.5:4b-q4_K_M`
 Использованы реальные тестовые файлы без ПДн из `qa/test_data/`:
@@ -26,7 +26,7 @@
 - `qa/test_data/на_русском.txt`, `qa/test_data/pdf_text_injection.txt` (контрольные проверки MVP 1.0)
 
 ### 3.1. Полная таблица `SRC-02` (20 сценариев, прогон с подсчётом вызовов `OllamaLLMAdapter`)
-В автоматизированном прогоне на живой `qwen3.5:4b-q4_K_M` получено **6/20** (`2/10` на `pdf_text.pdf`, `4/10` на `just_text_docx.docx`). На части вопросов (`llm=False`, `0.05–0.07s`) лексический ретривер отсёк запрос ещё до обращения к LLM из-за порога `coverage >= 0.6`.
+В строгом прогоне на живой `qwen3.5:4b-q4_K_M` статус `answered` получен в **6/20** случаев (`2/10` на `pdf_text.pdf`, `4/10` на `just_text_docx.docx`). Дополнительная сверка цитат и координат показала, что полностью точны **5/20**: `PDF-04` (стр. 1) и `DOCX-11, 14, 16, 20` (абзацы 6, 18, 22, 33) совпали с оригиналами, а в **`PDF-05`** правильный ответ («Тридцать девять статей», фактически находится на стр. 2) привязан к источнику со **`стр. 1`** — по критерию `SRC-02` это **FAIL**. На части вопросов (`llm=False`, `0.05–0.07s`) лексический ретривер отсекал запрос ещё до обращения к LLM из-за порога `coverage >= 0.6`.
 
 | ID | Файл | Вопрос | Ожидаемый ответ и координаты | Статус | LLM вызвана? | Фактический ответ | Источники и координаты | Время |
 |---|---|---|---|---|---|---|---|---|
@@ -78,7 +78,7 @@
    - **Причина:** `pypdf` извлекает слова с жёсткими переносами (`отечествен-\nной`, `протестан-\nтизма`) и смешением колонок, а лексический ретривер без нормализации/склейки переносов отсекает часть запросов до LLM (`0.05–0.07s`).
 2. **DEF-02 (Low / Test Hygiene — закрыт в тестовой инфраструктуре) — Чувствительность `test_postgres_alpha_vertical` к непустой таблице `findocs.jobs`:**
    - **Где:** `backend/tests/test_alpha_postgres_e2e.py`, `backend/tests/conftest.py`.
-   - **Исправление:** добавлена `session`-фикстура в `backend/tests/conftest.py`, очищающая `findocs.jobs` при `FINDOCS_REQUIRE_DB_TESTS=1`. Прогон `test_qa_alpha_beta_gaps.py` + `test_alpha_postgres_e2e.py` стабильно даёт `27/27 PASSED`.
+   - **Исправление:** добавлена `session`-фикстура в `backend/tests/conftest.py`, которая проверяет локальный хост/тестовую БД (`FINDOCS_ENV != stand/prod`) и очищает только синтетические тестовые задачи (`@example.test`, `deleted+...@invalid`, осиротевшие записи). Прогон `test_qa_alpha_beta_gaps.py` + `test_alpha_postgres_e2e.py` стабильно даёт `27/27 PASSED`.
 3. **DEF-03 (Medium) — Уязвимые зависимости в `requirements.txt` / `requirements-dev.txt` (`pip-audit`):**
    - **Где:** `backend/requirements.txt`, `backend/requirements-dev.txt` (`Security QA / pip-audit` -> `SEC-21: FAIL`).
    - **Найдено 6 CVE в 3 пакетах:**

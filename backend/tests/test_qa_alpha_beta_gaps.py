@@ -263,12 +263,7 @@ def test_concurrent_folder_version_conflict_and_range_boundaries(tmp_path: Path)
             assert upload.status_code == 202, upload.text
             doc_id = upload.json()["id"]
             doc_url = f"/api/v1/workspaces/{ws_id}/documents/{doc_id}"
-            with engine.begin() as conn:
-                conn.execute(
-                    text("DELETE FROM findocs.jobs WHERE document_id IS DISTINCT FROM :doc_id"),
-                    {"doc_id": UUID(doc_id)},
-                )
-            for _ in range(10):
+            for _ in range(50):
                 worker.run_one()
                 if http.get(doc_url).json()["status"] == "ready":
                     break
