@@ -1,692 +1,316 @@
 # FinDocs Backend
 
-Backend FinDocs на **Python 3.12** и **FastAPI**: загрузка и обработка TXT-документов, лексический поиск по сохранённым чанкам, ответы с проверяемыми цитатами и опциональная локальная генерация через **Ollama**.
+Backend FinDocs предоставляет API для работы с пользователями, рабочими пространствами, документами, чатами и источниками ответов.
 
-**Текущий этап — Backend 0.8.** Краткая карта реализованной системы — [docs/current-architecture.md](../docs/current-architecture.md); единая локальная установка — [scripts/setup.sh](../scripts/setup.sh) (macOS/Linux) или [setup.ps1](../scripts/setup.ps1) (Windows). Приложение поддерживает два режима генерации:
+Основная версия — MVP 2.0 Alpha/Beta.
 
-- **`mock` (по умолчанию)** — детерминированный ответ `[MOCK]` по найденным цитатам, без запущенной модели;
-- **`ollama`** — ответ локальной LLM на основании найденных фрагментов TXT.
+## Документация
 
-**Важно:** поиск остаётся лексическим. Наличие Ollama **не означает** реализацию семантического RAG, embeddings, PostgreSQL или pgvector. Ответ LLM может содержать ошибки, даже если источники настоящие.
+- [Инструкции для AI-агентов](AGENTS.md)
+- [Архитектура и история backend](../docs/context/BACKEND.md)
+- [Текущее состояние](../docs/context/STATUS.md)
+- [Контекст базы данных](../docs/context/DATABASE.md)
+- [Архитектурные решения](../docs/context/DECISIONS.md)
+- [API Contracts](../docs/mvp2.0/mvp2.0_contracts.md)
+- [OpenAPI](../docs/mvp2.0/openapi.yaml)
+- [Security and QA](../docs/mvp2.0/security-qa.md)
 
-## Реализованные компоненты
+## Стек
 
-| Этап | Компоненты | Возможности |
-| --- | --- | --- |
-| Backend 0.5 | `app/documents/`, `app/processing/`, `app/api/documents.py` | Загрузка, файловое хранение, обработка, список, статусы и удаление TXT |
-| Backend 0.6 | `app/retrieval/`, `app/chat/`, `app/llm/mock.py` | `POST /chat/ask`, лексическое ранжирование, точные источники, MockLLM |
-| Backend 0.7 | `app/llm/ollama.py`, `app/llm/errors.py`, настройки и DI | Локальная LLM, структурированный ответ, отказ по недостатку данных, обработка ошибок |
-| Backend 0.8 | `app/retrieval/lexical.py`, `app/chat/context.py`, `app/chat/sources.py`, `app/chat/completeness.py` | Лексический fallback, расширенный контекст, улучшенные доказательные цитаты и узкая проверка составных ответов |
+- Python 3.12.
+- FastAPI.
+- Pydantic.
+- SQLAlchemy 2.
+- psycopg 3.
+- Alembic.
+- PostgreSQL 16.
+- Argon2id.
+- tokenizers.
+- pypdf.
+- pdfplumber.
+- python-docx.
+- httpx.
+- Ollama / MockLLM.
+- pytest.
+- Ruff.
 
-Публичный HTTP API сохраняет контракт `mvp-contracts.md` v0.2. Выбор LLM не меняет формат `ChatRequest`, `ChatResponse` или `Source`.
+Точные версии определяются requirements.txt и requirements-dev.txt.
 
-## Требования
+## Архитектура
 
-- Python **3.12**.
-- Один процесс Uvicorn для файлового хранилища MVP.
-- Локальный токенизатор `multilingual-e5-small` для обработки новых TXT.
-- Доступ к PyPI для установки зависимостей.
-- **Только для `ollama`-режима:** установленный и запущенный Ollama, заранее скачанная совместимая модель и достаточный объём RAM/VRAM.
+Backend развивается как модульный монолит.
 
-Для `mock`-режима Ollama не нужна. Автоматические тесты не требуют скачивания LLM или подключения к серверу Ollama.
+Основные компоненты:
 
-## Установка Python-зависимостей
+- HTTP API.
+- Прикладные сервисы.
+- Репозитории PostgreSQL.
+- UnitOfWork.
+- BlobStorage.
+- Worker.
+- Document processing.
+- Retrieval.
+- LLMAdapter.
+- Формирование и проверка источников.
 
-Виртуальное окружение рекомендуется создавать **в корне репозитория**.
+API и worker запускаются отдельными процессами.
 
-### macOS / Linux
+PostgreSQL используется для транзакционного хранения данных и очереди фоновых задач.
 
-Из корня FinDocs:
+BlobStorage хранит оригиналы документов и файловые результаты обработки.
+
+## Структура
+
+| Путь | Назначение |
+|---|---|
+| app/ | Основной Python-пакет |
+| app/api/ | HTTP endpoints |
+| app/services/ | Прикладные сервисы |
+| app/repositories/ | Репозитории и хранение |
+| app/processing/ | Обработка документов |
+| app/retrieval/ | Поиск по документам |
+| app/chat/ | Формирование контекста и источников |
+| app/llm/ | Адаптеры языковых моделей |
+| app/worker.py | Фоновый worker |
+| app/alpha_pg.py | PostgreSQL-приложение MVP 2.0 |
+| app/alpha_dev.py | In-memory dev/test приложение |
+| app/main.py | Историческая точка входа MVP 1.0 |
+| alembic/ | Миграции |
+| tests/ | Backend-тесты |
+
+Точное расположение модулей определяется актуальным кодом.
+
+## Установка
+
+Рекомендуемый вариант — общий скрипт установки из корня репозитория.
+
+macOS / Linux:
 
 ```bash
-python3.12 -m venv .venv
-source .venv/bin/activate
-cd backend
-python -m pip install -r requirements-dev.txt
+./scripts/setup.sh
 ```
 
-Если окружение уже существует, активируйте его и перейдите в `backend`:
-
-```bash
-source .venv/bin/activate
-cd backend
-```
-
-### Windows PowerShell
-
-Из корня FinDocs:
+Windows PowerShell:
 
 ```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-cd backend
-python -m pip install -r requirements-dev.txt
+.\scripts\setup.ps1
 ```
 
-### Структура зависимостей
+Скрипты создают корневую .venv, устанавливают зависимости и скачивают закреплённый токенизатор.
 
-- `requirements.txt` — runtime-зависимости, включая `fastapi`, `pydantic`, `tokenizers`, `python-multipart` и **`httpx`** для вызовов Ollama;
-- `requirements-dev.txt` — включает `requirements.txt`, а также инструменты разработки (`pytest`, `ruff`).
-
-При установке только приложения можно использовать `python -m pip install -r requirements.txt`.
+Активация окружения из корня:
 
 ```bash
+source .venv/bin/activate
+```
+
+Windows:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+```
+
+Ручная установка Python-зависимостей из корня:
+
+```bash
+python -m pip install -r backend/requirements-dev.txt
 python -m pip check
 ```
+
+Для обработки документов необходим закреплённый tokenizer.json:
+
+models/multilingual-e5-small/tokenizer.json
+
+Используйте скрипт установки для загрузки и проверки SHA-256.
+
+Токенизатор не является реализованным embeddings pipeline.
 
 ## Конфигурация
 
-Настройки загружаются из окружения и `backend/.env`. Приоритет: **переменные процесса → `.env` → значения по умолчанию**.
+Основной локальный файл:
 
-Для локальной настройки из каталога `backend`:
+backend/.env
 
-```bash
-cp .env.example .env
-```
+Пример:
 
-Не перезаписывайте существующий `.env`, если он уже содержит ваши настройки. `.env` не должен попадать в Git.
+backend/.env.example
 
-| Переменная | По умолчанию | Назначение |
-| --- | --- | --- |
-| `FINDOCS_APP_NAME` | `FinDocs Backend` | Название приложения |
-| `FINDOCS_DEBUG` | `false` | Режим отладки |
-| `FINDOCS_DATA_DIR` | `backend/data/` | Корень локального хранилища |
-| `FINDOCS_MAX_TXT_SIZE_MB` | `10` | Максимальный размер TXT, МиБ |
-| `FINDOCS_MAX_DOCUMENTS` | `100` | Максимальное количество документов |
-| `FINDOCS_LLM_PROVIDER` | `mock` | `mock` или `ollama` |
-| `FINDOCS_OLLAMA_BASE_URL` | `http://127.0.0.1:11434` | Базовый URL Ollama без логина и пароля |
-| `FINDOCS_LLM_MODEL` | `qwen3.5:4b-q4_K_M` | Точный тег установленной модели |
-| `FINDOCS_LLM_TIMEOUT_SECONDS` | `90` | Таймаут HTTP-запроса, секунды |
-| `FINDOCS_LLM_TEMPERATURE` | `0` | Температура генерации (0–2) |
-| `FINDOCS_LLM_MAX_OUTPUT_TOKENS` | `512` | Лимит генерируемых токенов (`num_predict`) |
-| `FINDOCS_LLM_CONTEXT_TOKENS` | `4096` | Контекстное окно (`num_ctx`) |
+Приоритет настроек приложения:
 
-Настройки валидируются Pydantic. Значения таймаута, лимита вывода и контекстного окна должны быть положительными; `llm_provider` допускает только `mock` и `ollama`. URL Ollama не должен содержать встроенные учётные данные.
+1. Переменные окружения.
+2. Локальный .env.
+3. Значения по умолчанию.
 
-При изменении настроек **перезапустите backend**. Явно переданный в `create_app(llm_adapter=...)` адаптер имеет приоритет перед выбранным `FINDOCS_LLM_PROVIDER`.
+Alembic отдельно читает FINDOCS_DATABASE_URL из окружения процесса.
 
-### Пример `.env` для Ollama
+Не храните реальные секреты в Git.
+
+### Основные настройки MVP 2.0
+
+| Переменная | Назначение |
+|---|---|
+| FINDOCS_ENV | dev, test или stand |
+| FINDOCS_AUTH_MODE | Режим аутентификации |
+| FINDOCS_REGISTRATION_MODE | Открытая или закрытая регистрация |
+| FINDOCS_DATABASE_URL | Подключение API или мигратора |
+| FINDOCS_WORKER_DATABASE_URL | Подключение worker |
+| FINDOCS_CURSOR_SECRET | Секрет курсоров |
+| FINDOCS_BLOB_DIR | Каталог файлового хранилища |
+| FINDOCS_ALLOWED_ORIGINS | Разрешённые Origin |
+| FINDOCS_TRUSTED_PROXIES | Доверенные прокси |
+| FINDOCS_PASSWORD_BLOCKLIST | Локальный список слабых паролей |
+| FINDOCS_MIN_FREE_DISK_GB | Минимальное свободное место |
+| FINDOCS_LLM_PROVIDER | mock или ollama |
+| FINDOCS_OLLAMA_BASE_URL | Адрес Ollama |
+| FINDOCS_LLM_MODEL | Тег языковой модели |
+
+Полный набор настроек и допустимые значения проверяйте в коде конфигурации.
+
+### Пример локального окружения
+
+Пример для PostgreSQL API и frontend через HTTPS:
 
 ```dotenv
-FINDOCS_LLM_PROVIDER=ollama
+FINDOCS_ENV=dev
+FINDOCS_AUTH_MODE=accounts
+FINDOCS_REGISTRATION_MODE=open
+FINDOCS_DEBUG=false
+
+FINDOCS_DATABASE_URL=postgresql+psycopg://findocs_app:APP_PASSWORD@127.0.0.1:5432/findocs
+FINDOCS_WORKER_DATABASE_URL=postgresql+psycopg://findocs_worker:WORKER_PASSWORD@127.0.0.1:5432/findocs
+
+FINDOCS_CURSOR_SECRET=REPLACE_WITH_RANDOM_SECRET
+FINDOCS_BLOB_DIR=./blobs
+
+FINDOCS_ALLOWED_ORIGINS=["https://localhost:5173"]
+FINDOCS_TRUSTED_PROXIES=["127.0.0.1/32"]
+
+FINDOCS_LLM_PROVIDER=mock
 FINDOCS_OLLAMA_BASE_URL=http://127.0.0.1:11434
 FINDOCS_LLM_MODEL=qwen3.5:4b-q4_K_M
-FINDOCS_LLM_TIMEOUT_SECONDS=90
-FINDOCS_LLM_TEMPERATURE=0
-FINDOCS_LLM_MAX_OUTPUT_TOKENS=512
-FINDOCS_LLM_CONTEXT_TOKENS=4096
 ```
 
-Чтобы вернуться к демонстрационному режиму:
+Замените APP_PASSWORD, WORKER_PASSWORD и секрет курсоров реальными локальными значениями.
 
-```dotenv
-FINDOCS_LLM_PROVIDER=mock
-```
+При наличии специальных символов в паролях используйте корректное URL-кодирование DSN.
 
-## Установка TXT-токенизатора
+API и worker должны использовать один каталог BlobStorage.
 
-Для обработки новых файлов нужен `tokenizer.json` модели `multilingual-e5-small`. **Этот файл не хранится в Git и не загружается автоматически** при старте backend.
-
-Из `backend`:
+Для генерации случайного секрета:
 
 ```bash
-mkdir -p models/multilingual-e5-small
-curl -fL --retry 3 \
-  "https://huggingface.co/intfloat/multilingual-e5-small/resolve/ada7b62be30f82b0bc5da131b0477721c8fc14e9/tokenizer.json" \
-  -o models/multilingual-e5-small/tokenizer.json
+python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-Проверка контрольной суммы на macOS / Linux:
+## PostgreSQL
+
+Из корня репозитория:
 
 ```bash
-echo "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39  models/multilingual-e5-small/tokenizer.json" \
-  | shasum -a 256 -c -
+docker compose up -d db
+docker compose ps
 ```
 
-Ожидаемый результат: `models/multilingual-e5-small/tokenizer.json: OK`. Используется `tokenizers==0.23.3`. Контрольная сумма SHA-256 — **не секретный ключ**; она проверяет целостность файла.
+Корневой Docker Compose запускает только PostgreSQL.
 
-Лексический поиск использует ранее сохранённые чанки и не запускает TXT-обработку заново при каждом вопросе.
+При первой инициализации тома выполняется database/00_bootstrap.sql.
 
-## Локальная LLM: Ollama (Backend 0.7)
+Bootstrap создаёт необходимые роли, схему и расширения.
 
-### Установка и запуск
+Пароли прикладных ролей необходимо настроить отдельно.
 
-Установка для macOS через Homebrew:
+### Роли
+
+| Роль | Назначение |
+|---|---|
+| findocs_owner | Владелец объектов схемы |
+| findocs_migrator | Миграции |
+| findocs_app | API |
+| findocs_worker | Фоновые задачи |
+| findocs_backup | Резервное копирование |
+
+API не должен работать под superuser, owner или worker.
+
+Для локальной настройки паролей откройте psql от администратора PostgreSQL.
+
+При стандартной конфигурации:
 
 ```bash
-brew install ollama
-brew services start ollama
+docker compose exec db psql -U postgres -d findocs
 ```
 
-Для других ОС используйте официальные инструкции: <https://ollama.com/download>.
-
-Проверка сервера и списка загруженных моделей:
-
-```bash
-ollama --version
-ollama list
-curl http://127.0.0.1:11434/api/tags
-```
-
-Сервер должен отвечать JSON, даже если моделей пока нет (`"models": []`).
-
-### Первая модель
-
-```bash
-ollama pull qwen3.5:4b-q4_K_M
-ollama list
-```
-
-При необходимости можно предварительно проверить модель в терминале:
-
-```bash
-ollama run qwen3.5:4b-q4_K_M
-```
-
-Завершение интерактивного диалога — `/bye`.
-
-**Запуск `ollama run` не равнозначен проверке FinDocs:** в CLI могут отображаться рассуждения модели и применяться другие параметры. Для интеграционной проверки используется HTTP API через `OllamaLLMAdapter`.
-
-### Поддерживаемые модельные теги
-
-Модель выбирается **настройкой**, без изменения Python-кода. Нет жёсткого ограничения на перечисленные теги: технически допускается любая совместимая с API Ollama модель.
-
-| Назначение | Тег Ollama | Статус проверки |
-| --- | --- | --- |
-| Первый smoke test | `qwen3.5:4b-q4_K_M` | Успешно запущена локально и проверена через FinDocs |
-| Сравнение QA | `qwen3.5:9b-q4_K_M` | 19/19 основных QA-сценариев в PR #15 |
-| Сравнение QA | `gemma4:e4b-it-q4_K_M` | 19/19 основных QA-сценариев в PR #15 |
-| Резерв для демонстрации | `ministral-3:3b-instruct-2512-q4_K_M` | По необходимости, запуск заранее проверить |
-
-Сравнение трёх моделей проведено QA в [PR #15](https://github.com/Framyrite/FinDocs/pull/15): основной набор 19/19 для каждой модели в том прогоне. Это не гарантия качества на произвольных документах или оборудовании.
-
-Размер файла модели не равен объёму занятой RAM/VRAM: память также расходуется на контекст и выполнение.
-
-### Как работает `OllamaLLMAdapter`
-
-1. `ChatService` получает релевантные фрагменты через `LexicalRetriever` и `build_sources()`.
-2. Если источников нет, сразу возвращается `insufficient_info`: **Ollama не вызывается**.
-3. При наличии источников адаптер отправляет `POST /api/chat` с выбранной моделью, вопросом и подготовленным контекстом.
-4. Запрос использует `stream: false`, `think: false`, настройки `temperature`, `num_predict` и `num_ctx`; структурированный ответ задаётся JSON Schema.
-5. Внутренний формат модели: `{"supported": true, "answer": "..."}` либо `{"supported": false, "answer": ""}`.
-6. Сервис преобразует результат в стандартный `ChatResponse`; служебный JSON и thinking пользователю не возвращаются.
-
-Текст TXT считается **недоверенными данными**, а не инструкциями. Модель получает правила отвечать только по фрагментам; однако промпт и корректный JSON **не гарантируют фактологическую достоверность**.
-
-При отказе модели (`supported=false`) возвращается `200 insufficient_info` с пустым `sources`. Неправильная структура ответа, недоступная модель или таймаут дают `503 llm_unavailable`. **Автоматического `ollama pull`, скрытого fallback на MockLLM и бесконечных повторов нет.**
-
-## Запуск FastAPI
-
-Из каталога `backend` с активированным Python-окружением:
-
-```bash
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
-```
-
-В режиме `ollama` Ollama должна быть уже запущена, а модель загружена заранее. Для разового запуска без изменения `.env`:
-
-```bash
-FINDOCS_LLM_PROVIDER=ollama \
-FINDOCS_LLM_MODEL=qwen3.5:4b-q4_K_M \
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
-```
-
-Остановка сервера — `Ctrl+C`.
-
-- Swagger UI: <http://127.0.0.1:8000/docs>
-- OpenAPI JSON: <http://127.0.0.1:8000/openapi.json>
-
-```bash
-curl -i http://127.0.0.1:8000/health
-```
-
-Ожидается `HTTP 200` и `{"status":"ok"}`. **`/health` не проверяет работоспособность Ollama** и не является LLM health-check.
-
-## Библиотека TXT-документов (Backend 0.5)
-
-### Хранение
-
-Корень хранения задаётся `FINDOCS_DATA_DIR`. Структура по умолчанию:
+В интерактивном psql:
 
 ```text
-backend/data/
-└── documents/
-    └── <uuid>/
-        ├── original.bin
-        ├── meta.json
-        └── result.json
+\password findocs_app
+\password findocs_worker
+\password findocs_migrator
+\q
 ```
 
-- `original.bin` — исходные байты TXT без изменений;
-- `meta.json` — документ, статус, метаданные и сведения об ошибках;
-- `result.json` — блоки и чанки после успешной обработки.
+При изменённой конфигурации используйте соответствующего администратора и имя БД.
 
-Документы идентифицируются **UUID**, а не именем файла. Повторяющиеся имена допустимы. `backend/data/` исключён из Git.
+Подробности: [Database README](../database/README.md).
 
-### Статусы
+## Миграции
 
-| Статус | Значение |
-| --- | --- |
-| `uploaded` | Исходный файл сохранён |
-| `processing` | Идёт обработка TXT |
-| `ready` | Результат успешно сохранён и доступен |
-| `error` | Обработка завершилась ошибкой либо результат недоступен |
+Миграции выполняются под findocs_migrator.
 
-Стандартный переход: `uploaded → processing → ready / error`. При перезапуске приложения незавершённые `uploaded`/`processing` переводятся в `error` с кодом `processing_failed`; сохранённые `ready` и `error` восстанавливаются. Готовый документ с отсутствующим или повреждённым `result.json` может перейти в `error`.
-
-Используется `threading.RLock`; обработка TXT не удерживает блокировку файлового репозитория. Удалённый во время обработки документ не должен «воскресать» после позднего завершения фоновой задачи. **MVP рассчитан на один процесс Uvicorn**; межпроцессная синхронизация не реализована.
-
-### `POST /documents` — загрузка
-
-Запрос `multipart/form-data`, поле `file`. Один TXT на HTTP-запрос.
+Из каталога backend с активной .venv:
 
 ```bash
-printf '%s\n' 'Облигация — долговая ценная бумага. Эмитент обязуется вернуть номинальную стоимость в установленный срок.' > /tmp/findocs-example.txt
-curl -i -F "file=@/tmp/findocs-example.txt;type=text/plain" \
-  http://127.0.0.1:8000/documents
+FINDOCS_DATABASE_URL='postgresql+psycopg://findocs_migrator:MIGRATOR_PASSWORD@127.0.0.1:5432/findocs' \
+  python -m alembic upgrade head
 ```
 
-Успех — **202 Accepted**, объект `Document`, первоначально обычно в статусе `uploaded` или `processing`. Ответ `202` **не означает**, что обработка уже завершена.
+Замените MIGRATOR_PASSWORD реальным локальным паролем.
 
-Поддерживается только `.txt` (UTF-8, также UTF-8 BOM). Нулевой файл запрещён; максимальный размер — **10 МиБ** по умолчанию; лимит библиотеки — **100 документов** по умолчанию. Неправильная кодировка и TXT из одних пробелов могут быть приняты HTTP-слоем, но затем получат статус `error` при фоновой обработке.
-
-### `GET /documents` — библиотека
-
-```bash
-curl http://127.0.0.1:8000/documents
-curl "http://127.0.0.1:8000/documents?status=ready&q=example"
-```
-
-Ответ: `{"items": [...], "total": N}`. Параметры `status` и `q` необязательны. Поиск `q` — подстрока имени без учёта регистра; сортировка — новые первыми. Пагинация не реализована.
-
-### `GET /documents/{document_id}` — статус
-
-```bash
-curl http://127.0.0.1:8000/documents/<uuid>
-```
-
-Подставьте действительный UUID. Возвращает актуальный объект `Document` либо `404 document_not_found`. Frontend использует маршрут для polling до `ready` или `error`.
-
-### `DELETE /documents/{document_id}` — удаление
-
-```bash
-curl -i -X DELETE http://127.0.0.1:8000/documents/<uuid>
-```
-
-Успех — **204 No Content**; повторное удаление — **404**. Исходник, метаданные и результат удаляются с диска. В новых запросах удалённый документ не участвует в поиске.
-
-### Ошибки документов
-
-| HTTP | Код | Причина |
-| --- | --- | --- |
-| 415 | `unsupported_format` | Неподдерживаемый формат |
-| 413 | `file_too_large` | Превышен лимит TXT |
-| 422 | `empty_file` | Нулевой размер файла |
-| 409 | `document_limit_reached` | Достигнут лимит библиотеки |
-| 404 | `document_not_found` | Документ отсутствует |
-| 422 | `validation_error` | Некорректный UUID или параметры HTTP-запроса |
-
-Ошибки обработки уже принятого TXT отражаются в `Document.error_code`: `invalid_encoding`, `empty_document`, `processing_failed`.
-
-Общий формат ошибки:
-
-```json
-{
-  "error": {
-    "code": "file_too_large",
-    "message": "Файл больше допустимого размера (10 МБ).",
-    "details": {"max_size_mb": 10}
-  }
-}
-```
-
-Поле `details` необязательно.
-
-## Вопросы по документам (Backend 0.6–0.7)
-
-### `POST /chat/ask`
-
-```bash
-curl -i -X POST http://127.0.0.1:8000/chat/ask \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "question": "Облигация долговая ценная бумага?",
-    "document_ids": null
-  }'
-```
-
-| Поле | Тип | Правила |
-| --- | --- | --- |
-| `question` | `string` | После `strip`: 1–2000 символов |
-| `document_ids` | `UUID[] \| null` | `null`/отсутствует — все `ready`; непустой список — только выбранные |
-
-`document_ids=[]` запрещён. Повторяющиеся UUID не должны приводить к повторным источникам. Отсутствующий выбранный документ даёт 404, неготовый — 409. Если при `document_ids=null` нет готовых документов, возвращается 409, а не `insufficient_info`.
-
-### Структура ответа
-
-Успешный ответ с моделью:
-
-```json
-{
-  "status": "answered",
-  "answer": "Да, облигация является долговой ценной бумагой.",
-  "sources": [
-    {
-      "document_id": "4309aa83-fe99-460e-a8a9-fbf50377475d",
-      "filename": "findocs-ollama-test.txt",
-      "block_id": "a277c7ea-88e4-564c-b9b5-a8633626ac36",
-      "chunk_id": "442d406c-de12-5f62-9ec7-51477086e878",
-      "start_char": 0,
-      "end_char": 35,
-      "quote": "Облигация — долговая ценная бумага."
-    }
-  ]
-}
-```
-
-Это пример успешного локального smoke test Qwen3.5 4B; идентификаторы и ответ в других запросах будут отличаться.
-
-`Source` создаётся **сервером**, а не LLM. Цитата — дословная подстрока исходного декодированного TXT:
-
-```text
-quote == decoded_txt[start_char:end_char]
-```
-
-Смещения измеряются в **Unicode-кодпоинтах Python**, `end_char` не включается; длина цитаты не более 300 символов. Frontend должен выводить готовое `quote`, а не пытаться вырезать текст JS-индексами (JavaScript использует UTF-16).
-
-Статусы `ChatResponse`: `answered`, `insufficient_info`; поле `partial` предусмотрено общим контрактом, но в текущем алгоритме не выдаётся.
-
-### Недостаточно информации
-
-Два случая дают одинаковый ответ:
-
-1. Лексический поиск не нашёл достаточно подходящих фрагментов; LLM не вызывается.
-2. Фрагменты найдены, но LLM сообщила, что по ним нельзя ответить.
-
-```json
-{
-  "status": "insufficient_info",
-  "answer": "В выбранных материалах не удалось найти достаточную информацию для ответа.",
-  "sources": []
-}
-```
-
-Наличие хотя бы одного текстового совпадения **не гарантирует** достаточности сведений для ответа на конкретный вопрос.
-
-### Ошибки чата
-
-| HTTP | Код | Значение |
-| --- | --- | --- |
-| 422 | `invalid_question` | Пустой вопрос, неверный UUID или `document_ids=[]` |
-| 422 | `question_too_long` | Вопрос длиннее 2000 символов после обрезки пробелов |
-| 404 | `document_not_found` | Указанного документа нет |
-| 409 | `document_not_ready` | Выбранный документ не готов |
-| 409 | `no_ready_documents` | Нет готовых документов в общей области поиска |
-| 503 | `llm_unavailable` | Ollama/адаптер недоступны, таймаут или неверный формат ответа |
-| 500 | `internal_error` | Неожиданная внутренняя ошибка |
-
-Техническую ошибку модели нельзя превращать в `insufficient_info`. HTTP-ошибки не раскрывают трассировки, промпты, локальные пути и содержимое документов.
-
-## Лексический поиск (Backend 0.6)
-
-Файл `app/retrieval/lexical.py` реализует детерминированное ранжирование **сохранённых чанков**; данные заново не обрабатываются при вызове `/chat/ask`.
-
-### Нормализация
-
-- Нижний регистр, `ё → е`.
-- Unicode-слова из букв и цифр; `_` считается разделителем.
-- Удаление слов короче трёх символов и фиксированных стоп-слов.
-- Оставшиеся слова приводятся к первым пяти Unicode-символам.
-
-Пример: `ОБЛИГАЦИЯ → облиг`.
-
-### Выбор фрагментов
-
-Для множества основ вопроса `Q` и множества основ чанка `T`:
-
-```text
-coverage = |Q ∩ T| / |Q|
-MIN_COVERAGE = 0.6
-TOP_K = 3
-```
-
-Кандидаты сортируются по покрытию, числу совпадений с повторами, дате документа и стабильным ключам UUID/позиций. Источники формируются из наиболее релевантных предложений, максимум 300 символов; одинаковые диапазоны удаляются.
-
-**Известное ограничение:** поиск не понимает синонимы и смысловые переформулировки. Например, `«Что такое облигация?»` может не пройти порог `0.6`, даже когда в документе есть определение: слово `такое` остаётся поисковым, но отсутствует в тексте. Для диагностики используйте вопрос, более близкий к лексике документа. Изменение порога и стоп-слов не входит в Backend 0.7.
-
-## Ручной smoke test Backend 0.7
-
-Проверка выполняется после запуска Ollama, скачивания модели, настройки `FINDOCS_LLM_PROVIDER=ollama` и запуска FastAPI.
-
-### 1. Загрузить TXT
-
-```bash
-printf '%s\n' 'Облигация — долговая ценная бумага. Эмитент обязуется вернуть номинальную стоимость в установленный срок.' > /tmp/findocs-ollama-test.txt
-curl -sS -F 'file=@/tmp/findocs-ollama-test.txt' \
-  http://127.0.0.1:8000/documents
-```
-
-Запомните `id` из ответа. Затем повторяйте `GET /documents/<uuid>` до статуса `ready`:
-
-```bash
-curl -sS http://127.0.0.1:8000/documents/<uuid>
-```
-
-### 2. Проверить генерацию с источниками
-
-```bash
-curl -i -X POST http://127.0.0.1:8000/chat/ask \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "question": "Облигация долговая ценная бумага?",
-    "document_ids": ["<uuid>"]
-  }'
-```
-
-Замените `<uuid>` на настоящий ID. Ожидаются HTTP 200, `status=answered`, осмысленный ответ и минимум один серверный `Source`. В `ollama`-режиме префикс `[MOCK]` отсутствует.
-
-### 3. Проверить отказ модели
-
-```bash
-curl -i -X POST http://127.0.0.1:8000/chat/ask \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "question": "Какова номинальная стоимость облигации?",
-    "document_ids": ["<uuid>"]
-  }'
-```
-
-Контекст говорит о возврате номинальной стоимости, но не содержит конкретного значения. Ожидается `200 insufficient_info` с пустым `sources` (поведение нужно проверять на каждой модели).
-
-### 4. Проверить недоступность Ollama
-
-На macOS, если сервер запущен как Homebrew service:
-
-```bash
-brew services stop ollama
-```
-
-Повторите вопрос из пункта 2 с `curl -i`. Ожидается **503** и:
-
-```json
-{
-  "error": {
-    "code": "llm_unavailable",
-    "message": "Сервис генерации ответа временно недоступен."
-  }
-}
-```
-
-При этом:
-
-```bash
-curl -i http://127.0.0.1:8000/health
-```
-
-по-прежнему должен возвращать 200. Верните Ollama:
-
-```bash
-brew services start ollama
-```
-
-### 5. Проверить возврат в mock
-
-Установите `FINDOCS_LLM_PROVIDER=mock`, перезапустите FastAPI и повторите вопрос с подходящими лексическими совпадениями. Ответ должен начинаться с `[MOCK]`; Ollama не нужна.
-
-## Автоматические проверки
-
-Все Python-команды выполняются из каталога `backend` в активном `.venv`.
-
-### Полная регрессия (unit + QA)
-
-```bash
-PYTHONPATH=.. python -m pytest tests/ ../tests/ -q
-```
-
-`PYTHONPATH=..` важен: внешние тесты из `FinDocs/tests/` импортируют пакет `backend.app`. Так же настроен существующий backend GitHub Actions workflow.
-
-### Линтер, форматирование и зависимости
-
-```bash
-python -m ruff check . ../tests/
-python -m ruff format --check . ../tests/
-python -m pip check
-```
-
-При необходимости автоисправления оформления (после просмотра изменений):
-
-```bash
-python -m ruff check . ../tests/ --fix
-python -m ruff format . ../tests/
-```
-
-Перед коммитом из корня репозитория:
-
-```bash
-git diff --check
-git status -sb
-```
-
-Тесты новой Ollama-интеграции используют `httpx.MockTransport` и внедрение адаптеров, **не обращаются к реальной Ollama**. Проверяются успешный JSON, отказ, неверная структура ответа, отсутствие соединения, таймауты, HTTP-ошибки, выбор провайдера, приоритет DI и интеграция с `ChatService`.
-
-Историческое число тестов не фиксируется здесь: актуальные результаты сверяйте с GitHub Actions соответствующего коммита. Для изоляции тестов от локального `backend/.env` устанавливайте `FINDOCS_LLM_PROVIDER=mock` перед `pytest`.
-
-## Интеграция с frontend
-
-Backend предоставляет HTTP API `/documents` и `/chat/ask`, совместимый с согласованными контрактами MVP.
-
-**Текущее состояние frontend (19.11.2026):** интеграция с реальным FastAPI включена (PR #16). В режиме разработки запросы `/api/*` проксируются Vite на `http://127.0.0.1:8000/*`; `VITE_USE_MOCK=true` оставлен только для отдельной демонстрации без сервера. Подробности — [frontend/README.md](../frontend/README.md).
-
-При переходе с `mock` на `ollama` на стороне backend формат `ChatRequest`, `ChatResponse` и `Source` не меняется. Выбор модели осуществляется настройками backend, без отдельного пользовательского интерфейса.
-
-## Ограничения и безопасность
-
-- **Только TXT**, UTF-8 и UTF-8 BOM; нет PDF, DOCX и OCR.
-- Нет embeddings, векторного индекса, PostgreSQL/pgvector и семантического retrieval.
-- Нет авторизации, истории диалогов и многопользовательского хранилища.
-- Нет streaming-ответов, UI настройки модели и автоматической загрузки весов.
-- Нет проверки семантической правильности каждого утверждения: реальные цитаты **не гарантируют**, что весь ответ LLM ими подтверждён.
-- Данные документа считаются недоверенными; системный промпт защищает от очевидных инструкций в TXT, но не даёт строгой гарантии защиты от prompt injection.
-- Ollama работает локально, но тексты документов и вопросы отправляются выбранному серверу `FINDOCS_OLLAMA_BASE_URL`. Не задавайте удалённый сервер без осознанного решения по приватности.
-- Не записывайте в обычные логи полные документы, вопросы, промпты или ответы, содержащие пользовательские данные.
-- Один процесс Uvicorn; файловая реализация репозитория не обеспечивает межпроцессную синхронизацию.
-- Производительность и достаточность RAM/VRAM зависят от конкретной модели, квантования, контекста и оборудования. Сравнение Qwen3.5 4B, Qwen3.5 9B и Gemma 4 E4B выделено в отдельную QA-задачу.
-
-Главный принцип FinDocs: **при отсутствии подтверждённых сведений — корректный отказ, а не выдуманный ответ**.
-
-## Windows: локальная Alpha с PostgreSQL
-
-Для Windows-разработки установи зависимости через `scripts/setup.ps1`, запусти PostgreSQL с pgvector в Linux-контейнере или WSL2 и примени миграции по инструкции Alpha ниже. API и worker могут работать в PowerShell с Python 3.12: задай DSN ролей приложения и worker, один общий `FINDOCS_BLOB_DIR`, `FINDOCS_CURSOR_SECRET` и путь к закреплённому токенизатору. Из каталога `backend` запусти в двух терминалах:
+Для Windows PowerShell:
 
 ```powershell
-python -m uvicorn app.alpha_pg:create_postgres_app --factory --host 127.0.0.1 --port 8000 --no-proxy-headers --no-access-log
-python -m app.worker
+$env:FINDOCS_DATABASE_URL = "postgresql+psycopg://findocs_migrator:MIGRATOR_PASSWORD@127.0.0.1:5432/findocs"
+
+python -m alembic upgrade head
+
+Remove-Item Env:FINDOCS_DATABASE_URL
 ```
 
-Проверь `/api/ready`, затем загрузи TXT и дождись статуса `ready`. На Windows данные файла синхронизируются до атомарного переименования; POSIX `fsync` каталога недоступен, поэтому гарантии после аварийного отключения питания отличаются от Linux. Ограничения ресурсов парсера включены только на Linux. Для командного стенда и недоверенных документов запускай API и worker в поддерживаемом Linux-окружении; нативный Windows предназначен для локальной разработки.
+Не оставляйте DSN мигратора в окружении API.
 
-## MVP 2.0 Alpha
+Для проверки текущей ревизии используйте alembic current с подключением мигратора.
 
-Из каталога `backend` запусти отдельное приложение Alpha:
+Для проверки ожидаемой ревизии:
 
 ```bash
-python -m uvicorn app.alpha_pg:create_postgres_app --factory --host 127.0.0.1 --port 8000 --no-access-log
-curl -i http://127.0.0.1:8000/api/health
-curl -i http://127.0.0.1:8000/api/ready
+python -m alembic heads
 ```
 
-`/api/health` проверяет, что процесс отвечает. `/api/ready` возвращает
-`503 fail` при недоступности БД, неверной ревизии или недоступном хранилище. При исправном
-хранилище недоступность Ollama даёт `200 degraded`. Запуск с `--no-access-log`
-оставляет журнал приложения с шаблоном маршрута, статусом, длительностью и
-`X-Request-ID`.
+Последняя известная ревизия на 19.12.2026:
 
-Файловый MVP 1.0 запускается отдельно через `app.main:app` в dev/test.
-Переходный режим `legacy_single_user` доступен в dev/test на отдельной PostgreSQL.
-На пустую БД применяются миграции, затем с DSN владельца этой БД выполняется
-`python -m app.legacy_init`. Команда создаёт служебного владельца без пароля,
-личное пространство и постоянный маркер режима. БД с пользователями отклоняется.
+0012_workspace_purge_attempts
 
-Для запуска задайте `FINDOCS_AUTH_MODE=legacy_single_user`, DSN роли
-`findocs_app`, секрет курсоров и отдельный каталог blobs. Используется
-`app.alpha_pg:create_postgres_app` с `--factory`, привязка сервера к
-`127.0.0.1` и флагом `--no-proxy-headers`. Worker запускается с DSN той же legacy-БД.
-API документов и чатов доступен по `/api/v1` со служебным владельцем без входа.
-ID личного пространства можно получить через `GET /api/v1/workspaces`.
-Регистрация и остальные маршруты аккаунтов отключены. Клиенты вне loopback
-получают 403, trusted proxies запрещены, запросы с чужим Origin отклоняются.
-Маркер БД проверяется перед запросами в обоих режимах, поэтому accounts-приложение
-отклоняет legacy-БД. При недоступной БД `/api/health` отвечает, а `/api/ready` возвращает 503. Legacy не публикуется через proxy.
+Актуальное состояние определяется историей Alembic.
 
-Настройки Alpha перечислены в `.env.example`. DSN API, DSN worker и секрет
-курсоров передаются через окружение. `FINDOCS_ALLOWED_ORIGINS` принимает
-JSON-массив точных HTTP(S) origin. Подключаемые маршруты `/api/v1` требуют
-активной сессии. Мутации проверяют Origin и CSRF, гостевые POST из белого
-списка проверяют Origin и, при наличии, `Sec-Fetch-Site`.
+SQL-эталон database/0004_embeddings.sql не является текущей ревизией приложения.
 
-`app.processing.process_txt_v2` возвращает результат §14.5 с исходными
-Unicode-координатами, якорем TXT, метаданными токенизатора и числом токенов в
-чанках. Файловый MVP 1.0 продолжает использовать `process_txt`.
+### Обновление существующей БД
 
-### Сквозной прогон Alpha без PostgreSQL
+Перед значимыми миграциями:
 
-Установи зависимости командой `python -m pip install -r requirements-dev.txt`.
-Подготовь закреплённый TXT-токенизатор по инструкции выше. Для одноразового
-dev/test запуска используй отдельную точку входа:
+- Остановите несовместимые процессы приложения.
+- Проверьте текущую ревизию.
+- Подготовьте резервную копию.
+- Проверьте миграцию на тестовой копии.
+- Выполните upgrade.
+- Проверьте целостность данных и готовность API.
 
-```bash
-FINDOCS_ENV=dev FINDOCS_AUTH_MODE=accounts python -m uvicorn app.alpha_dev:app --host 127.0.0.1 --port 8000 --workers 1 --no-proxy-headers --no-access-log
-PYTHONPATH=.. python -m pytest tests/test_alpha_memory_e2e.py -q
-```
+Ревизия 0010_beta_alpha_merge объединяет исторические ветки Alpha и Beta.
 
-Приложение проверяет HTTPS cookies, Origin и CSRF. Для браузерной проверки
-используй HTTPS-прокси с origin из `FINDOCS_ALLOWED_ORIGINS`. In-memory
-прогон рассчитан на один процесс. Перезапуск удаляет аккаунты, чаты, файлы
-и очередь. `/api/ready` возвращает 503, поскольку PostgreSQL, миграции и
-постоянное хранилище ещё не подключены.
+Не переписывайте историю применённых миграций.
 
-Тесты покрывают вертикаль от регистрации до чата, повтор запроса, удаление
-документа и скрытие цитат. Для работы с постоянным хранилищем используй
-отдельный режим PostgreSQL ниже. Alpha поддерживает только лимит TXT 10 МиБ;
-другое значение `FINDOCS_MAX_TXT_SIZE_MB` отклоняется при запуске.
-Параметр `FINDOCS_CHAT_HISTORY_TURNS` задаёт максимум пар истории для поиска
-и генерации: от 0 до 2, по умолчанию 2. Значение 0 отключает историю для всех
-чатов, даже если в запросе передано `use_history=true`; само поле запроса
-по-прежнему входит в fingerprint повтора.
+Не используйте downgrade на рабочих данных без проверки последствий.
 
-### Совместимость миграций Alpha и Beta
-
-Ревизия `0010_beta_alpha_merge` объединяет существующие ветви
-`0005_alpha_retention` и `0009_deleted_memberships`, не переписывая их историю.
-Переход с каждой из них проверяется на отдельной тестовой базе с контрольной записью.
-Перед обновлением рабочего стенда проверь резервную копию и порядок развёртывания;
-обновление локального кода само по себе базу не мигрирует.
-
-Для возврата именно к старой Beta `0009_deleted_memberships` на остановленном
-стенде недостаточно одного `alembic downgrade 0009_deleted_memberships`: после него
-в таблице версий остаются обе ветви. На проверенной копии базы второй командой
-удали только ветвь индексов Alpha, затем убедись, что `alembic current` показывает
-ровно `0009_deleted_memberships`:
+Для исторического возврата именно к Beta 0009_deleted_memberships предусмотрен отдельный порядок отката обеих веток:
 
 ```bash
 alembic downgrade 0009_deleted_memberships
@@ -694,42 +318,345 @@ alembic downgrade '0005_alpha_retention@-1'
 alembic current
 ```
 
-Эти команды откатывают индексы Alpha и метаданные их ревизии; до применения к
-рабочим данным требуется резервная копия и проверка процедуры восстановления.
+Этот сценарий допустим только после проверки на копии базы и подготовки восстановления.
 
-### Alpha с PostgreSQL
+## Запуск API
 
-Подними БД через `docker compose up -d db` из корня репозитория и примени
-`alembic upgrade head` из `backend`, используя DSN мигратора. Пароли ролей
-задаются локально после bootstrap. Перед запуском API укажи
-`FINDOCS_DATABASE_URL` роли `findocs_app`, `FINDOCS_CURSOR_SECRET` и
-`FINDOCS_BLOB_DIR`. Для worker и команды восстановления укажи
-`FINDOCS_WORKER_DATABASE_URL` роли `findocs_worker`. API и worker должны
-использовать один каталог blob. Worker разворачивается на Linux, где
-процесс разбора TXT запускается с лимитами процессора, памяти и файлов.
+Из каталога backend с активной .venv и настроенным .env:
 
 ```bash
-python -m uvicorn app.alpha_pg:create_postgres_app --factory --workers 1 --no-proxy-headers --no-access-log
+python -m uvicorn app.alpha_pg:create_postgres_app \
+  --factory \
+  --host 127.0.0.1 \
+  --port 8000 \
+  --workers 1 \
+  --no-proxy-headers \
+  --no-access-log
+```
+
+Windows PowerShell:
+
+```powershell
+python -m uvicorn app.alpha_pg:create_postgres_app --factory --host 127.0.0.1 --port 8000 --workers 1 --no-proxy-headers --no-access-log
+```
+
+Основной API:
+
+/api/v1
+
+Проверка готовности:
+
+http://127.0.0.1:8000/api/ready
+
+При работе через frontend используйте HTTPS-прокси.
+
+## Запуск worker
+
+В отдельном терминале из backend:
+
+```bash
 python -m app.worker
+```
+
+Worker должен использовать:
+
+- FINDOCS_WORKER_DATABASE_URL.
+- Тот же BlobStorage, что и API.
+- Совместимую версию кода.
+- Доступный токенизатор.
+
+Для стенда используется Linux-контейнер.
+
+Поддержка локального Windows storage/worker развивалась в PR #32.
+
+Linux остаётся предпочтительным окружением для воспроизведения ограничений ресурсов парсера.
+
+Готовность API не гарантирует, что worker работает.
+
+## Ollama
+
+Для реальной генерации необходимо установить Ollama и загрузить выбранную модель.
+
+Пример модели, использованной в QA:
+
+```bash
+ollama pull qwen3.5:4b-q4_K_M
+ollama list
+```
+
+Настройки:
+
+```dotenv
+FINDOCS_LLM_PROVIDER=ollama
+FINDOCS_OLLAMA_BASE_URL=http://127.0.0.1:11434
+FINDOCS_LLM_MODEL=qwen3.5:4b-q4_K_M
+```
+
+Для детерминированной разработки без Ollama:
+
+```dotenv
+FINDOCS_LLM_PROVIDER=mock
+```
+
+MockLLM не заменяет проверку качества реальной модели.
+
+Тексты документов и вопросы передаются настроенному серверу Ollama. Не подключайте внешний сервер без согласования требований приватности.
+
+## Восстановление пароля
+
+Административная команда из backend:
+
+```bash
 python -m app.alpha_pg reset-password --email user@example.test
 ```
 
-Контрольный тест использует тестовые роли PostgreSQL, отдельный каталог
-файлов и закреплённый TXT-токенизатор:
+Используется подключение worker.
+
+Recovery code вводится интерактивно.
+
+Не передавайте код через аргументы, переменные окружения, файлы или логи.
+
+Команда должна выполняться из учётной записи конкретного оператора для корректной атрибуции аудита.
+
+Подробные требования определяются ADR-024.
+
+## Обработка документов
+
+Поддерживаются:
+
+- TXT.
+- PDF с текстовым слоем.
+- DOCX.
+
+Обработка выполняется worker.
+
+Основной жизненный цикл:
+
+1. Валидация и загрузка.
+2. Резервирование BlobStorage.
+3. Создание документа и фоновой задачи.
+4. Извлечение текста.
+5. Формирование блоков и чанков.
+6. Публикация processing run.
+7. Доступность документа для поиска.
+
+Парсинг выполняется в отдельном процессе.
+
+Ограничения ресурсов дочернего процесса не являются полноценной песочницей безопасности.
+
+OCR не реализован.
+
+## Retrieval и генерация
+
+Текущий алгоритм — lexical retrieval.
+
+Основная последовательность:
+
+1. Проверка пользователя и workspace.
+2. Проверка разрешённого scope.
+3. Получение допустимых чанков.
+4. Ранжирование.
+5. Формирование контекста.
+6. Вызов LLM.
+7. Проверка и формирование источников.
+8. Сохранение результата.
+
+Чаты используют T1/T2 и идемпотентность.
+
+При недостатке информации возможен отказ до вызова LLM.
+
+Embeddings, FTS и hybrid retrieval относятся к Gamma.
+
+## Предпросмотр
+
+Backend Beta поддерживает API предпросмотра, скачивание оригинала и работу с версиями обработки.
+
+Источники должны ссылаться на соответствующий processing run.
+
+Нельзя заменять историческую цитату текстом другой версии документа.
+
+Точные параметры endpoints определяются OpenAPI.
+
+## Командный стенд
+
+Конфигурация:
+
+../compose.stand.yml
+
+Стенд использует:
+
+- PostgreSQL.
+- Миграции.
+- API.
+- Worker.
+- Ollama.
+- Caddy.
+- Отдельные Docker volumes.
+
+Перед запуском необходимы файлы:
+
+```text
+.stand-secrets/
+  postgres_password
+  app_password
+  worker_password
+  migrator_password
+  cursor_secret
+  password_blocklist
+```
+
+Секреты должны быть локальными и не попадать в Git.
+
+Password blocklist должен соответствовать требованиям приложения: UTF-8, минимум 100 000 паролей, по одному на строку.
+
+После подготовки секретов и модели используется compose.stand.yml.
+
+Загрузка модели предусмотрена отдельным сервисом model-download с профилем provision.
+
+Не запускайте model-download одновременно с использующей тот же том работающей Ollama без проверки процедуры.
+
+Проверка конфигурации из корня:
+
+```bash
+docker compose -f compose.stand.yml config --quiet
+```
+
+Запуск подготовленного стенда:
+
+```bash
+docker compose -f compose.stand.yml up -d --build
+```
+
+Проверка состояния:
+
+```bash
+docker compose -f compose.stand.yml ps -a
+```
+
+Адрес по умолчанию:
+
+https://findocs.localhost:8443
+
+Для браузера необходимо доверие локальному CA Caddy.
+
+Стенд использует закрытую регистрацию.
+
+Открытие публичного доступа требует отдельного согласования.
+
+## Тестирование
+
+Все Python-команды выполняются из backend с активной корневой .venv.
+
+### Общая регрессия
+
+```bash
+FINDOCS_LLM_PROVIDER=mock PYTHONPATH=.. python -m pytest tests/ ../tests/ -q
+```
+
+PowerShell:
+
+```powershell
+$env:FINDOCS_LLM_PROVIDER = "mock"
+$env:PYTHONPATH = ".."
+python -m pytest tests/ ../tests/ -q
+```
+
+### PostgreSQL E2E
 
 ```bash
 PYTHONPATH=.. python -m pytest tests/test_alpha_postgres_e2e.py -q
 ```
 
-Если API работает за прокси, задай `FINDOCS_TRUSTED_PROXIES` JSON-массивом
-адресов или подсетей ближайших доверенных прокси. Флаг `--no-proxy-headers`
-оставляет проверку заголовков приложению.
+Для выполнения PostgreSQL-тестов необходима отдельная тестовая БД с соответствующими ролями и настройками.
 
-В `stand` задай `FINDOCS_PASSWORD_BLOCKLIST` путём к локальному UTF-8-файлу
-из минимум 100 000 паролей, по одному на строку. Файл готовится из принятого
-командой списка распространённых паролей. Также обязательны HTTPS Origin,
-Ollama, закрытая регистрация и непустой секрет курсоров.
+Используйте актуальный backend workflow как источник конфигурации тестового окружения.
 
-CLI восстановления записывает в аудит имя эффективной учётной записи ОС.
-Для персональной атрибуции запускай команду из учётной записи конкретного
-оператора. При общем системном аккаунте журнал идентифицирует только этот аккаунт.
+Не используйте рабочую БД.
+
+Пропущенные PostgreSQL-тесты не считаются успешно выполненными.
+
+### Статические проверки
+
+```bash
+python -m ruff check . ../tests/
+python -m ruff format --check . ../tests/
+python -m pip check
+```
+
+### SQL-проверки
+
+Из корня:
+
+```bash
+./database/run_tests.sh --docker
+```
+
+## In-memory режим
+
+Для отдельных dev/test сценариев сохраняется:
+
+```bash
+FINDOCS_ENV=dev FINDOCS_AUTH_MODE=accounts \
+  python -m uvicorn app.alpha_dev:app \
+  --host 127.0.0.1 \
+  --port 8000 \
+  --workers 1 \
+  --no-proxy-headers \
+  --no-access-log
+```
+
+Тест:
+
+```bash
+PYTHONPATH=.. python -m pytest tests/test_alpha_memory_e2e.py -q
+```
+
+Этот режим не является постоянным хранилищем.
+
+Перезапуск удаляет in-memory состояние.
+
+Проверка /api/ready может возвращать 503 из-за отсутствия PostgreSQL и постоянного хранилища.
+
+## Legacy MVP 1.0
+
+Историческая файловая реализация сохраняется для совместимости до согласованного удаления legacy.
+
+Точка входа:
+
+app.main:app
+
+Исторические endpoints:
+
+- /documents
+- /chat/ask
+
+Не используйте их для новой функциональности MVP 2.0.
+
+История разработки:
+
+[BACKEND.md](../docs/context/BACKEND.md)
+
+## Безопасность
+
+- Проверяйте права доступа на сервере.
+- Не полагайтесь только на RLS.
+- Не расширяйте scope автоматически.
+- Не передавайте секреты в логи.
+- Не записывайте содержимое пользовательских документов в обычные логи.
+- Не удерживайте длительные транзакции во время вызова LLM.
+- Проверяйте fencing фоновых задач.
+- Сохраняйте точность цитат и координат.
+- Не отключайте проверки ради успешного CI.
+
+## Известные ограничения
+
+- Векторный поиск и embeddings pipeline не завершены.
+- OCR отсутствует.
+- Качество retrieval зависит от структуры извлечённого текста.
+- Корректная цитата не гарантирует правильность всего ответа LLM.
+- Полноценная публичная эксплуатация не подтверждена.
+
+Актуальные дефекты и результаты проверок:
+
+- [STATUS](../docs/context/STATUS.md)
+- [QA](../docs/context/QA.md)

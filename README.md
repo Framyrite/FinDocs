@@ -1,106 +1,406 @@
 # FinDocs
 
-FinDocs — учебное веб-приложение для вопросов по загруженным TXT-документам. Ответы локальной языковой модели сопровождаются проверяемыми цитатами; если сведений недостаточно, приложение отказывает в ответе.
+FinDocs — многопользовательское веб-приложение для работы с документами и получения ответов на вопросы по их содержимому.
 
-**Статус на 19 ноября 2026 года:** рабочий TXT-MVP. Frontend подключён к реальному FastAPI (PR #16), backend поддерживает локальную Ollama (Backend 0.7–0.8). Локальный интеграционный smoke-тест с Qwen 3.5 4B проведён; это не означает готовность production.
+Система использует архитектуру RAG: находит релевантные фрагменты документов, передаёт их языковой модели и формирует ответ с проверяемыми источниками.
 
-## Что работает
+Основной принцип: при недостатке подтверждённой информации система должна возвращать обоснованный отказ, а не выдумывать сведения.
 
-- Загрузка одного или нескольких UTF-8 TXT (до 10 МиБ на файл), обработка, статусы, поиск по названию и удаление.
-- Выбор области поиска: все готовые документы либо явно выбранные. Пустой явный выбор блокирует отправку.
-- Лексический поиск по чанкам документов, `POST /chat/ask` и ответы со списком исходных цитат.
-- Генерация через локальную Ollama либо серверный MockLLM для разработки.
-- Frontend React + TypeScript + Vite с HTTP-клиентом и dev-прокси `/api` → `http://127.0.0.1:8000`.
-- Unit/integration/QA-проверки и GitHub Actions для обеих частей.
+Проект предназначен для локального использования и закрытого командного тестирования.
 
-**Пока нет:** PDF/DOCX, embeddings, векторной базы, семантического поиска, авторизации, истории чатов, мобильного UI и production-развёртывания. `multilingual-e5-small` используется здесь как **токенизатор TXT**, не как embedding-модель.
+## Состояние проекта
 
-## Быстрая установка
+FinDocs находится на этапе разработки MVP 2.0.
 
-**Требования:** Python 3.12, Node.js 22.12+ (или актуальная совместимая LTS), npm, curl и доступ к пакетным репозиториям. Для реальных ответов дополнительно нужна установленная Ollama и скачанная модель.
+По состоянию на 19.12.2026:
 
-macOS / Linux из корня репозитория:
+| Направление | Состояние |
+|---|---|
+| MVP 1.0 | Завершён |
+| Backend и Database Alpha | Интегрированы |
+| Backend и Database Beta | Интегрированы |
+| Frontend Alpha F1–F4 | Интегрирован |
+| Frontend Beta F5–F8 | Интеграция не подтверждена |
+| Независимая QA-проверка Alpha/Beta | В процессе |
+| Gamma | Запланирован |
+
+Актуальное состояние, открытые дефекты и ближайшие задачи: [STATUS.md](docs/context/STATUS.md).
+
+Интеграция отдельных компонентов не означает завершённую приёмку всего этапа.
+
+## Возможности
+
+### Реализованный backend
+
+- Регистрация и аутентификация пользователей.
+- Cookie-сессии, CSRF и восстановление пароля.
+- Личные и общие рабочие пространства.
+- Участники, приглашения и роли.
+- Иерархические папки.
+- Загрузка TXT, PDF с текстовым слоем и DOCX.
+- Фоновая обработка документов.
+- Версионирование результатов обработки.
+- Lexical retrieval.
+- Генерация ответов через Ollama или MockLLM.
+- Приватные чаты и история сообщений.
+- Проверяемые цитаты и источники.
+- API предпросмотра и скачивания оригиналов.
+- Управляемое удаление данных.
+- PostgreSQL и Row-Level Security.
+
+### Реализованный frontend Alpha
+
+- Регистрация и вход.
+- Восстановление пароля.
+- Личная библиотека документов.
+- Загрузка и удаление TXT.
+- Чаты, история и источники.
+- Управление аккаунтом и сессиями.
+
+Frontend Beta развивается отдельно.
+
+### Запланировано
+
+- Завершение frontend Beta.
+- Сквозная приёмка Alpha и Beta.
+- Embeddings pipeline.
+- Эксперименты с FTS, vector и hybrid retrieval.
+- Резервное копирование и восстановление.
+- Итоговая стабилизация MVP 2.0.
+
+OCR и полноценное распознавание сканов не входят в текущий объём проекта.
+
+## Архитектура
+
+FinDocs развивается как модульный монолит с отдельным worker.
+
+```mermaid
+flowchart TD
+    U[Пользователь] --> F[React Frontend]
+    F --> A[FastAPI Backend]
+    A --> P[(PostgreSQL)]
+    A --> B[BlobStorage]
+    A --> L[Ollama / MockLLM]
+    W[Worker] --> P
+    W --> B
+```
+
+На командном стенде Caddy обеспечивает HTTPS, раздачу frontend и проксирование API.
+
+PostgreSQL хранит метаданные, аккаунты, документы, чаты и очередь задач.
+
+BlobStorage хранит оригиналы документов и файловые результаты обработки.
+
+Worker выполняет обработку документов, фоновые операции удаления и обслуживание данных.
+
+## Технологический стек
+
+| Компонент | Технологии |
+|---|---|
+| Backend | Python 3.12, FastAPI, Pydantic |
+| Frontend | React, TypeScript, Vite |
+| Database | PostgreSQL 16, SQLAlchemy 2, psycopg 3 |
+| Миграции | Alembic |
+| Безопасность | Argon2id, cookie-сессии, CSRF, RLS |
+| Обработка документов | pypdf, pdfplumber, python-docx |
+| Retrieval | Lexical retrieval |
+| LLM | Ollama, MockLLM |
+| Инфраструктура | Docker Compose, Caddy |
+| Тестирование | pytest, Vitest, SQL checks |
+| CI | GitHub Actions |
+
+Точные версии зависимостей определяются файлами requirements, package.json, package-lock.json и конфигурацией CI.
+
+Расширение pgvector и токенизатор multilingual-e5-small не означают, что векторный поиск уже реализован.
+
+## Подготовка окружения
+
+Необходимые инструменты:
+
+- Git.
+- Python 3.12.
+- Node.js 22.12+; CI использует Node.js 24.
+- npm.
+- Docker с Docker Compose.
+- curl для Unix-скрипта установки.
+- Ollama для реальной генерации ответов.
+- Локальный доверенный HTTPS-сертификат для frontend с настоящей авторизацией.
+
+### macOS / Linux
+
+Из корня репозитория:
 
 ```bash
 ./scripts/setup.sh
 ```
 
-Windows PowerShell:
+### Windows PowerShell
 
 ```powershell
 .\scripts\setup.ps1
 ```
 
-Сценарии создают корневую `.venv`, устанавливают Python-зависимости разработки и frontend-пакеты через `npm ci`, скачивают закреплённый TXT-токенизатор с проверкой SHA-256 и **не перезаписывают существующие `.env`**. Ollama и веса LLM автоматически не скачиваются.
+Скрипты установки:
 
-Для ручной установки см. [backend/README.md](backend/README.md) и [frontend/README.md](frontend/README.md).
+- Создают корневую .venv.
+- Устанавливают Python-зависимости.
+- Устанавливают frontend-зависимости через npm ci.
+- Скачивают закреплённый токенизатор с проверкой SHA-256.
+- Создают отсутствующие локальные .env из примеров.
+- Не перезаписывают существующие .env.
 
-## Локальный запуск
+Ollama, веса языковой модели, PostgreSQL, миграции и HTTPS требуют отдельной подготовки.
 
-Перед использованием Ollama убедитесь, что её API отвечает на `http://127.0.0.1:11434/api/tags` и модель `qwen3.5:4b-q4_K_M` установлена (`ollama list`). При необходимости запустите службу Ollama и выполните `ollama pull qwen3.5:4b-q4_K_M`.
+Исторические команды запуска legacy backend, выводимые скриптом установки, не являются инструкцией запуска MVP 2.0.
 
-**Терминал 1 — backend** из корня:
+## Режимы запуска
+
+### 1. Локальная разработка MVP 2.0
+
+Основные компоненты:
+
+1. PostgreSQL.
+2. Миграции Alembic.
+3. Backend API.
+4. Worker.
+5. Frontend через Vite с HTTPS.
+6. Ollama или серверный MockLLM.
+
+Запуск PostgreSQL из корня:
 
 ```bash
-source .venv/bin/activate
-cd backend
-FINDOCS_LLM_PROVIDER=ollama FINDOCS_LLM_MODEL=qwen3.5:4b-q4_K_M \
-  python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+docker compose up -d db
 ```
 
-Для работы без Ollama используйте `FINDOCS_LLM_PROVIDER=mock`.
+Корневой docker-compose.yml запускает только БД.
 
-**Терминал 2 — frontend** из корня:
+Необходимо отдельно настроить роли, подключения, миграции, общий каталог BlobStorage и параметры приложения.
+
+Подробные инструкции:
+
+- [Backend](backend/README.md)
+- [Frontend](frontend/README.md)
+- [Database](database/README.md)
+
+Для полноценной работы с документами должны быть запущены API и worker.
+
+### 2. Frontend mock
+
+Для разработки интерфейса без настоящего backend:
+
+```dotenv
+VITE_USE_MOCK=true
+VITE_API_BASE_URL=/api
+```
+
+Настройки размещаются в frontend/.env.development.local.
+
+Запуск из frontend:
 
 ```bash
-cd frontend
 npm run dev
 ```
 
-Откройте <http://localhost:5173/>. `GET http://127.0.0.1:8000/health` должен вернуть `{"status":"ok"}`. В dev-режиме frontend обращается к настоящему API, если `VITE_USE_MOCK` не равен `true`.
+Mock не воспроизводит полноценную серверную безопасность, PostgreSQL и весь функционал MVP 2.0.
+
+Frontend mock и серверный MockLLM — независимые механизмы.
+
+### 3. Командный HTTPS-стенд
+
+Конфигурация:
+
+[compose.stand.yml](compose.stand.yml)
+
+Стенд включает:
+
+- PostgreSQL.
+- Миграции.
+- API.
+- Worker.
+- Ollama.
+- Caddy.
+
+Адрес по умолчанию:
+
+https://findocs.localhost:8443
+
+Перед запуском необходимо подготовить локальные секреты, password blocklist, модель Ollama и доверие сертификату Caddy.
+
+Стенд использует закрытую регистрацию и привязку внешнего порта к localhost.
+
+Не публикуйте его в интернете без отдельной проверки безопасности.
+
+### 4. Legacy MVP 1.0
+
+Историческая однопользовательская реализация временно сохраняется.
+
+Она не является основным режимом разработки MVP 2.0.
+
+Перенос пользовательских данных MVP 1.0 не предусмотрен.
+
+## API
+
+Основной API MVP 2.0:
+
+`/api/v1`
+
+Источники контрактов:
+
+- [API Contracts](docs/mvp2.0/mvp2.0_contracts.md)
+- [OpenAPI](docs/mvp2.0/openapi.yaml)
+
+Frontend использует TypeScript-типы, сгенерированные из OpenAPI.
+
+При изменении контракта необходимо согласованно обновлять backend, OpenAPI, frontend-типы, фикстуры и тесты.
 
 ## Проверки
 
-После установки можно запустить все проверки одной командой: `./scripts/check.sh` (macOS/Linux) или `.\scripts\check.ps1` (Windows PowerShell). Она запускает Ruff, pip check, pytest, frontend lint, сборку и Vitest.
+### Backend
 
-Эквивалентные команды вручную:
-
-Backend (из корня, с активной `.venv`):
+Из каталога backend с активной корневой .venv:
 
 ```bash
-cd backend
 python -m ruff check . ../tests/
 python -m ruff format --check . ../tests/
+python -m pip check
 FINDOCS_LLM_PROVIDER=mock PYTHONPATH=.. python -m pytest tests/ ../tests/ -q
 ```
 
-Frontend (из `frontend/`):
+Для PostgreSQL integration tests требуется отдельная подготовленная тестовая БД.
+
+### Frontend
+
+Из каталога frontend:
 
 ```bash
+npm ci
+npm run api:check
 npm run lint
 npm run build
 npm test -- --run
+npm audit --audit-level=moderate
 ```
 
-Зависимости **не объединены в один файл**: Python — `backend/requirements.txt` и `requirements-dev.txt`; Node.js — `frontend/package.json` и `package-lock.json`. Используйте `npm ci` для воспроизводимой установки. Frontend CI запускает `npm audit --audit-level=moderate`. Для устранения GHSA-g3hv-75wg-m249 в dev-зависимостях временно закреплён `overrides.minimatch=11.0.1`; удаляйте override только после проверки исправления в зависимостях верхнего уровня. Не применяйте `npm audit fix` автоматически.
+### SQL
 
-## Структура и документация
+Из корня репозитория:
+
+```bash
+./database/run_tests.sh --docker
+```
+
+Требования к SQL-проверкам описаны в database/README.md.
+
+### Общие проверки
+
+```bash
+./scripts/check.sh
+```
+
+Windows:
+
+```powershell
+.\scripts\check.ps1
+```
+
+Общие скрипты не заменяют полный набор PostgreSQL, security, E2E и QA-проверок.
+
+Актуальные результаты CI:
+
+https://github.com/Framyrite/FinDocs/actions
+
+## Структура репозитория
 
 | Путь | Назначение |
-| --- | --- |
-| `backend/app/` | FastAPI, документы, TXT processing, lexical retrieval, чат и Ollama-адаптер |
-| `backend/tests/` | Python-тесты модулей backend |
-| `frontend/src/` | Интерфейс React/TypeScript и тесты компонентов |
-| `qa/test_data/`, `qa/reports/` | QA-фикстуры, сравнения моделей и отчёты |
-| `tests/` | Корневые интеграционные Python-тесты |
-| `.github/workflows/` | GitHub Actions |
-| `scripts/` | Установка окружения |
-| `docs/current-architecture.md` | **Реализованная** архитектура на текущем этапе |
-| `docs/architecture.md` | Ранее согласованная **целевая/проектная** архитектура (включает будущие компоненты) |
-| `docs/decisions.md` | Журнал архитектурных решений |
+|---|---|
+| backend/app/ | Backend API, сервисы, репозитории и worker |
+| backend/alembic/ | Миграции PostgreSQL |
+| backend/tests/ | Backend-тесты |
+| frontend/src/ | React-интерфейс и тесты |
+| database/ | SQL-эталон, bootstrap и проверки |
+| qa/ | Контрактные фикстуры, тестовые данные и QA-отчёты |
+| tests/ | Дополнительные тесты проекта |
+| scripts/ | Установка и локальные проверки |
+| deploy/ | Конфигурация развёртывания |
+| docs/mvp2.0/ | Требования, архитектура, контракты и ADR |
+| docs/context/ | Накопленный проектный контекст |
+| .github/workflows/ | GitHub Actions |
 
-Подробности: [Backend](backend/README.md) · [Frontend](frontend/README.md) · [QA](qa/README.md) · [Тесты](tests/README.md) · [Текущая архитектура](docs/current-architecture.md).
+## Документация
 
-## Работа с репозиторием
+### Практические инструкции
 
-Изменения идут в тематических ветках и небольших PR в `main`; перед merge обязательны проверки CI и независимое ревью. Не добавляйте в Git `.env`, локальные документы из `backend/data/`, каталоги `.venv/` и `node_modules/`.
+- [Backend README](backend/README.md)
+- [Frontend README](frontend/README.md)
+- [Database README](database/README.md)
+- [QA README](qa/README.md)
+
+### Проектный контекст
+
+- [PROJECT](docs/context/PROJECT.md) — проект и команда.
+- [STATUS](docs/context/STATUS.md) — текущее состояние.
+- [BACKEND](docs/context/BACKEND.md) — серверная архитектура.
+- [FRONTEND](docs/context/FRONTEND.md) — интерфейс.
+- [DATABASE](docs/context/DATABASE.md) — модель хранения.
+- [QA](docs/context/QA.md) — история проверок.
+- [DECISIONS](docs/context/DECISIONS.md) — архитектурные решения.
+- [ROADMAP](docs/context/ROADMAP.md) — план развития.
+
+### Первичные требования MVP 2.0
+
+- [Product Requirements](docs/mvp2.0/product-requirements.md)
+- [Architecture](docs/mvp2.0/architecture2.0.md)
+- [API Contracts](docs/mvp2.0/mvp2.0_contracts.md)
+- [OpenAPI](docs/mvp2.0/openapi.yaml)
+- [Architecture Decisions](docs/mvp2.0/decisions.md)
+- [Security and QA](docs/mvp2.0/security-qa.md)
+
+Документы предыдущих версий сохраняются как исторические материалы.
+
+Контекстные документы не заменяют актуальный код и первичные требования.
+
+## Работа с AI-агентами
+
+Основная точка входа:
+
+[AGENTS.md](AGENTS.md)
+
+Актуальное состояние:
+
+[STATUS.md](docs/context/STATUS.md)
+
+Дополнительный контекст загружается выборочно в зависимости от задачи.
+
+Локальные инструкции:
+
+- [Backend AGENTS](backend/AGENTS.md)
+- [Frontend AGENTS](frontend/AGENTS.md)
+- [Database AGENTS](database/AGENTS.md)
+- [QA AGENTS](qa/AGENTS.md)
+
+Не требуется загружать всю документацию при каждом запросе.
+
+## Команда
+
+| Участник | Ответственность |
+|---|---|
+| Максим Рябов (Framyrite) | Руководитель проекта, аналитика, backend |
+| Владислав Логинов (crucifiedshepherd) | Архитектура и техническое ревью |
+| Иван Фролов (lxskx) | Backend |
+| Анна Жакова (channhoo) | Frontend |
+| Артём Дмитриенко (akortee) | QA, DevOps и слой хранения |
+
+Фактическое авторство изменений определяется историей Git.
+
+## Разработка и безопасность
+
+- Основная ветка — main.
+- Функциональные изменения выполняются в тематических ветках и PR.
+- Перед интеграцией необходимы соответствующие проверки и ревью.
+- Изменения контрактов согласовываются отдельно.
+- Значимые изменения сопровождаются обновлением документации.
+- Не добавляйте в Git секреты, локальные .env, пользовательские документы, приватные ключи и данные PostgreSQL.
+- Не отключайте проверки безопасности ради успешного CI.
+- Не используйте рабочую БД для разрушительных тестов.
+
+FinDocs не заявляет готовность к публичной production-эксплуатации.
