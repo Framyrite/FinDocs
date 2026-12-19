@@ -9,9 +9,10 @@ from app.domain.exceptions import IntegrityViolation
 from app.domain.recovery import StorageRef
 from app.repositories.recovery_journal import JournalMixin
 from app.repositories.recovery_pause import PauseMixin
+from app.repositories.recovery_replay import ReplayMixin
 
 
-class PgRecovery(PauseMixin, JournalMixin):
+class PgRecovery(PauseMixin, JournalMixin, ReplayMixin):
     def __init__(self, conn: Connection, engine: Engine):
         self.conn = conn
         self.engine = engine
