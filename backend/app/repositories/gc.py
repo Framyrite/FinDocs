@@ -44,7 +44,6 @@ class BlobGarbageCollector:
         batch_size: int = 100,
         statement_timeout_ms: int | None = None,
     ) -> int:
-        now = datetime.now(UTC)
         deleted = 0
         with uow_factory.begin_service() as uow:
             if statement_timeout_ms is not None:
@@ -52,12 +51,12 @@ class BlobGarbageCollector:
                     text("SELECT set_config('statement_timeout', :timeout, true)"),
                     {"timeout": f"{statement_timeout_ms}ms"},
                 )
+            uow.conn.execute(text("SELECT pg_advisory_xact_lock_shared(1178870867, 1)"))
             paused = uow.conn.execute(
                 text(
                     "SELECT 1 FROM findocs.maintenance_flags "
-                    "WHERE name = 'gc_paused' AND until > :now"
+                    "WHERE name = 'gc_paused' AND until > clock_timestamp()"
                 ),
-                {"now": now},
             ).one_or_none()
             if paused is not None:
                 return 0
@@ -68,7 +67,7 @@ class BlobGarbageCollector:
                     SELECT b.storage_key
                     FROM findocs.blob_objects b
                     WHERE b.state IN ('pending', 'deleting')
-                      AND b.not_before <= :now
+                      AND b.not_before <= clock_timestamp()
                       AND NOT EXISTS (
                           SELECT 1 FROM findocs.documents d WHERE d.storage_key = b.storage_key
                       )
@@ -81,7 +80,7 @@ class BlobGarbageCollector:
                     FOR UPDATE SKIP LOCKED
                     """
                 ),
-                {"now": now, "limit": batch_size},
+                {"limit": batch_size},
             ).all()
 
             for r in rows:
@@ -93,9 +92,9 @@ class BlobGarbageCollector:
                 )
                 deleted += 1
 
+            if hasattr(blob_storage, "cleanup_temp_files"):
+                blob_storage.cleanup_temp_files()
             uow.commit()
-        if hasattr(blob_storage, "cleanup_temp_files"):
-            blob_storage.cleanup_temp_files()
         return deleted
 
 
