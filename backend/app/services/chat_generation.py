@@ -164,6 +164,9 @@ async def ask_question(
                 query,
                 (chunk.content for chunk in chunks),
                 kinds=(chunk.anchor.kind for chunk in chunks),
+                pages=(chunk.anchor.page for chunk in chunks),
+                positions=(chunk.position for chunk in chunks),
+                single_document=len(resolved.documents) == 1,
             )
         ]
         if not ranked:

@@ -148,11 +148,28 @@ class LexicalMatch:
 
 
 def rank_texts(
-    question: str, texts: Iterable[str], *, kinds: Iterable[str] | None = None
+    question: str,
+    texts: Iterable[str],
+    *,
+    kinds: Iterable[str] | None = None,
+    pages: Iterable[int | None] | None = None,
+    positions: Iterable[int] | None = None,
+    single_document: bool = False,
 ) -> list[LexicalMatch]:
     """Apply guarded lexical ranking, expanding grammar only after a refusal."""
     texts = list(texts)
     formats = list(kinds) if kinds is not None else None
+    page_list = list(pages) if pages is not None else None
+    position_list = list(positions) if positions is not None else None
+    if (
+        single_document
+        and formats is not None
+        and page_list is not None
+        and position_list is not None
+    ):
+        bibliography = _bibliographic_matches(question, texts, formats, page_list, position_list)
+        if bibliography:
+            return bibliography
     expanded = QUERY_SOURCE_PHRASES.sub(" ", question)
     expanded = re.sub(r"\bв\s+какие\s+(годы)\b", r"в \1", expanded, flags=re.IGNORECASE)
     if not _is_compound(question):
@@ -160,9 +177,149 @@ def rank_texts(
     if not (set(normalize_stems(expanded)) - QUERY_FILLER_STEMS) and not _latin_acronyms(question):
         return []
     original = _rank_texts(question, texts, formats)
+    if single_document:
+        ordinal = _ordinal_match(question, texts, formats)
+        if ordinal:
+            return (
+                ordinal + [item for item in original if item.index != ordinal[0].index][: TOP_K - 1]
+            )
     if original or expanded == question:
         return original
     return _rank_texts(expanded, texts, formats, guard_question=question)
+
+
+def _ordinal_match(question, texts, formats):
+    """Find a specific ordinal-and-noun phrase, guarded by its requested context."""
+    if _is_compound(question) or _latin_acronyms(question):
+        return []
+    words = WORD_PATTERN.findall(question)
+    if any(w.isdecimal() or (i > 0 and w.istitle()) for i, w in enumerate(words)):
+        return []
+    stems = [w.lower().replace("ё", "е")[:5] for w in words]
+    ordinals = {"первы", "второ", "трети", "четве", "пятый"}
+    pairs = [
+        (stems[i], stems[-1])
+        for i in range(len(stems) - 1)
+        if stems[i] in ordinals
+        and 0 < len(stems) - 1 - i <= 3
+        and len(stems[-1]) >= 4
+        and stems[-1] not in ordinals
+    ]
+    if not pairs:
+        return []
+    chronological = any(w.startswith("хроно") for w in stems)
+    found = []
+    for i, text in enumerate(texts):
+        view = search_text(text, formats[i]) if formats else text
+        tokens = [
+            (m.group().lower().replace("ё", "е")[:5], m.start())
+            for m in WORD_PATTERN.finditer(view)
+        ]
+        for (one, pos), (two, _) in zip(tokens, tokens[1:], strict=False):
+            if (one, two) not in pairs:
+                continue
+            if (
+                chronological
+                and len(
+                    set(re.findall(r"(?<!\d)(?:1[0-9]{3}|20[0-9]{2})(?!\d)", view[pos : pos + 350]))
+                )
+                < 2
+            ):
+                continue
+            found.append(i)
+            break
+    if len(found) != 1:
+        return []
+    query_stems = set(normalize_stems(question)) - QUERY_FILLER_STEMS
+    matches = query_stems & set(normalize_stems(texts[found[0]]))
+    return [LexicalMatch(found[0], len(matches) / len(query_stems), len(matches), 0)]
+
+
+BIB_AUTHOR = frozenset({"автор", "автора", "автором"})
+BIB_PUBLICATION = frozenset(
+    {"статья", "статьи", "статью", "публикация", "публикации", "публикацию"}
+)
+BIB_JOURNAL = frozenset({"журнал", "журнале", "журнала"})
+BIB_YEAR = frozenset({"год", "году", "года", "когда"})
+BIB_PUBLISHED = frozenset({"опубликована", "опубликовано", "вышла", "вышло"})
+BIB_GRAMMAR = frozenset(
+    {
+        "кто",
+        "как",
+        "где",
+        "какой",
+        "каком",
+        "какая",
+        "какие",
+        "какую",
+        "в",
+        "и",
+        "этой",
+        "эта",
+        "данной",
+        "данная",
+        "этого",
+        "этот",
+        "назови",
+        "назовите",
+        "является",
+        "название",
+        "называется",
+        "укажи",
+        "укажите",
+        "каков",
+        "каково",
+    }
+)
+BIB_ALLOWED = BIB_AUTHOR | BIB_PUBLICATION | BIB_JOURNAL | BIB_YEAR | BIB_PUBLISHED | BIB_GRAMMAR
+
+
+def _bibliographic_matches(
+    question: str,
+    texts: list[str],
+    formats: list[str],
+    pages: list[int | None],
+    positions: list[int],
+) -> list[LexicalMatch]:
+    """Use a recognizable first-page header for explicit article metadata questions."""
+    words = [word.casefold().replace("ё", "е") for word in WORD_PATTERN.findall(question)]
+    if not words or _latin_acronyms(question) or any(word.isdecimal() for word in words):
+        return []
+    if any(word not in BIB_ALLOWED for word in words):
+        return []
+    terms = set(words)
+    author = bool(terms & BIB_AUTHOR)
+    publication = bool(terms & BIB_PUBLICATION)
+    journal = bool(terms & BIB_JOURNAL)
+    year = bool(terms & BIB_YEAR)
+    location = "где" in terms and bool(terms & BIB_PUBLISHED)
+    if author and (journal or year or location) or not (author or journal or year or location):
+        return []
+    if (author or year or location) and not publication:
+        return []
+    header = [
+        (i, text)
+        for i, (text, kind, page, pos) in enumerate(
+            zip(texts, formats, pages, positions, strict=True)
+        )
+        if kind == "pdf" and page == 1 and pos < 5
+    ]
+    issues = [
+        i
+        for i, text in header
+        if re.search(r"\b(?:18|19|20)\d{2}\b.{0,30}№\s*\d", text, re.S)
+        and re.search(r"\b(?:вестник|журнал)\b", text, re.I)
+    ]
+    authors = [
+        i
+        for i, text in header
+        if re.fullmatch(r"\s*[А-ЯЁ]\.\s*[А-ЯЁ]\.\s*[А-ЯЁ][а-яё-]{2,}\s*", text)
+    ]
+    if not issues or not authors:
+        return []
+    chosen = authors if author else issues
+    # Each returned block contains all requested fields of its metadata class.
+    return [LexicalMatch(i, 1.0, 0, 0) for i in chosen[:TOP_K]]
 
 
 def _rank_texts(question, texts, kinds, *, guard_question=None):

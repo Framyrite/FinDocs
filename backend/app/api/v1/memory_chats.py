@@ -176,6 +176,9 @@ class MemoryChats:
             question,
             (chunk.content for _, chunk in chunks),
             kinds=(doc.result.blocks[chunk.block_position].anchor.kind for doc, chunk in chunks),
+            pages=(doc.result.blocks[chunk.block_position].anchor.page for doc, chunk in chunks),
+            positions=(chunk.position for _, chunk in chunks),
+            single_document=len(documents) == 1,
         )
         return tuple(
             ContextFragment(
