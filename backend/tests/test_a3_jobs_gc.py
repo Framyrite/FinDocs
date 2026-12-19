@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from queue_isolation import isolate_existing_jobs
 from sqlalchemy import text
 
 from app.domain.blobs import BlobKey
@@ -47,6 +48,39 @@ def uow_factory() -> Iterator[UnitOfWorkFactory]:
     worker_engine.dispose()
 
 
+def test_worker_claim_skips_preexisting_job_without_cancelling_it(uow_factory):
+    old_id, own_id = uuid4(), uuid4()
+    insert = text("""
+        INSERT INTO findocs.jobs (id, kind, dedup_key, run_after)
+        VALUES (:id, 'purge_workspace', :key, :due)
+    """)
+    due = datetime.now(UTC) - timedelta(minutes=1)
+    with uow_factory.begin_service() as uow:
+        engine = uow.conn.engine
+        uow.conn.execute(insert, {"id": old_id, "key": str(old_id), "due": due - timedelta(days=1)})
+        uow.commit()
+    try:
+        with isolate_existing_jobs(engine):
+            with engine.begin() as conn:
+                conn.execute(insert, {"id": own_id, "key": str(own_id), "due": due})
+            with uow_factory.begin_service() as uow:
+                lease = uow.jobs.claim("isolation-test", frozenset({"purge_workspace"}))
+                assert lease is not None and lease.job_id == own_id
+        with engine.begin() as conn:
+            row = conn.execute(
+                text("SELECT status, attempts FROM findocs.jobs WHERE id=:id FOR UPDATE NOWAIT"),
+                {"id": old_id},
+            ).one()
+            assert tuple(row) == ("queued", 0)
+    finally:
+        with engine.begin() as conn:
+            conn.execute(
+                text("DELETE FROM findocs.jobs WHERE id IN (:old, :own)"),
+                {"old": old_id, "own": own_id},
+            )
+
+
+@pytest.mark.usefixtures("isolated_worker_queue")
 def test_job_queue_claim_heartbeat_cancel_reap_and_fencing(
     uow_factory: UnitOfWorkFactory, tmp_path: Path
 ) -> None:
@@ -55,10 +89,6 @@ def test_job_queue_claim_heartbeat_cancel_reap_and_fencing(
     doc_id = uuid4()
 
     with uow_factory.begin_service() as uow:
-        # Изолируем очередь, чтобы claim взял именно нашу задачу
-        uow.conn.execute(
-            text("UPDATE findocs.jobs SET status = 'cancelled' WHERE status = 'queued'")
-        )
         jid = uow.jobs.enqueue(
             uow,
             "purge_workspace",

@@ -70,6 +70,7 @@ def assert_contract_response(response, method, path):
         ).validate(response.json())
 
 
+@pytest.mark.usefixtures("isolated_worker_queue")
 def test_postgres_alpha_vertical(tmp_path, monkeypatch):
     password = "синтетический пароль 82"
     origin = {"origin": "http://localhost:5173"}
@@ -1222,6 +1223,7 @@ def auth_test_settings(tmp_path):
     )
 
 
+@pytest.mark.usefixtures("isolated_worker_queue")
 def test_pdf_and_docx_through_postgres_worker(tmp_path, monkeypatch):
     from io import BytesIO
 
@@ -1804,6 +1806,7 @@ def test_readiness_rejects_regular_file_at_storage_root(tmp_path):
         assert client.get("/api/ready").status_code == 200
 
 
+@pytest.mark.usefixtures("isolated_worker_queue")
 def test_long_follow_up_uses_previous_question_for_search(tmp_path):
     settings = auth_test_settings(tmp_path)
     engine = create_db_engine(WORKER_DSN)
@@ -1979,6 +1982,7 @@ def test_document_reads_preserve_supported_warning_shapes(tmp_path):
         engine.dispose()
 
 
+@pytest.mark.usefixtures("isolated_worker_queue")
 def test_worker_rejects_a_nul_in_txt_without_retry(tmp_path):
     settings = auth_test_settings(tmp_path)
     origin = {"origin": "http://localhost:5173"}
@@ -2346,6 +2350,7 @@ def test_postgres_session_errors_distinguish_unknown_idle_absolute_and_revoked(t
         engine.dispose()
 
 
+@pytest.mark.usefixtures("isolated_worker_queue")
 def test_postgres_question_with_filler_terms_finds_source(tmp_path):
     settings = AlphaSettings(
         env="test",

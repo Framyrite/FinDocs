@@ -271,6 +271,7 @@ def test_claim_times_out_while_queue_table_is_locked(uow_factory):
             locker.rollback()
 
 
+@pytest.mark.usefixtures("isolated_worker_queue")
 def test_worker_defers_locked_document_without_using_attempt(tmp_path, uow_factory):
     factory, worker_engine = uow_factory
     uid, ws = _seed_user(factory)
@@ -307,6 +308,7 @@ def test_worker_defers_locked_document_without_using_attempt(tmp_path, uow_facto
         conn.execute(text("UPDATE findocs.jobs SET status='cancelled' WHERE id=:job"), {"job": job})
 
 
+@pytest.mark.usefixtures("isolated_worker_queue")
 def test_sweep_reaches_ready_job_while_document_locked(uow_factory, tmp_path, monkeypatch) -> None:
     factory, worker_engine = uow_factory
     uid, ws_id = _seed_user(factory)
@@ -348,10 +350,11 @@ def test_sweep_reaches_ready_job_while_document_locked(uow_factory, tmp_path, mo
         assert claimed == [ready_job]
 
 
+@pytest.mark.usefixtures("isolated_worker_queue")
 def test_mark_failed_with_cancel_requested_transitions_to_cancelled(uow_factory) -> None:
     factory, worker_eng = uow_factory
     uid, ws_id = _seed_user(factory)
-    doc_id, _ = _seed_doc_and_job(factory, uid, ws_id, attempts=0, max_attempts=3)
+    doc_id, job_id = _seed_doc_and_job(factory, uid, ws_id, attempts=0, max_attempts=3)
     with factory.begin_service() as uow:
         uow.conn.execute(
             text(
@@ -364,7 +367,7 @@ def test_mark_failed_with_cancel_requested_transitions_to_cancelled(uow_factory)
 
     jobs_repo = PgJobRepository(None, worker_engine=worker_eng)  # type: ignore[arg-type]
     lease = jobs_repo.claim("w1", frozenset({"process_document"}))
-    assert lease is not None
+    assert lease is not None and lease.job_id == job_id
 
     with factory.begin_service() as uow:
         uow.conn.execute(
