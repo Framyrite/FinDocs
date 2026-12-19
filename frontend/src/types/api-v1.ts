@@ -12,6 +12,14 @@ export type Workspace = Schemas["Workspace"];
 export type WorkspaceListResponse =
   operations["listWorkspaces"]["responses"][200]["content"]["application/json"];
 
+// Управление пространствами Beta. Формы запросов берём из OpenAPI.
+export type WorkspaceCreate = Schemas["WorkspaceCreate"];
+export type WorkspacePatch = Schemas["WorkspacePatch"];
+export type WorkspaceDeleteConfirm = Schemas["WorkspaceDeleteConfirm"];
+export type TransferOwnershipRequest = Schemas["TransferOwnershipRequest"];
+export type WorkspaceVersionRequest =
+  components["requestBodies"]["VersionOnly"]["content"]["application/json"];
+
 // Регистрация, вход и восстановление доступа.
 export type RegisterRequest = Schemas["RegisterRequest"];
 export type RegisterResponse = Schemas["RegisterResponse"];
