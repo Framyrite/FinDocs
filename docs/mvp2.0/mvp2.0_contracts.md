@@ -9,14 +9,14 @@
 
 Связанные артефакты:
 
-- `openapi.yaml` — **основной машиночитаемый контракт** frontend ↔ backend (решение №15). OpenAPI 3.1, YAML: 39 путей, 54 операции, 74 схемы. У каждой операции указан инкремент `x-increment`: α — 28, β — 25, γ — 1. Проходит `openapi-spec-validator`.
+- `openapi.yaml` — **основной машиночитаемый контракт** frontend ↔ backend (решение №15). OpenAPI 3.1, YAML: 39 путей, 54 операции, 75 схем. У каждой операции указан инкремент `x-increment`: α — 28, β — 25, γ — 1. Проходит `openapi-spec-validator`.
 - `scripts/check_openapi_contract.py` — проверка в CI с учётом инкрементов (раздел 1).
 - `sql/` — эталонная схема БД и 186 воспроизводимых проверок (`architecture2.0.md` §5).
 - `decisions.md` — ADR со статусами.
 
 | Поле | Значение |
 |---|---|
-| Версия контракта | `1.0.0-draft.4` |
+| Версия контракта | `1.0.0-draft.5` |
 | Статус | решения №1–24 Максима учтены. Контракты замораживаются по инкрементам (раздел 13) |
 | Согласуют | API — Максим и Аня; внутренние типы слоя хранения — Максим и Артём; целостность — Влад |
 
@@ -662,7 +662,7 @@ class PublishOutcome(Enum):
                                              # задача завершена как succeeded (skip)
 
 class ProcessingRepository(Protocol):
-    def publish_run(self, uow: UnitOfWork, lease: JobLease, run: ProcessingRunResult) -> PublishOutcome:
+    def publish_run(self, uow: UnitOfWork, lease: JobLease, run: ProcessingRunResult, *, guard: PublishGuard | None = None) -> PublishOutcome:
         """Только worker (begin_service). Единый порядок блокировок documents → jobs (без дедлока с soft_delete):
         сначала FOR UPDATE документа, затем проверка аренды
         (SELECT … FROM jobs WHERE id AND lease_token AND status='running' AND lease_until > now() FOR UPDATE);
@@ -784,8 +784,12 @@ class RetrievalResult:
     latency_ms: int
 
 class Retriever(Protocol):
-    def search(self, uow: UnitOfWork, ctx: AccessContext, query: str, scope: ResolvedScope, top_k: int) -> RetrievalResult: ...
+    def search(self, uow: UnitOfWork, ctx: AccessContext, query: str, scope: ResolvedScope, top_k: int, *, prepared: PreparedQuery) -> RetrievalResult: ...
 ```
+
+В Gamma [Python-интерфейсы](../../backend/app/domain/gamma_contracts.py) задают типы провайдера и поиска. Вектор вычисляется вне UoW. До SQL проверяются совпадение `query` и `scope` с `prepared`, закреплённый профиль и актуальные права. Для публикации с обязательными векторами требуется `PublishGuard`. Вызов без него сохраняется для режима без профилей.
+
+Внутреннее поле `GenerationOutput.meta` не передаётся целиком в API. Публичный `AssistantMessage.meta` содержит только `retriever` и `degraded`, допустим у завершённых нескрытых ответов и может отсутствовать у старых записей. Правила диагностики и ответов приведены в [контрактах Gamma](gamma-contracts.md#5-публичный-api--draft5).
 
 ### 14.9. Чаты (α)
 
