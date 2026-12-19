@@ -602,9 +602,9 @@ PR #35 содержит независимую проверку серверно
 
 ### Историческая документация
 
-- [MVP 1.0 Architecture](../current-architecture.md)
-- [Original Target Architecture](../architecture.md)
-- [Original Architecture Decisions](../decisions.md)
+- [MVP 1.0 Architecture](../mvp1.0/current-architecture.md)
+- [Original Target Architecture](../mvp1.0/architecture.md)
+- [Original Architecture Decisions](../mvp1.0/decisions.md)
 
 Исторические документы необходимо интерпретировать
 с учётом даты и этапа разработки.

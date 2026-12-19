@@ -296,7 +296,7 @@ ERD описывает целевую модель MVP 2.0,
 - folders
 - documents
 - blob_objects
-- document_runs
+- processing_runs
 - Блоки текста.
 - Чанки.
 
