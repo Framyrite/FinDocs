@@ -72,6 +72,9 @@ export function AccountPage() {
     value: string;
     owner: AbortSignal;
   } | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteFailure, setDeleteFailure] = useState<unknown>(null);
+  const [deleteValidation, setDeleteValidation] = useState("");
   const [failure, setFailure] = useState<unknown>(null);
   const [notice, setNotice] = useState("");
   const [validation, setValidation] = useState("");
@@ -179,6 +182,27 @@ export function AccountPage() {
     } finally {
       // Берём пароль из DOM при submit, после завершения удаляем из полей.
       form?.reset();
+    }
+  }
+
+  async function deleteAccount(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (auth.isSubmitting) return;
+    const form = event.currentTarget;
+    const password = field(form, "password");
+    setDeleteFailure(null);
+    setDeleteValidation("");
+    if (!password || Array.from(password).length > PASSWORD_MAX_LENGTH) {
+      setDeleteValidation("Введите текущий пароль: от 1 до 128 символов.");
+      form.reset();
+      return;
+    }
+    try {
+      await auth.deleteAccount(password);
+    } catch (error) {
+      if (alive.current && !aborted(error)) setDeleteFailure(error);
+    } finally {
+      form.reset();
     }
   }
 
@@ -469,6 +493,67 @@ export function AccountPage() {
                     Выйти на всех устройствах
                   </button>
                 </div>
+              </section>
+              <section
+                className="account-card account-danger"
+                aria-labelledby="account-delete"
+              >
+                <h2 id="account-delete">Удалить аккаунт</h2>
+                <p>
+                  Удаление необратимо. Личное пространство будет очищено. Общие
+                  документы сохранятся с обезличенным автором.
+                </p>
+                {!deleting ? (
+                  <button
+                    type="button"
+                    className="account-danger-button"
+                    onClick={() => {
+                      setDeleteFailure(null);
+                      setDeleteValidation("");
+                      setDeleting(true);
+                    }}
+                  >
+                    Удалить аккаунт
+                  </button>
+                ) : (
+                  <form onSubmit={deleteAccount}>
+                    <fieldset disabled={auth.isSubmitting}>
+                      <PasswordField name="password" label="Текущий пароль" />
+                      {deleteValidation && (
+                        <p role="alert" className="account-error">
+                          {deleteValidation}
+                        </p>
+                      )}
+                      {deleteFailure instanceof ApiRequestError &&
+                      deleteFailure.status === 409 &&
+                      deleteFailure.code === "ownership_transfer_required" ? (
+                        <p role="alert" className="account-error">
+                          Перед удалением аккаунта передайте владение каждым
+                          общим пространством другому участнику.
+                        </p>
+                      ) : (
+                        <ApiProblem
+                          failure={deleteFailure}
+                          fallback="Не удалось удалить аккаунт. Попробуйте снова."
+                        />
+                      )}
+                      <button type="submit" className="account-danger-button">
+                        Подтвердить удаление
+                      </button>
+                      <button
+                        type="button"
+                        className="upload-cancel-button"
+                        onClick={() => {
+                          setDeleting(false);
+                          setDeleteFailure(null);
+                          setDeleteValidation("");
+                        }}
+                      >
+                        Отмена
+                      </button>
+                    </fieldset>
+                  </form>
+                )}
               </section>
             </div>
           </main>

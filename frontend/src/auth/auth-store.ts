@@ -104,6 +104,12 @@ export function createAuthStore() {
     });
   }
 
+  function finishSession() {
+    replaceSession("anonymous", null);
+    update({ sessionEnded: false });
+    sessionSync?.publish();
+  }
+
   function clearSession() {
     operation?.abort();
     operation = null;
@@ -391,26 +397,15 @@ export function createAuthStore() {
           sessionSync?.publish();
         },
       ),
-    logoutAll: () =>
+    deleteAccount: (password: string) =>
       accountAction(
-        (signal) => accountApi.logoutAll(signal),
-        () => {
-          replaceSession("anonymous", null);
-          update({ sessionEnded: false });
-          sessionSync?.publish();
-        },
+        (signal) => accountApi.deleteMe(password, signal),
+        finishSession,
       ),
-
+    logoutAll: () =>
+      accountAction((signal) => accountApi.logoutAll(signal), finishSession),
     // При сбое logout сессия сохраняется; UI сможет предложить повторить выход.
-    logout: () =>
-      submit(
-        (signal) => authApi.logout(signal),
-        () => {
-          replaceSession("anonymous", null);
-          update({ sessionEnded: false });
-          sessionSync?.publish();
-        },
-      ),
+    logout: () => submit((signal) => authApi.logout(signal), finishSession),
 
     setPassword: (data: TokenPasswordRequest) =>
       submit(

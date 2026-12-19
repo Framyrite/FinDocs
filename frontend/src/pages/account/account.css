@@ -130,3 +130,26 @@
     flex-wrap: wrap;
   }
 }
+
+.account-danger {
+  border: 1px solid #b42318;
+}
+.account-danger h2 {
+  color: #b42318;
+}
+
+.account-danger-button {
+  background: #b42318;
+  color: white;
+  border: 1px solid #b42318;
+  border-radius: 8px;
+  padding: 10px 16px;
+  cursor: pointer;
+}
+.account-danger-button:hover {
+  background: #912018;
+}
+.account-danger-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}

@@ -58,6 +58,8 @@ const json = (
 // Пароли передаются только в JSON, ID сессии — только в контрактном пути.
 // Автоматических повторов изменяющих операций здесь нет.
 export const accountApi = {
+  deleteMe: (password: string, signal?: AbortSignal) =>
+    requestEmpty("/v1/users/me", json({ password }, signal, "DELETE")),
   updateMe: (data: UserPatch, signal?: AbortSignal) =>
     request<User>(
       "/v1/users/me",

@@ -20,6 +20,7 @@ export function useAuth() {
     register: store.register,
     logout: store.logout,
     logoutAll: store.logoutAll,
+    deleteAccount: store.deleteAccount,
     updateProfile: store.updateProfile,
     changePassword: store.changePassword,
     regenerateRecoveryCode: store.regenerateRecoveryCode,
