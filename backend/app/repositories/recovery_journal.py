@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+from dataclasses import asdict
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -26,9 +27,11 @@ def _json_value(value):
 
 
 def event_to_json(event: Event) -> str:
-    from dataclasses import asdict
-
     data = asdict(event)
+    # PostgreSQL JSONB preserves the timezone used by the writer for delete_after.
+    deadline = data["details"].get("delete_after")
+    if isinstance(deadline, str):
+        data["details"]["delete_after"] = datetime.fromisoformat(deadline)
     data["id"] = str(event.id)
     data["txid"] = str(event.txid) if event.txid is not None else None
     return json.dumps(
@@ -107,7 +110,7 @@ class JournalMixin:
         return result.rowcount
 
     def verify_export(self, snapshot, inventory):
-        if not re.fullmatch(r"[0-9A-Fa-f-]+", snapshot.exported_id):
+        if not re.fullmatch(r"[0-9A-Fa-f]+-[0-9A-Fa-f]+-[0-9]+", snapshot.exported_id):
             raise ValueError("invalid exported snapshot identifier")
         inventory_sha256(inventory)
         with self.engine.connect().execution_options(isolation_level="REPEATABLE READ") as conn:  # noqa: SIM117
@@ -225,7 +228,8 @@ def inventory_sha256(inventory):
     for key, digest in sorted(inventory.items()):
         if (
             not isinstance(key, int)
-            or key < 0
+            or isinstance(key, bool)
+            or key <= 0
             or not isinstance(digest, str)
             or len(digest) != 64
             or any(c not in "0123456789abcdef" for c in digest)

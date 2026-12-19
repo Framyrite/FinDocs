@@ -65,10 +65,17 @@ def _latest(events):
 class ReplayMixin:
     def replay(self, db_snapshot: str, checkpoint: Checkpoint, events: Sequence[Event]) -> int:
         """Count newly recorded events. Caller commits the enclosing service UoW."""
-        inventory = {e.id: event_sha256(e) for e in events}
+        # Append-only export may be retried after a crash before mark_exported.
+        inventory = {}
+        unique = {}
+        for event in events:
+            digest = event_sha256(event)
+            if inventory.setdefault(event.id, digest) != digest:
+                raise ValueError("conflicting duplicate journal event")
+            unique[event.id] = event
+        events = tuple(unique.values())
         if (
-            len(inventory) != len(events)
-            or len(events) != checkpoint.count
+            len(events) != checkpoint.count
             or inventory_sha256(inventory) != checkpoint.inventory_sha256
             or any(e.id <= 0 or e.source_id != checkpoint.source_id for e in events)
         ):

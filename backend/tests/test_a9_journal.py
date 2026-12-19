@@ -64,3 +64,11 @@ def test_naive_timestamp_rejected(event):
 
     with pytest.raises(ValueError):
         event_to_json(replace(event, occurred_at=datetime(2026, 1, 1)))
+
+
+def test_deadline_has_one_canonical_timezone(event):
+    from dataclasses import replace
+
+    local = replace(event, details={**event.details, "delete_after": "2026-12-14T13:00:00+03:00"})
+    assert event_sha256(event) == event_sha256(local)
+    assert event_from_json(event_to_json(local)) == event

@@ -166,8 +166,11 @@ def test_pending_then_restore_and_replay_is_idempotent(scenario):
 def test_document_deletion_schedules_purge_once(scenario):
     factory, _, _, _, doc = scenario
     event = make_event(scenario, "document", doc, "soft_deleted", 2)
-    replay(scenario, [event])
-    replay(scenario, [event])
+    point = checkpoint(scenario, [event])
+    with pytest.raises(ValueError, match="conflicting duplicate"):
+        replay(scenario, [event, replace(event, entity_version=4)], point)
+    assert replay(scenario, [event, event], point) == 1
+    assert replay(scenario, [event]) == 0
     with factory.begin_service() as uow:
         deleted = uow.conn.execute(
             text("SELECT deleted_at FROM findocs.documents WHERE id = :doc"), {"doc": doc}
