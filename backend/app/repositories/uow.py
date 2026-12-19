@@ -16,6 +16,7 @@ from app.repositories.auth import (
 from app.repositories.blobs import PgBlobRecordRepository
 from app.repositories.chats import PgChatRepository
 from app.repositories.documents import PgDocumentRepository
+from app.repositories.embeddings import PgEmbeddingRepository
 from app.repositories.folders import PgFolderRepository
 from app.repositories.gc import PgAuditRepository, PgDeletionJournalRepository
 from app.repositories.invitations import PgInvitationRepository
@@ -41,6 +42,7 @@ class UnitOfWork:
         self.documents = PgDocumentRepository(conn)
         self.folders = PgFolderRepository(conn)
         self.preview = PgPreviewRepository(conn, self.documents)
+        self.embeddings = PgEmbeddingRepository(conn)
         self.processing = PgProcessingRepository(conn)
         self.jobs = PgJobRepository(conn, worker_engine=worker_engine)
         self.audit = PgAuditRepository(conn)

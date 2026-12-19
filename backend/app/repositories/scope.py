@@ -22,6 +22,11 @@ class PgScopeResolver:
     def __init__(self, conn: Connection) -> None:
         self._conn = conn
 
+    def _active_model(self) -> int | None:
+        return self._conn.scalar(
+            text("SELECT id FROM findocs.embedding_models WHERE status='active'")
+        )
+
     def resolve(self, uow: Any, ctx: AccessContext, scope: Scope) -> ResolvedScope:
         now = datetime.now(UTC)
 
@@ -55,7 +60,7 @@ class PgScopeResolver:
                 workspace_id=ctx.workspace_id,
                 normalized=scope,
                 documents=docs,
-                embedding_model_id=None,
+                embedding_model_id=self._active_model(),
                 resolved_at=now,
             )
 
@@ -100,7 +105,7 @@ class PgScopeResolver:
                 workspace_id=ctx.workspace_id,
                 normalized=DocumentsScope(document_ids=unique_ids),
                 documents=docs,
-                embedding_model_id=None,
+                embedding_model_id=self._active_model(),
                 resolved_at=now,
             )
 
@@ -172,7 +177,7 @@ class PgScopeResolver:
                     folder_ids=unique_fids, include_subfolders=scope.include_subfolders
                 ),
                 documents=docs,
-                embedding_model_id=None,
+                embedding_model_id=self._active_model(),
                 resolved_at=now,
             )
 
