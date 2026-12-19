@@ -47,31 +47,14 @@ def _seed_user(factory: UnitOfWorkFactory):
     ws_id = uuid4()
     email = f"tx_{uid.hex[:10]}@example.com"
     with factory.begin_service() as uow:
-        uow.conn.execute(
-            text(
-                "INSERT INTO findocs.users (id, email, password_hash, display_name) "
-                "VALUES (:id, :email, 'hash', 'User')"
-            ),
-            {"id": uid, "email": email},
-        )
-        uow.conn.execute(
-            text(
-                "INSERT INTO findocs.workspaces "
-                "(id, name, kind, personal_owner_id, created_by) "
-                "VALUES (:ws, 'Personal', 'personal', :uid, :uid)"
-            ),
-            {"ws": ws_id, "uid": uid},
-        )
-        uow.conn.execute(
-            text("INSERT INTO findocs.workspace_usage (workspace_id) VALUES (:ws)"),
-            {"ws": ws_id},
-        )
-        uow.conn.execute(
-            text(
-                "INSERT INTO findocs.workspace_members (workspace_id, user_id, role, added_by) "
-                "VALUES (:ws, :uid, 'owner', :uid)"
-            ),
-            {"ws": ws_id, "uid": uid},
+        uow.users.create_with_personal_workspace(
+            user_id=uid,
+            workspace_id=ws_id,
+            email=email,
+            password_hash="hash",
+            recovery_code_hash=uuid4().bytes + uuid4().bytes,
+            display_name="User",
+            workspace_name="Personal",
         )
         uow.commit()
     return uid, ws_id
@@ -271,6 +254,7 @@ def test_claim_times_out_while_queue_table_is_locked(uow_factory):
             locker.rollback()
 
 
+@pytest.mark.usefixtures("isolated_worker_queue")
 def test_worker_defers_locked_document_without_using_attempt(tmp_path, uow_factory):
     factory, worker_engine = uow_factory
     uid, ws = _seed_user(factory)
@@ -307,6 +291,7 @@ def test_worker_defers_locked_document_without_using_attempt(tmp_path, uow_facto
         conn.execute(text("UPDATE findocs.jobs SET status='cancelled' WHERE id=:job"), {"job": job})
 
 
+@pytest.mark.usefixtures("isolated_worker_queue")
 def test_sweep_reaches_ready_job_while_document_locked(uow_factory, tmp_path, monkeypatch) -> None:
     factory, worker_engine = uow_factory
     uid, ws_id = _seed_user(factory)
@@ -348,10 +333,11 @@ def test_sweep_reaches_ready_job_while_document_locked(uow_factory, tmp_path, mo
         assert claimed == [ready_job]
 
 
+@pytest.mark.usefixtures("isolated_worker_queue")
 def test_mark_failed_with_cancel_requested_transitions_to_cancelled(uow_factory) -> None:
     factory, worker_eng = uow_factory
     uid, ws_id = _seed_user(factory)
-    doc_id, _ = _seed_doc_and_job(factory, uid, ws_id, attempts=0, max_attempts=3)
+    doc_id, job_id = _seed_doc_and_job(factory, uid, ws_id, attempts=0, max_attempts=3)
     with factory.begin_service() as uow:
         uow.conn.execute(
             text(
@@ -364,7 +350,7 @@ def test_mark_failed_with_cancel_requested_transitions_to_cancelled(uow_factory)
 
     jobs_repo = PgJobRepository(None, worker_engine=worker_eng)  # type: ignore[arg-type]
     lease = jobs_repo.claim("w1", frozenset({"process_document"}))
-    assert lease is not None
+    assert lease is not None and lease.job_id == job_id
 
     with factory.begin_service() as uow:
         uow.conn.execute(

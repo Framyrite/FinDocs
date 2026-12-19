@@ -108,6 +108,79 @@ def _make_result(document_id, fmt, parser, version, items, *, pages=None, warnin
     return result
 
 
+def _pdf_column_groups(lines, width, boxes, body_size):
+    """Find repeated wide gaps in body text and preserve column reading order."""
+
+    if width <= 0 or not body_size:
+        return [], set()
+    intervals = []
+    for index, line in enumerate(lines):
+        chars = sorted((c for c in line["chars"] if c["text"].strip()), key=lambda c: c["x0"])
+        size = median([c["size"] for c in chars] or [0])
+        if size >= max(body_size * 1.25, body_size + 2):
+            continue
+        if any(line["top"] < y1 and line["bottom"] > y0 for _, y0, _, y1 in boxes):
+            continue
+        for left, right in zip(chars, chars[1:], strict=False):
+            lo, hi = left["x1"], right["x0"]
+            if hi - lo >= max(5, body_size * 0.8):
+                lo, hi = max(lo, width * 0.4), min(hi, width * 0.6)
+                if lo < hi:
+                    intervals.append((lo, hi, index))
+    points = []
+    for lo, hi, index in intervals:
+        points.extend(((lo, 1, index), (hi, -1, index)))
+    active = set()
+    best_count = 0
+    midpoint = 0
+    for x, kind, index in sorted(points, key=lambda p: (p[0], p[1])):
+        if kind == 1:
+            active.add(index)
+            if len(active) > best_count:
+                best_count, midpoint = len(active), x
+        else:
+            active.discard(index)
+    best = {index for lo, hi, index in intervals if lo <= midpoint < hi}
+    groups = []
+    grouped_ids = set()
+    start = 0
+    while start < len(lines):
+        if start not in best:
+            start += 1
+            continue
+        end = start + 1
+        while end < len(lines) and end in best:
+            if any(
+                lines[end - 1]["bottom"] <= y1 and lines[end]["top"] >= y0 for _, y0, _, y1 in boxes
+            ):
+                break
+            end += 1
+        if end - start >= 4:
+            columns = [[], []]
+            for line in lines[start:end]:
+                # pdfplumber inserts spaces in line text even when the glyph
+                # list contains none. Split the exact text, never re-extract it.
+                chars = [c for c in line["chars"] if c["text"].strip()]
+                content = line["text"]
+                if "".join(c["text"] for c in chars) != "".join(content.split()):
+                    break
+                left = [c for c in chars if c["x1"] <= midpoint]
+                if not left or chars[: len(left)] != left:
+                    break
+                count = sum(len(c["text"]) for c in left)
+                offsets = [i for i, char in enumerate(content) if not char.isspace()]
+                if count >= len(offsets):
+                    break
+                cut = offsets[count]
+                columns[0].append(content[:cut].rstrip())
+                columns[1].append(content[cut:])
+            else:
+                grouped_ids.update(id(line) for line in lines[start:end])
+                groups.append((lines[start]["top"], lines[end - 1]["bottom"], columns))
+        start = end
+    return groups, grouped_ids
+
+
 def _pdf_page_items(page, number):
     tables = sorted(page.find_tables(), key=lambda table: (table.bbox[1], table.bbox[0]))
 
@@ -121,7 +194,12 @@ def _pdf_page_items(page, number):
     lines = text_page.extract_text_lines(return_chars=True)
     sizes = [char["size"] for line in lines for char in line["chars"] if char["text"].strip()]
     body_size = median(sizes) if sizes else 0
-    events = [(line["top"], line["x0"], "line", line) for line in lines]
+    column_groups, grouped_ids = _pdf_column_groups(lines, page.width, boxes, body_size)
+    events = [
+        (line["top"], line["x0"], "line", line) for line in lines if id(line) not in grouped_ids
+    ]
+    for top, bottom, columns in column_groups:
+        events.append((top, 0, "columns", (bottom, columns)))
     events.extend(
         (table.bbox[1], table.bbox[0], "table", (index, table))
         for index, table in enumerate(tables, 1)
@@ -138,10 +216,15 @@ def _pdf_page_items(page, number):
             )
         heading = kind == "line" and line_size >= max(body_size * 1.25, body_size + 2)
         separated = previous_bottom is not None and top - previous_bottom > body_size * 0.7
-        if paragraph and (kind == "table" or heading or separated):
+        if paragraph and (kind in {"table", "columns"} or heading or separated):
             yield "paragraph", "\n".join(paragraph), anchor
             paragraph.clear()
-        if kind == "table":
+        if kind == "columns":
+            previous_bottom, columns = payload
+            for column in columns:
+                if column:
+                    yield "paragraph", "\n".join(column), anchor
+        elif kind == "table":
             table_index, table = payload
             rows = table.extract()
             headers = [str(cell or "").strip() for cell in rows[0]] if rows else []

@@ -1,5 +1,6 @@
-"""Build Alpha TXT citations from the model's verified evidence."""
+"""Build Alpha citations from the model's verified evidence."""
 
+import re
 from collections.abc import Mapping
 from typing import Literal
 from uuid import UUID, uuid4
@@ -38,6 +39,65 @@ class AlphaSource(BaseModel):
     location: TxtLocation
     location_label: str
     availability: Literal["available"]
+
+
+def _narrow_title_sources(
+    request: GenerationRequest, checked: GenerationResult, sources: list[AlphaSource]
+) -> tuple[AlphaSource, ...]:
+    """Narrow only an unambiguous single-title answer within one document run."""
+    original = tuple(sources)
+    if len(sources) < 2 or len({(s.document_id, s.run_id) for s in sources}) != 1:
+        return original
+    answer = checked.answer.casefold().strip()
+    matches = list(re.finditer(r"«([^«»]+)»", answer))
+    if len(matches) != 1 or answer.count("«") != 1 or answer.count("»") != 1:
+        return original
+    match = matches[0]
+    title = match.group(1).strip()
+    if len(title) < 6 or len(re.findall(r"[^\W_]+", title)) < 2:
+        return original
+    frame = answer[: match.start()] + " " + answer[match.end() :]
+    # Compound questions and assertions need their complete evidence set.
+    if request.question.count("?") > 1 or re.search(r"[;:!?]", frame.rstrip(".!?")):
+        return original
+
+    def words(text: str) -> set[str]:
+        return set(re.findall(r"[^\W_]+", text.casefold()))
+
+    frame_words = words(frame)
+    question_words = words(request.question)
+    if (frame_words | question_words) & {"не", "нет", "ни", "и", "или", "либо", "но", "однако"}:
+        return original
+    copulas = {"это", "является", "являются", "был", "была", "было", "были", "есть"}
+    if any(
+        word not in question_words
+        and word not in copulas
+        and not (len(word) >= 5 and any(w[:5] == word[:5] for w in question_words))
+        for word in frame_words
+    ):
+        return original
+    matching = [
+        source
+        for source in sources
+        if re.search(r"(?<!\w)" + re.escape(title) + r"(?!\w)", source.quote.casefold())
+    ]
+    if not matching or len(matching) == len(sources):
+        return original
+    matched_ids = {source.chunk_id for source in matching}
+    fragment_ids = tuple(
+        fragment.fragment_id
+        for fragment in request.fragments
+        if fragment.fragment_id in checked.used_fragments and fragment.chunk.chunk_id in matched_ids
+    )
+    narrowed = validate_generation_result(
+        request, GenerationResult(checked.supported, checked.answer, fragment_ids)
+    )
+    question_checked = validate_generation_result(
+        request, GenerationResult(checked.supported, request.question, fragment_ids)
+    )
+    return (
+        tuple(matching) if narrowed.used_fragments and question_checked.used_fragments else original
+    )
 
 
 def build_alpha_sources(
@@ -94,4 +154,4 @@ def build_alpha_sources(
                 break
             if any(match.start() < boundary < match.end() for boundary in boundaries):
                 return ()
-    return tuple(sources)
+    return _narrow_title_sources(request, checked, sources)
