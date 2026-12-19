@@ -1,3 +1,4 @@
+import { notifyWorkspaceInvalidated } from "../workspaces/workspace-events";
 import { API_BASE_URL, USE_MOCK } from "./config";
 import { CSRF_HEADER_NAME, readCsrfToken } from "./csrf";
 import {
@@ -193,6 +194,30 @@ async function requestResponse(
       !options.signal?.aborted
     ) {
       notifySessionExpired();
+    }
+
+    // Изменение доступа к содержимому требует перепроверки пространства.
+    // GET самого пространства обрабатывает его загрузчик: исключаем цикл reload.
+    const workspacePath = path.match(/^\/v1\/workspaces\/([^/]+)(\/.*)?$/);
+    if (
+      workspacePath &&
+      !options.signal?.aborted &&
+      !(method === "GET" && !workspacePath[2])
+    ) {
+      const accessLost =
+        response.status === 404 && metadata.code === "workspace_not_found";
+      if (
+        accessLost ||
+        (response.status === 409 && metadata.code === "workspace_archived") ||
+        (response.status === 403 && metadata.code === "forbidden")
+      ) {
+        try {
+          const workspaceId = decodeURIComponent(workspacePath[1]);
+          notifyWorkspaceInvalidated({ workspaceId, accessLost });
+        } catch {
+          // Некорректный escape в пути не должен подменять исходную HTTP-ошибку.
+        }
+      }
     }
 
     // Никаких автоматических повторов: решение принимает соответствующий UI.

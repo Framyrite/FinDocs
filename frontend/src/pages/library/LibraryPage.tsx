@@ -1,9 +1,12 @@
+import { useParams } from "react-router-dom";
+import { useContext } from "react";
+import { WorkspaceContext } from "../../workspaces/workspace-context";
 import { formatFileSize } from "../../utils/format-file-size";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../../auth/auth-context";
 import { Icon } from "../../components/Icon";
 import { UploadButton } from "../../components/UploadButton";
-import { usePersonalWorkspace } from "../../hooks/usePersonalWorkspace";
+import { useCurrentWorkspace } from "../../hooks/useCurrentWorkspace";
 import { useDocumentList } from "../../hooks/useDocumentList";
 import type { DocumentFilters } from "../../hooks/useDocumentList";
 import { useDocumentActions } from "../../hooks/useDocumentActions";
@@ -95,13 +98,17 @@ function DeleteConfirmation({
 export function LibraryPage() {
   const { session, sessionSignal, sessionVersion } = useAuth();
 
-  if (!session || sessionSignal.aborted) return null;
+  const inherited = useContext(WorkspaceContext);
+  const { workspaceId: routeId } = useParams();
+  const workspaceId = routeId ?? session?.personal_workspace_id;
+  const privateSignal = inherited?.contentSignal ?? sessionSignal;
+  if (!session || !workspaceId || privateSignal.aborted) return null;
 
   return (
     <LibraryWorkspace
-      key={`${sessionVersion}:${session.personal_workspace_id}`}
-      workspaceId={session.personal_workspace_id}
-      sessionSignal={sessionSignal}
+      key={`${sessionVersion}:${workspaceId}`}
+      workspaceId={workspaceId}
+      sessionSignal={privateSignal}
     />
   );
 }
@@ -118,7 +125,7 @@ function LibraryWorkspace({
   const [removed, setRemoved] = useState<Record<string, boolean>>({});
   const [deleting, setDeleting] = useState<Document | null>(null);
 
-  const workspace = usePersonalWorkspace(workspaceId, sessionSignal);
+  const workspace = useCurrentWorkspace(workspaceId, sessionSignal);
   const readableId = workspace.canRead ? workspace.workspace!.id : null;
   const list = useDocumentList(readableId, filters, sessionSignal);
 
@@ -225,7 +232,11 @@ function LibraryWorkspace({
         ) : (
           <section className="documents-panel" aria-label="Список документов">
             <div className="documents-toolbar">
-              <h1 className="library-title">Мои документы</h1>
+              <h1 className="library-title">
+                {workspace.workspace?.kind === "shared"
+                  ? "Документы пространства"
+                  : "Мои документы"}
+              </h1>
 
               <UploadButton
                 onUpload={actions.upload}
@@ -239,11 +250,19 @@ function LibraryWorkspace({
               </p>
             )}
             {workspace.workspace?.status === "active" &&
-              !workspace.canUpload && (
+              !workspace.canUpload &&
+              workspace.canEdit && (
                 <p role="alert" className="library-message">
                   Лимит пространства исчерпан. Удалите ненужные документы.
                 </p>
               )}
+
+            {workspace.workspace?.my_role === "viewer" && (
+              <p role="status" className="library-message">
+                Роль «Читатель»: можно читать документы и задавать вопросы.
+                Изменение библиотеки недоступно.
+              </p>
+            )}
 
             <LibraryFilters onChange={setFilters} />
 
@@ -401,19 +420,16 @@ function LibraryWorkspace({
                       </div>
 
                       <div className="document-actions" role="cell">
-                        {document.can_delete &&
-                          workspace.workspace?.status === "active" && (
-                            <button
-                              className="document-menu-button"
-                              aria-label={`Удалить ${document.filename}`}
-                              disabled={actions.deletingIds.includes(
-                                document.id,
-                              )}
-                              onClick={() => setDeleting(document)}
-                            >
-                              <Icon name="trash" size={20} />
-                            </button>
-                          )}
+                        {document.can_delete && workspace.canEdit && (
+                          <button
+                            className="document-menu-button"
+                            aria-label={`Удалить ${document.filename}`}
+                            disabled={actions.deletingIds.includes(document.id)}
+                            onClick={() => setDeleting(document)}
+                          >
+                            <Icon name="trash" size={20} />
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}

@@ -1,6 +1,7 @@
 import { AccountPage } from "./pages/account/AccountPage";
 import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
-import { RequireAuth, RequirePersonalWorkspace } from "./auth/AuthGuards";
+import { RequireAuth } from "./auth/AuthGuards";
+import { RequireWorkspace } from "./workspaces/WorkspaceBoundary";
 import { AuthLayout } from "./pages/auth/AuthLayout";
 import { AuthPage } from "./pages/auth/AuthPage";
 import { ChatsPage } from "./pages/chats/ChatsPage";
@@ -40,7 +41,7 @@ export function AppRoutes() {
 
       <Route path="/account" element={<AccountPage />} />
       <Route element={<RequireAuth />}>
-        <Route path="/w/:workspaceId" element={<RequirePersonalWorkspace />}>
+        <Route path="/w/:workspaceId" element={<RequireWorkspace />}>
           <Route path="library" element={<LibraryPage />} />
           <Route path="chats" element={<ChatsPage />} />
           <Route path="chats/:chatId" element={<ChatsPage />} />

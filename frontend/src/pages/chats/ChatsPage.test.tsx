@@ -488,7 +488,7 @@ it.each([403, 404])(
   },
 );
 
-it("архивное пространство блокирует изменения чата и создание", async () => {
+it("архивное пространство блокирует изменение и создание, но разрешает удаление своего чата", async () => {
   vi.mocked(workspacesApi.getWorkspace).mockResolvedValue({
     ...workspaceFixture,
     status: "archived",
@@ -498,7 +498,7 @@ it("архивное пространство блокирует изменен�
   await loaded();
 
   expect(await actionButton("В архив")).toBeDisabled();
-  expect(await actionButton("Удалить чат")).toBeDisabled();
+  expect(await actionButton("Удалить чат")).toBeEnabled();
 
   const panel = await sidebar();
   expect(
@@ -1437,4 +1437,19 @@ it("выход отменяет действие над другим чатом 
   expect(
     screen.queryByRole("link", { name: other.title }),
   ).not.toBeInTheDocument();
+});
+
+it("Beta удаление своего чата разрешено в архивном пространстве", async () => {
+  vi.mocked(workspacesApi.getWorkspace).mockResolvedValue({
+    ...workspaceFixture,
+    status: "archived",
+  });
+  mount();
+  await loaded();
+  await userEvent.click(await actionButton("Удалить чат"));
+  const dialog = await screen.findByRole("dialog", { name: "Удалить чат?" });
+  await userEvent.click(
+    within(dialog).getByRole("button", { name: "Удалить", exact: true }),
+  );
+  await waitFor(() => expect(chatsApi.deleteChat).toHaveBeenCalledOnce());
 });

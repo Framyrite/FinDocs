@@ -1,3 +1,5 @@
+import { useContext } from "react";
+import { WorkspaceContext } from "../../workspaces/workspace-context";
 import type { ReactNode } from "react";
 import { ChatDialog } from "./ChatDialog";
 import { useChatListActions } from "../../hooks/useChatListActions";
@@ -25,7 +27,7 @@ import {
 } from "../../api/errors";
 import { useAuth } from "../../auth/auth-context";
 import { WorkspaceHeader } from "../../components/WorkspaceHeader";
-import { usePersonalWorkspace } from "../../hooks/usePersonalWorkspace";
+import { useCurrentWorkspace } from "../../hooks/useCurrentWorkspace";
 import { useChatMessages } from "../../hooks/useChatMessages";
 import { useMessageSender } from "../../hooks/useMessageSender";
 import { MessageComposer } from "./MessageComposer";
@@ -40,14 +42,18 @@ export function ChatsPage() {
   const { session, sessionSignal, sessionVersion } = useAuth();
   const { chatId } = useParams();
 
-  if (!session || sessionSignal.aborted) return null;
+  const inherited = useContext(WorkspaceContext);
+  const { workspaceId: routeId } = useParams();
+  const workspaceId = routeId ?? session?.personal_workspace_id;
+  const privateSignal = inherited?.contentSignal ?? sessionSignal;
+  if (!session || !workspaceId || privateSignal.aborted) return null;
 
   return (
     <ChatWorkspace
-      key={`${sessionVersion}:${session.personal_workspace_id}`}
-      workspaceId={session.personal_workspace_id}
+      key={`${sessionVersion}:${workspaceId}`}
+      workspaceId={workspaceId}
       chatId={chatId}
-      sessionSignal={sessionSignal}
+      sessionSignal={privateSignal}
     />
   );
 }
@@ -62,7 +68,7 @@ function ChatWorkspace({
   sessionSignal: AbortSignal;
 }) {
   const navigate = useNavigate();
-  const workspace = usePersonalWorkspace(workspaceId, sessionSignal);
+  const workspace = useCurrentWorkspace(workspaceId, sessionSignal);
   const writable = workspace.workspace?.status === "active";
   const [collapsed, setCollapsed] = useState(false);
   const sidebarId = useId();
@@ -97,6 +103,7 @@ function ChatWorkspace({
     workspaceId,
     sessionSignal,
     writable,
+    canDelete: workspace.canRead,
     onUpdated: (value) => {
       if (selectedActions.current?.chatId === value.id)
         selectedActions.current.apply(value);
@@ -119,7 +126,7 @@ function ChatWorkspace({
   });
   function requestAction(target: Chat, kind: ChatActionKind) {
     if (
-      !writable ||
+      !(kind === "delete" ? workspace.canRead : writable) ||
       listActions.busy ||
       listActions.dialog ||
       selectedState?.busy ||
@@ -181,6 +188,7 @@ function ChatWorkspace({
               workspaceId={workspaceId}
               chatId={chatId}
               sessionSignal={sessionSignal}
+              canDelete={workspace.canRead}
               canWrite={workspace.workspace?.status === "active"}
               refreshKey={refreshKey}
               id={sidebarId}
@@ -208,6 +216,7 @@ function ChatWorkspace({
                 workspaceId={workspaceId}
                 chatId={chatId}
                 sessionSignal={sessionSignal}
+                canDelete={workspace.canRead}
                 writable={workspace.workspace?.status === "active"}
                 onChanged={changed}
                 externalBusy={listActions.busyId === chatId}
@@ -229,15 +238,18 @@ function ChatWorkspace({
                 </div>
               </section>
             )}
-            {listActions.dialog && writable && (
-              <ChatDialog
-                {...listActions.dialog}
-                busy={listActions.busy}
-                error={listActions.error}
-                onCancel={listActions.cancel}
-                onConfirm={listActions.confirm}
-              />
-            )}
+            {listActions.dialog &&
+              (listActions.dialog.kind === "delete"
+                ? workspace.canRead
+                : writable) && (
+                <ChatDialog
+                  {...listActions.dialog}
+                  busy={listActions.busy}
+                  error={listActions.error}
+                  onCancel={listActions.cancel}
+                  onConfirm={listActions.confirm}
+                />
+              )}
           </div>
         )}
       </main>
@@ -262,6 +274,7 @@ function ChatDetails({
   chatId,
   sessionSignal,
   writable,
+  canDelete,
   onChanged,
   externalBusy,
   collapseButton,
@@ -272,6 +285,7 @@ function ChatDetails({
   chatId: string;
   sessionSignal: AbortSignal;
   writable: boolean;
+  canDelete: boolean;
   onChanged: () => void;
   externalBusy: boolean;
   collapseButton: ReactNode;
@@ -495,7 +509,7 @@ function ChatDetails({
       context.reading ||
       context.externalBusy ||
       context.controller.signal.aborted ||
-      !writable
+      !(patch ? writable : canDelete)
     )
       return;
 
@@ -592,7 +606,7 @@ function ChatDetails({
         context.externalBusy ||
         context.blocked ||
         !context.loaded ||
-        !writable ||
+        !(kind === "delete" ? canDelete : writable) ||
         sender.hasAttempt
       )
         return;
@@ -750,7 +764,7 @@ function ChatDetails({
           />
 
           {dialog &&
-            writable &&
+            (dialog.kind === "delete" ? canDelete : writable) &&
             (dialog.kind === "delete" || chat.status === "active") && (
               <ChatDialog
                 key={`${dialog.kind}:${dialog.chat.version}`}

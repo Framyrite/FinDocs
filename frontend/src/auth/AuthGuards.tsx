@@ -1,7 +1,7 @@
 import { RequestDiagnostics } from "../components/ApiProblem";
-import { Navigate, Outlet, useLocation, useParams } from "react-router-dom";
+import { Navigate, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "./auth-context";
-import { getLoginReturnState, getPersonalLibraryPath } from "./auth-navigation";
+import { getLoginReturnState } from "./auth-navigation";
 import "./AuthGuards.css";
 
 export function RequireAuth() {
@@ -46,24 +46,4 @@ export function RequireAuth() {
 
   // При смене сессии приватные компоненты создаются заново, без старого state.
   return <Outlet key={sessionVersion} />;
-}
-
-export function RequirePersonalWorkspace() {
-  const { session } = useAuth();
-  const { workspaceId } = useParams();
-
-  if (!session) return <Navigate to="/login" replace />;
-
-  if (workspaceId !== session.personal_workspace_id) {
-    // Доступность ресурсов всё равно проверяет backend.
-    // Этот guard удерживает Alpha UI в личном пространстве текущего пользователя.
-    return (
-      <Navigate
-        to={getPersonalLibraryPath(session.personal_workspace_id)}
-        replace
-      />
-    );
-  }
-
-  return <Outlet />;
 }
