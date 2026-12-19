@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
@@ -45,6 +46,7 @@ vi.mock("../../api/account", () => ({
     regenerateRecoveryCode: vi.fn(),
     revokeSession: vi.fn(),
     logoutAll: vi.fn(),
+    deleteMe: vi.fn(),
   },
 }));
 const password = "A safe new password 2026";
@@ -117,7 +119,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("показывает профиль и сессии из fixture; почта только для чтения, удаления аккаунта нет", async () => {
+it("показывает профиль и сессии из fixture; почта только для чтения", async () => {
   mount();
   await loaded();
   expect(screen.getByLabelText("Имя")).toHaveValue(
@@ -127,10 +129,82 @@ it("показывает профиль и сессии из fixture; почта
   expect(screen.getByLabelText("Почта")).toHaveAttribute("readonly");
   expect(screen.getByText("Other browser")).toBeInTheDocument();
   expect(
-    screen.queryByRole("button", { name: /Удалить аккаунт/ }),
-  ).not.toBeInTheDocument();
+    screen.getByRole("button", { name: "Удалить аккаунт" }),
+  ).toBeInTheDocument();
   expect(accountApi.listSessions).toHaveBeenCalledTimes(1);
 });
+async function openDeleteForm() {
+  mount();
+  await loaded();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Удалить аккаунт" }),
+  );
+  const section = within(
+    screen.getByRole("region", { name: "Удалить аккаунт" }),
+  );
+  const input = section.getByLabelText(/Текущий пароль/);
+  const submit = section.getByRole("button", { name: "Подтвердить удаление" });
+  return { section, input, submit };
+}
+
+it("не отправляет пустой пароль и удаляет введённый пароль при отмене", async () => {
+  const { section, input, submit } = await openDeleteForm();
+  await userEvent.click(submit);
+  await userEvent.type(input, password);
+  await userEvent.click(section.getByRole("button", { name: "Отмена" }));
+  expect(accountApi.deleteMe).not.toHaveBeenCalled();
+  await userEvent.click(
+    section.getByRole("button", { name: "Удалить аккаунт" }),
+  );
+  expect(section.getByLabelText(/Текущий пароль/)).toHaveValue("");
+});
+
+it("завершает сессию и уведомляет вкладки только после подтверждения удаления сервером", async () => {
+  const pending = deferred<void>();
+  vi.mocked(accountApi.deleteMe).mockReturnValue(pending.promise);
+  const { input, submit } = await openDeleteForm();
+  await userEvent.type(input, password);
+  await userEvent.click(submit);
+  expect(accountApi.deleteMe).toHaveBeenCalledWith(
+    password,
+    expect.any(AbortSignal),
+  );
+  expect(submit).toBeDisabled();
+  expect(screen.getByTestId("path")).toHaveTextContent("/account");
+  expect(sync.publish).not.toHaveBeenCalled();
+  await act(async () => pending.resolve());
+  await waitFor(() =>
+    expect(screen.getByTestId("path")).toHaveTextContent("/login"),
+  );
+  expect(sync.publish).toHaveBeenCalledTimes(1);
+  expect(authApi.logout).not.toHaveBeenCalled();
+  expect(input).not.toBeInTheDocument();
+});
+
+it.each([
+  [
+    409,
+    "ownership_transfer_required",
+    /передайте.*владен|передайте.*владельца/i,
+  ],
+  [401, "invalid_credentials", /неверный текущий пароль/i],
+] as const)(
+  "при %s сохраняет сессию и очищает пароль",
+  async (status, code, message) => {
+    vi.mocked(accountApi.deleteMe).mockRejectedValue(
+      new ApiRequestError(status, "error", undefined, { code }),
+    );
+    const { section, input, submit } = await openDeleteForm();
+    await userEvent.type(input, password);
+    await userEvent.click(submit);
+    expect(await section.findByText(message)).toBeInTheDocument();
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(input).toHaveValue("");
+    expect(screen.getByTestId("path")).toHaveTextContent("/account");
+    expect(sync.publish).not.toHaveBeenCalled();
+    expect(accountApi.deleteMe).toHaveBeenCalledTimes(1);
+  },
+);
 it("меняет только display_name без выдуманной версии и сохраняет текущую сессию", async () => {
   mount();
   await loaded();

@@ -144,7 +144,7 @@ export function createAuthMock(registrationOpen = true) {
     }
 
     const accountRoute =
-      (path === "/v1/users/me" && method === "PATCH") ||
+      (path === "/v1/users/me" && ["PATCH", "DELETE"].includes(method)) ||
       (path === "/v1/auth/sessions" && method === "GET") ||
       (path.startsWith("/v1/auth/sessions/") && method === "DELETE") ||
       ([
@@ -176,7 +176,7 @@ export function createAuthMock(registrationOpen = true) {
         endSession();
         return new Response(null, { status: 204 });
       }
-      if (method === "DELETE") {
+      if (method === "DELETE" && path.startsWith("/v1/auth/sessions/")) {
         if (decodeURIComponent(path.split("/").at(-1)!) !== sessionId)
           return fail(404, "session_not_found", "Сессия не найдена.");
         endSession();
@@ -192,7 +192,7 @@ export function createAuthMock(registrationOpen = true) {
         return fail(422, "validation_error", "Проверьте введённые данные.");
       }
       const account = accounts.get(previous.user.email)!;
-      if (path === "/v1/users/me") {
+      if (path === "/v1/users/me" && method === "PATCH") {
         if (
           typeof body.display_name !== "string" ||
           !body.display_name.trim() ||
@@ -222,6 +222,12 @@ export function createAuthMock(registrationOpen = true) {
         return fail(401, "session_expired", "Сессия изменена.");
       if (hash !== account.passwordHash)
         return fail(401, "invalid_credentials", "Неверный текущий пароль.");
+      if (path === "/v1/users/me" && method === "DELETE") {
+        if (previous.user.email === MOCK_EMAIL) resetTokenUsed = true;
+        accounts.delete(previous.user.email);
+        endSession();
+        return new Response(null, { status: 204 });
+      }
       if (path === "/v1/auth/recovery-code") return json(recoveryCode());
       if (typeof body.new_password !== "string")
         return fail(422, "validation_error", "Укажите новый пароль.");
