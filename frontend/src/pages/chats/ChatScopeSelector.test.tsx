@@ -1,3 +1,4 @@
+import { foldersApi } from "../../api/folders";
 import { useState } from "react";
 import {
   act,
@@ -20,6 +21,7 @@ vi.mock("../../api/documents", () => ({
   documentsApi: { listDocuments: vi.fn(), getDocument: vi.fn() },
 }));
 
+vi.mock("../../api/folders", () => ({ foldersApi: { list: vi.fn() } }));
 const first = fixture as Document;
 const second = { ...first, id: "second", filename: "Другой файл.txt" };
 const change = vi.fn();
@@ -430,7 +432,7 @@ it("размонтирование отменяет проверку выбра�
   expect(change).not.toHaveBeenCalled();
 });
 
-it("не предлагает PDF в Alpha даже при ошибочном ответе списка", async () => {
+it("предлагает готовый PDF в Beta", async () => {
   vi.mocked(documentsApi.listDocuments).mockResolvedValue(
     page([{ ...first, format: "pdf" }]),
   );
@@ -439,9 +441,9 @@ it("не предлагает PDF в Alpha даже при ошибочном о
   await userEvent.click(
     screen.getByRole("button", { name: /^Область поиска:/ }),
   );
-  await screen.findByText("Готовых документов пока нет.");
-
-  expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+  expect(
+    await screen.findByRole("checkbox", { name: first.filename }),
+  ).toBeEnabled();
 });
 
 it("поиск длиннее 100 символов не отправляется", async () => {
@@ -482,4 +484,39 @@ it("ошибка прежней проверки не появляется по�
 
   expect(selection()).toEqual({ type: "workspace" });
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("потеря выбранной папки при возврате в окно требует нового явного выбора", async () => {
+  const folder = {
+    id: "f",
+    name: "Курс",
+    workspace_id: first.workspace_id,
+    parent_id: null,
+    depth: 1,
+    version: 1,
+    document_count: 0,
+    created_at: first.created_at,
+    updated_at: first.updated_at,
+  };
+  vi.mocked(foldersApi.list).mockResolvedValue({ items: [folder] });
+  mount();
+  await open();
+  await userEvent.click(screen.getByRole("button", { name: "Выбрать папки" }));
+  await userEvent.click(await screen.findByRole("checkbox", { name: "Курс" }));
+  await userEvent.click(
+    screen.getByRole("checkbox", { name: "Включить вложенные папки" }),
+  );
+  expect(selection()).toEqual({
+    type: "folders",
+    folder_ids: ["f"],
+    include_subfolders: true,
+  });
+  vi.mocked(foldersApi.list).mockResolvedValue({ items: [] });
+  act(() => window.dispatchEvent(new Event("focus")));
+  await screen.findByText(/Не удалось подтвердить выбранные папки/);
+  expect(selection().folder_ids).toEqual(["f"]);
+  await userEvent.click(
+    screen.getByRole("button", { name: "Сбросить выбор папок" }),
+  );
+  expect(selection()).toBeNull();
 });

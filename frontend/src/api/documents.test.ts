@@ -36,7 +36,7 @@ afterEach(() => {
   document.cookie = "findocs_csrf=; Max-Age=0; Path=/";
 });
 
-it("запрашивает TXT личного пространства и передаёт сигнал отмены", async () => {
+it("запрашивает документы пространства и передаёт сигнал отмены", async () => {
   const controller = new AbortController();
   fetchMock.mockResolvedValueOnce(reply(pageFixture));
 
@@ -45,7 +45,7 @@ it("запрашивает TXT личного пространства и пер
   ).resolves.toEqual(pageFixture);
 
   expect(fetchMock).toHaveBeenCalledWith(
-    `${collection}?format=txt`,
+    `${collection}`,
     expect.objectContaining({
       signal: controller.signal,
       credentials: "same-origin",
@@ -78,10 +78,10 @@ it("передаёт фильтры, сортировку и cursor без по�
     expect(url.searchParams.get(key)).toBe(String(value));
   }
 
-  expect(url.searchParams.get("format")).toBe("txt");
+  expect(url.searchParams.get("format")).toBeNull();
 });
 
-it("не передаёт папки, будущие форматы и неизвестные параметры даже из внешнего объекта", async () => {
+it("передаёт папку, исключая неизвестные параметры даже из внешнего объекта", async () => {
   fetchMock.mockResolvedValueOnce(reply(pageFixture));
 
   const params = {
@@ -96,7 +96,8 @@ it("не передаёт папки, будущие форматы и неиз�
   const url = new URL(String(fetchMock.mock.calls[0][0]), "http://localhost");
 
   expect([...url.searchParams.entries()]).toEqual([
-    ["format", "txt"],
+    ["format", "pdf"],
+    ["folder_id", "foreign-folder"],
     ["q", "договор"],
   ]);
 });
@@ -348,4 +349,47 @@ it("сохраняет отмену запроса без превращения
   await expect(
     documentsApi.getDocument(workspaceId, documentId, controller.signal),
   ).rejects.toBe(error);
+});
+
+it("Beta multipart сохраняет выбранную папку, Content-Type выставляет браузер", async () => {
+  fetchMock.mockResolvedValueOnce(reply(documentFixture, 202));
+  await documentsApi.uploadDocument(
+    workspaceId,
+    new File(["pdf"], "course.pdf"),
+    undefined,
+    "folder-id",
+  );
+  const options = fetchMock.mock.lastCall?.[1];
+  expect((options?.body as FormData).get("folder_id")).toBe("folder-id");
+  expect(new Headers(options?.headers).get("Content-Type")).toBeNull();
+});
+it("PATCH документа отправляет version и явный null для корня", async () => {
+  fetchMock.mockResolvedValueOnce(reply(documentFixture));
+  await documentsApi.updateDocument(workspaceId, documentId, {
+    version: 7,
+    folder_id: null,
+  });
+  expect(fetchMock.mock.lastCall?.[1]?.body).toBe(
+    JSON.stringify({ version: 7, folder_id: null }),
+  );
+});
+it("reprocess не загружает оригинал повторно и возвращает ready с операцией", async () => {
+  const result = {
+    ...documentFixture,
+    operation: {
+      kind: "reprocess",
+      state: "queued",
+      error_code: null,
+      error_message: null,
+    },
+  };
+  fetchMock.mockResolvedValueOnce(reply(result, 202));
+  await expect(
+    documentsApi.reprocessDocument(workspaceId, documentId),
+  ).resolves.toEqual(result);
+  expect(fetchMock.mock.lastCall?.[0]).toBe(
+    collection + "/" + documentId + "/reprocess",
+  );
+  expect(fetchMock.mock.lastCall?.[1]).toMatchObject({ method: "POST" });
+  expect(fetchMock.mock.lastCall?.[1]?.body).toBeUndefined();
 });

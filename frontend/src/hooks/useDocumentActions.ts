@@ -13,6 +13,7 @@ import { getUploadFileError } from "../utils/upload-validation";
 import { saveFile } from "../utils/save-file";
 
 interface Options {
+  folderId?: string;
   workspace: Workspace | null;
   sessionSignal: AbortSignal;
   onUploaded: (document: Document) => void;
@@ -256,6 +257,7 @@ export function useDocumentActions(options: Options) {
           workspace.id,
           file,
           controller.signal,
+          ...(latest.current.folderId ? [latest.current.folderId] : []),
         );
 
         if (!requestIsCurrent(context, "upload", controller)) {
@@ -301,10 +303,6 @@ export function useDocumentActions(options: Options) {
     (context: Context, document: Document) => {
       if (document.workspace_id !== context.scope.workspaceId) {
         return "Документ недоступен в этом пространстве.";
-      }
-
-      if (document.format !== "txt") {
-        return "Поддерживаются только файлы TXT.";
       }
 
       return null;

@@ -42,10 +42,10 @@ describe("UploadButton", () => {
     const input = openUpload(onUpload);
     chooseFiles(
       input,
-      new File(["test"], "test.pdf", { type: "application/pdf" }),
+      new File(["test"], "test.exe", { type: "application/octet-stream" }),
     );
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "Файл не подходит. Поддерживаются только файлы TXT.",
+      "Файл не подходит. Поддерживаются файлы TXT, PDF и DOCX.",
     );
     expect(
       screen.getByRole("button", { name: "Загрузить", exact: true }),
@@ -204,7 +204,7 @@ describe("UploadButton", () => {
   it.each([
     {
       reason: "неподдерживаемом формате",
-      invalidFile: () => new File(["pdf"], "invalid.pdf"),
+      invalidFile: () => new File(["pdf"], "invalid.exe"),
     },
     {
       reason: "превышении размера",

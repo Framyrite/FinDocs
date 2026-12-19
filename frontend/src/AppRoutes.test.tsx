@@ -1,3 +1,5 @@
+vi.mock("./api/folders", () => ({ foldersApi: { list: vi.fn() } }));
+import { foldersApi } from "./api/folders";
 import documentFixture from "../../qa/contracts/fixtures/document.json";
 import type { Document, DocumentPage, Workspace } from "./types/api-v1";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
@@ -70,6 +72,7 @@ function response() {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(foldersApi.list).mockResolvedValue({ items: [] });
   vi.mocked(chatsApi.getChat).mockResolvedValue(chatFixture);
   vi.mocked(chatsApi.listChats).mockResolvedValue({
     items: [chatFixture],

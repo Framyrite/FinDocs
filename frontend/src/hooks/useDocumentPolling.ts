@@ -8,7 +8,7 @@ import {
 } from "react";
 import { documentsApi } from "../api/documents";
 import { ApiRequestError, getApiErrorMessage } from "../api/errors";
-import type { Document, DocumentStatus } from "../types/api-v1";
+import type { Document } from "../types/api-v1";
 
 const POLL_INTERVAL_MS = 2000;
 
@@ -26,7 +26,7 @@ interface Scope {
 
 interface Known {
   version: number;
-  status: DocumentStatus;
+  terminal: boolean;
 }
 
 interface Job {
@@ -55,8 +55,11 @@ interface Snapshot {
   syncError: string | null;
 }
 
-const isTerminal = (status: DocumentStatus) =>
-  status === "ready" || status === "error";
+const isTerminal = (doc: Document) =>
+  doc.status === "error" ||
+  (doc.status === "ready" &&
+    doc.operation?.state !== "queued" &&
+    doc.operation?.state !== "running");
 
 export function useDocumentPolling(options: Options) {
   const scope = useMemo(
@@ -224,7 +227,7 @@ export function useDocumentPolling(options: Options) {
       if (!previous || document.version >= previous.version) {
         context.known.set(job.id, {
           version: document.version,
-          status: document.status,
+          terminal: isTerminal(document),
         });
 
         try {
@@ -239,7 +242,7 @@ export function useDocumentPolling(options: Options) {
 
       const known = context.known.get(job.id);
 
-      if (!known || isTerminal(known.status)) {
+      if (!known || known.terminal) {
         stopJob(job.id);
 
         if (context.errors.delete(job.id)) publish();
@@ -280,7 +283,6 @@ export function useDocumentPolling(options: Options) {
       for (const document of documents) {
         if (
           document.workspace_id !== workspaceId ||
-          document.format !== "txt" ||
           context.unavailable.has(document.id)
         )
           continue;
@@ -291,18 +293,18 @@ export function useDocumentPolling(options: Options) {
 
         if (
           previous &&
-          isTerminal(previous.status) &&
+          previous.terminal &&
           document.version === previous.version &&
-          !isTerminal(document.status)
+          !isTerminal(document)
         )
           continue;
 
         context.known.set(document.id, {
           version: document.version,
-          status: document.status,
+          terminal: isTerminal(document),
         });
 
-        if (isTerminal(document.status)) {
+        if (isTerminal(document)) {
           stopJob(document.id);
 
           if (context.errors.delete(document.id)) publish();

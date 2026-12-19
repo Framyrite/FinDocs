@@ -1,3 +1,5 @@
+vi.mock("../../api/folders", () => ({ foldersApi: { list: vi.fn() } }));
+import { foldersApi } from "../../api/folders";
 import {
   act,
   cleanup,
@@ -104,6 +106,7 @@ async function loaded() {
 }
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(foldersApi.list).mockResolvedValue({ items: [] });
   workspace = {
     ...workspaceFixture,
     id: teamId,
@@ -439,6 +442,7 @@ it("поздний список участников после перехода
   vi.mocked(membersApi.listMembers).mockReturnValueOnce(pending.promise);
   const { user } = mount();
   await loaded();
+  await waitFor(() => expect(membersApi.listMembers).toHaveBeenCalled());
   const requestSignal = vi.mocked(membersApi.listMembers).mock.calls[0][1];
   await user.click(screen.getByRole("link", { name: "Документы" }));
   await screen.findByRole("button", { name: "Загрузить документ" });

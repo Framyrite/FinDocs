@@ -38,10 +38,12 @@ export type Document = Schemas["Document"];
 export type DocumentPage = Schemas["DocumentPage"];
 export type DocumentStatus = Schemas["DocumentStatus"];
 
-// В Alpha используем фильтры документов без папок; формат фиксируется как TXT.
+// Фильтры документов Beta, включая формат и папку.
 // Сами поля и допустимые значения берём из операции OpenAPI.
 export type DocumentListParams = Pick<
   NonNullable<operations["listDocuments"]["parameters"]["query"]>,
+  | "format"
+  | "folder_id"
   | "limit"
   | "cursor"
   | "q"
@@ -76,9 +78,8 @@ export type MessageListParams = Pick<
   "limit" | "cursor"
 >;
 
-// Исходящий Alpha scope не включает папки.
-export type MessageScope =
-  Schemas["WorkspaceScope"] | Schemas["DocumentsScope"];
+// Все режимы области поиска определяет OpenAPI.
+export type MessageScope = Schemas["MessageCreate"]["scope"];
 
 export type MessageCreate = Omit<Schemas["MessageCreate"], "scope"> & {
   scope: MessageScope;

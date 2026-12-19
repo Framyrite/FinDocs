@@ -1,3 +1,5 @@
+vi.mock("../../api/folders", () => ({ foldersApi: { list: vi.fn() } }));
+import { foldersApi } from "../../api/folders";
 import {
   act,
   cleanup,
@@ -132,7 +134,11 @@ async function actionButton(name: string, title?: string) {
   const panel = await sidebar();
   const link = title
     ? await within(panel).findByRole("link", { name: title, exact: true })
-    : await within(panel).findByRole("link", { current: "page" }, { timeout: 5000 });
+    : await within(panel).findByRole(
+        "link",
+        { current: "page" },
+        { timeout: 5000 },
+      );
   const row = link.closest("li")!;
   const menu = row.querySelector("details")!;
   const summary = menu.querySelector("summary")!;
@@ -143,6 +149,7 @@ async function actionButton(name: string, title?: string) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(foldersApi.list).mockResolvedValue({ items: [] });
   vi.mocked(documentsApi.listDocuments).mockResolvedValue({
     items: [documentFixture],
     total: 1,

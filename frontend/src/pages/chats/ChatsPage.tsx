@@ -310,7 +310,7 @@ function ChatDetails({
     blocked: boolean;
   }>({ value: null, blocked: false });
   const scopeBlocked =
-    scope?.type === "documents" &&
+    (scope?.type === "documents" || scope?.type === "folders") &&
     (scopeReview.value !== scope || scopeReview.blocked);
   const reviewScope = useCallback(
     (value: ChatScope | null, blocked: boolean) => {

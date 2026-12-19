@@ -1,3 +1,4 @@
+import { buildFolderTree } from "../../folders/folder-tree";
 import {
   useEffect,
   useId,
@@ -10,13 +11,13 @@ import { documentsApi } from "../../api/documents";
 import { ApiRequestError, getApiErrorMessage } from "../../api/errors";
 import { Icon } from "../../components/Icon";
 import { useDocumentList } from "../../hooks/useDocumentList";
-import type { components } from "../../types/api.gen";
+import type { MessageScope } from "../../types/api-v1";
+import { foldersApi } from "../../api/folders";
+import { useScopedResource } from "../workspaces/useScopedResource";
 import "./chat-scope.css";
 
 // null существует только в UI и означает отсутствие выбора. В API его не отправляем.
-export type ChatScope =
-  | components["schemas"]["WorkspaceScope"]
-  | components["schemas"]["DocumentsScope"];
+export type ChatScope = MessageScope;
 
 interface Props {
   workspaceId: string;
@@ -83,8 +84,30 @@ export function ChatScopeSelector({
   );
 
   const { reload } = list;
+  const [showFolders, setShowFolders] = useState(false);
+  const [folderRevision, setFolderRevision] = useState(0);
+  const folders = useScopedResource(
+    workspaceId,
+    sessionSignal,
+    folderRevision,
+    foldersApi.list,
+    (open && showFolders) || value?.type === "folders",
+  );
+  const folderTree = buildFolderTree(folders.data?.items ?? []);
+  const folderIds = value?.type === "folders" ? value.folder_ids : [];
+  const folderBlocked =
+    value?.type === "folders" &&
+    (folders.loading ||
+      !!folders.failure ||
+      folderIds.some(
+        (id) => !folders.data?.items.some((folder) => folder.id === id),
+      ));
+  useEffect(() => {
+    if (value?.type === "folders")
+      latest.current.onValidationChange?.(value, folderBlocked);
+  }, [value, folderBlocked]);
   const readyDocuments = list.documents.filter(
-    (item) => item.status === "ready" && item.format === "txt",
+    (item) => item.status === "ready",
   );
   const ids = value?.type === "documents" ? value.document_ids : [];
 
@@ -93,7 +116,9 @@ export function ChatScopeSelector({
       ? "Документы не выбраны"
       : value.type === "workspace"
         ? "Все документы пространства"
-        : `Выбрано файлов: ${ids.length}`;
+        : value.type === "folders"
+          ? `Выбрано папок: ${value.folder_ids.length}`
+          : `Выбрано файлов: ${ids.length}`;
 
   useEffect(() => {
     const context: Verification = {
@@ -155,11 +180,7 @@ export function ChatScopeSelector({
                       context.controller.signal,
                     );
 
-                    if (
-                      document.status !== "ready" ||
-                      document.format !== "txt"
-                    )
-                      invalid.add(documentId);
+                    if (document.status !== "ready") invalid.add(documentId);
                   } catch (reason) {
                     if (
                       reason instanceof ApiRequestError &&
@@ -214,7 +235,8 @@ export function ChatScopeSelector({
 
   useEffect(() => {
     if (value?.type === "documents") void active.current?.verify();
-    else latest.current.onValidationChange?.(value, false);
+    else if (value?.type !== "folders")
+      latest.current.onValidationChange?.(value, false);
   }, [scope, value]);
 
   useEffect(() => {
@@ -224,6 +246,7 @@ export function ChatScopeSelector({
   useEffect(() => {
     const refresh = () => {
       if (!document.hidden) {
+        setFolderRevision((v) => v + 1);
         reload();
         void active.current?.verify();
       }
@@ -302,6 +325,18 @@ export function ChatScopeSelector({
         />
       </button>
 
+      {folderBlocked && (
+        <p role={folders.loading ? "status" : "alert"}>
+          {folders.loading
+            ? "Проверяем выбранные папки…"
+            : "Не удалось подтвердить выбранные папки. Проверьте выбор."}{" "}
+          {!folders.loading && (
+            <button onClick={() => setFolderRevision((v) => v + 1)}>
+              Проверить папки снова
+            </button>
+          )}
+        </p>
+      )}
       {/* Предупреждение видно и при закрытом селекторе. Выбор меняется только явно. */}
       {!sessionSignal.aborted &&
         verification?.owner === scope &&
@@ -369,6 +404,81 @@ export function ChatScopeSelector({
 
           <div className="search-scope-divider" role="separator" />
 
+          <button
+            type="button"
+            aria-expanded={showFolders}
+            onClick={() => {
+              setShowFolders((v) => !v);
+              setFolderRevision((v) => v + 1);
+            }}
+          >
+            Выбрать папки
+          </button>
+          {showFolders && (
+            <fieldset>
+              <legend>Папки для вопроса</legend>
+              {folders.failure && (
+                <p role="alert">
+                  Не удалось загрузить папки.{" "}
+                  <button onClick={() => setFolderRevision((v) => v + 1)}>
+                    Повторить
+                  </button>
+                </p>
+              )}
+              {folders.loading && <p role="status">Загружаем папки…</p>}
+              {folders.data?.items.map((folder) => (
+                <label key={folder.id}>
+                  <input
+                    type="checkbox"
+                    checked={folderIds.includes(folder.id)}
+                    disabled={
+                      !folderIds.includes(folder.id) && folderIds.length >= 20
+                    }
+                    onChange={(event) => {
+                      const ids = event.target.checked
+                        ? [...folderIds, folder.id]
+                        : folderIds.filter((id) => id !== folder.id);
+                      onChange(
+                        ids.length
+                          ? {
+                              type: "folders",
+                              folder_ids: ids,
+                              include_subfolders:
+                                value?.type === "folders" &&
+                                value.include_subfolders,
+                            }
+                          : null,
+                      );
+                    }}
+                  />
+                  {folderTree
+                    .path(folder.id)
+                    .map((item) => item.name)
+                    .join(" / ")}
+                </label>
+              ))}
+              {value?.type === "folders" && (
+                <>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={value.include_subfolders}
+                      onChange={(event) =>
+                        onChange({
+                          ...value,
+                          include_subfolders: event.target.checked,
+                        })
+                      }
+                    />
+                    Включить вложенные папки
+                  </label>
+                  <button onClick={() => onChange(null)}>
+                    Сбросить выбор папок
+                  </button>
+                </>
+              )}
+            </fieldset>
+          )}
           <form
             className="chat-scope-search"
             onSubmit={(event) => {

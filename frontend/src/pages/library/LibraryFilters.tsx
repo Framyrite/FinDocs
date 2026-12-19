@@ -19,6 +19,9 @@ function boundary(value: string, nextDay = false) {
 }
 
 export function LibraryFilters({ onChange }: Props) {
+  const [format, setFormat] = useState<
+    NonNullable<DocumentFilters["format"]> | ""
+  >("");
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<
     NonNullable<DocumentFilters["status"]> | ""
@@ -42,6 +45,7 @@ export function LibraryFilters({ onChange }: Props) {
     setError("");
 
     onChange({
+      format: format || undefined,
       q: query.trim() || undefined,
       status: status || undefined,
       created_from: boundary(from),
@@ -52,6 +56,7 @@ export function LibraryFilters({ onChange }: Props) {
   }
 
   function reset() {
+    setFormat("");
     setQuery("");
     setStatus("");
     setFrom("");
@@ -80,6 +85,20 @@ export function LibraryFilters({ onChange }: Props) {
         />
       </label>
 
+      <label>
+        Формат
+        <select
+          value={format}
+          onChange={(event) => setFormat(event.target.value as typeof format)}
+        >
+          <option value="">Все форматы</option>
+          {(["txt", "pdf", "docx"] as const).map((f) => (
+            <option key={f} value={f}>
+              {f.toUpperCase()}
+            </option>
+          ))}
+        </select>
+      </label>
       <label>
         Статус
         <select

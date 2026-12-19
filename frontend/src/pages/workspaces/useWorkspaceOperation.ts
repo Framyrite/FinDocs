@@ -5,7 +5,7 @@ import { ApiRequestError } from "../../api/errors";
 // Смена пространства/роли отменяет запрос; поздний результат не обновляет новый экран.
 export function useWorkspaceOperation(
   signal: AbortSignal,
-  refresh: () => Promise<void>,
+  refresh: (signal: AbortSignal) => Promise<void>,
 ) {
   const active = useRef<AbortController | null>(null);
   const mounted = useRef(false);
@@ -41,15 +41,23 @@ export function useWorkspaceOperation(
     try {
       await operation(controller.signal);
       if (!current()) return false;
-      if (refreshMetadata) await refresh();
+      if (refreshMetadata) await refresh(controller.signal);
       if (!current()) return false;
       setNotice(success);
       return true;
     } catch (error) {
       if (!current()) return false;
       // Обновляем версию, но не повторяем изменение без нового подтверждения.
-      if (error instanceof ApiRequestError && error.code === "version_conflict")
-        await refresh();
+      if (
+        error instanceof ApiRequestError &&
+        error.code === "version_conflict"
+      ) {
+        try {
+          await refresh(controller.signal);
+        } catch {
+          /* Сохраняем исходную ошибку конфликта и запрещаем автоматический повтор. */
+        }
+      }
       if (current()) setFailure(error);
       return false;
     } finally {

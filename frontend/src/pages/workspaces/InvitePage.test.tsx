@@ -1,3 +1,5 @@
+vi.mock("../../api/folders", () => ({ foldersApi: { list: vi.fn() } }));
+import { foldersApi } from "../../api/folders";
 import { StrictMode } from "react";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -60,6 +62,7 @@ function mount(strict = false) {
 }
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(foldersApi.list).mockResolvedValue({ items: [] });
   clearPendingInvitation();
   sessionStorage.clear();
   localStorage.clear();
