@@ -6,7 +6,7 @@ from datetime import date
 from typing import Literal, Protocol
 
 from app.domain.retrieval import RetrievedChunk
-from app.retrieval.lexical import normalize_stems
+from app.retrieval.lexical import normalize_stems, search_text
 
 MAX_SOURCES = 10
 # Horizontal spaces keep facts from consuming the next line or list item.
@@ -100,12 +100,16 @@ def bounded_fragments(
                 )
                 for start in range(0, len(chunk.content), 3500)
             ]
-            windows.sort(
-                key=lambda span: (
-                    -len(terms & set(normalize_stems(chunk.content[span[0] : span[1]]))),
-                    span[0] == span[1],
-                )
-            )
+
+            def window_score(span, chunk=chunk):
+                content = chunk.content[span[0] : span[1]]
+                view = search_text(content, chunk.anchor.kind)
+                stems = set(normalize_stems(content))
+                if view != content:
+                    stems.update(normalize_stems(view))
+                return -len(terms & stems), span[0] == span[1]
+
+            windows.sort(key=window_score)
         start, end = windows[0]
         if start == end:
             continue

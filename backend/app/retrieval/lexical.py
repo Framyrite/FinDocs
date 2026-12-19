@@ -1,6 +1,7 @@
 """Deterministic lexical retrieval over persisted document chunks."""
 
 import re
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Protocol
@@ -60,6 +61,19 @@ STOP_WORDS = frozenset(
         "эти",
     ]
 )
+
+# Stems use five characters. Longer prefixes already match without joining.
+PDF_WORD_BREAK = re.compile(
+    r"(?<!\w)([A-Za-zА-Яа-яЁё][a-zа-яё]{0,3})[-\u00ad\u2010][ \t]*\r?\n[ \t]*(?=[a-zа-яё])"
+)
+
+
+def search_text(text: str, kind: str) -> str:
+    """Build a transient PDF search view without changing stored evidence."""
+    if kind != "pdf" or "\n" not in text:
+        return text
+    return PDF_WORD_BREAK.sub(r"\1", text)
+
 
 WORD_PATTERN = re.compile(r"[^\W_]+", re.UNICODE)
 
@@ -121,19 +135,26 @@ class LexicalMatch:
     acronym_hits: int
 
 
-def rank_texts(question: str, texts: Iterable[str]) -> list[LexicalMatch]:
+def rank_texts(
+    question: str, texts: Iterable[str], *, kinds: Iterable[str] | None = None
+) -> list[LexicalMatch]:
     """Apply the same guarded lexical ranking to any scoped chunk collection."""
     acronyms = _latin_acronyms(question)
     question_stems = (set(normalize_stems(question)) - QUERY_FILLER_STEMS) | acronyms
     if not question_stems:
         return []
     texts = list(texts)
+    views = (
+        [search_text(text, kind) for text, kind in zip(texts, kinds, strict=True)]
+        if kinds is not None
+        else texts
+    )
     named_terms = {
         word.casefold()
         for word in WORD_PATTERN.findall(question)
         if len(word) >= 3 and word.isascii() and word.isalpha() and word.istitle()
     }
-    for content in texts:
+    for content in views:
         if not named_terms:
             break
         lowered = content.casefold()
@@ -142,18 +163,24 @@ def rank_texts(question: str, texts: Iterable[str]) -> list[LexicalMatch]:
     compound = _is_compound(question)
     strict: list[LexicalMatch] = []
     fallback: list[LexicalMatch] = []
-    for index, content in enumerate(texts):
+    for index, (content, view) in enumerate(zip(texts, views, strict=True)):
         terms = normalize_stems(content)
         for acronym in _latin_acronyms(content):
             if acronym not in terms:
                 terms.append(acronym)
+        if view != content:
+            # Keep genuine hyphenated components and count shared stems only once.
+            terms = list((Counter(terms) | Counter(normalize_stems(view))).elements())
         matched = question_stems & set(terms)
         if not matched:
             continue
         coverage = len(matched) / len(question_stems)
         acronym_hits = len(acronyms & matched)
         result = LexicalMatch(
-            index, coverage, sum(term in question_stems for term in terms), acronym_hits
+            index,
+            coverage,
+            sum(term in question_stems for term in terms),
+            acronym_hits,
         )
         if coverage >= MIN_COVERAGE:
             strict.append(result)

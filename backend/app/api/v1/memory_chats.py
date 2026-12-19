@@ -172,7 +172,11 @@ class MemoryChats:
             ((document, chunk) for document in documents for chunk in document.result.chunks),
             key=lambda item: (item[0].id, item[1].position),
         )
-        matches = rank_texts(question, (chunk.content for _, chunk in chunks))
+        matches = rank_texts(
+            question,
+            (chunk.content for _, chunk in chunks),
+            kinds=(doc.result.blocks[chunk.block_position].anchor.kind for doc, chunk in chunks),
+        )
         return tuple(
             ContextFragment(
                 f"F{rank}",

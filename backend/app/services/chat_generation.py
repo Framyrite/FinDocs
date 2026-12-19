@@ -160,7 +160,11 @@ async def ask_question(
         chunks = sorted(chunks, key=lambda row: (row.document_id, row.position))
         ranked = [
             replace(chunks[match.index], score=match.coverage)
-            for match in rank_texts(query, (chunk.content for chunk in chunks))
+            for match in rank_texts(
+                query,
+                (chunk.content for chunk in chunks),
+                kinds=(chunk.anchor.kind for chunk in chunks),
+            )
         ]
         if not ranked:
             searched = history_dependencies(history, (), used_for_search=expanded)
