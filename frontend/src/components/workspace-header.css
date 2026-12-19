@@ -56,3 +56,10 @@
   font-size: 11px;
   color: #527b91;
 }
+
+@media (max-width: 700px) {
+  .workspace-header .main-nav {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+}

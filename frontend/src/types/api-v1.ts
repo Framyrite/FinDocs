@@ -94,3 +94,17 @@ export type PasswordChangeRequest = Schemas["PasswordChangeRequest"];
 export type PasswordConfirm = Schemas["PasswordConfirm"];
 export type SessionList =
   operations["listSessions"]["responses"][200]["content"]["application/json"];
+
+// Участники и приглашения Beta; DTO задаются контрактом.
+export type Member = Schemas["Member"];
+export type MemberPatch = Schemas["MemberPatch"];
+export type MemberList =
+  operations["listMembers"]["responses"][200]["content"]["application/json"];
+export type Invitation = Schemas["Invitation"];
+export type InvitationCreate = Schemas["InvitationCreate"];
+export type InvitationCreated = Schemas["InvitationCreated"];
+export type InvitationPreview = Schemas["InvitationPreview"];
+export type InvitationList =
+  operations["listInvitations"]["responses"][200]["content"]["application/json"];
+export type InvitationTokenRequest =
+  components["requestBodies"]["InvitationToken"]["content"]["application/json"];

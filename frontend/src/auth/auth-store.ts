@@ -1,3 +1,4 @@
+import { clearPendingInvitation } from "../workspaces/pending-invitation";
 import { accountApi } from "../api/account";
 import { authApi } from "../api/auth";
 import { USE_MOCK } from "../api/config";
@@ -87,6 +88,8 @@ export function createAuthStore() {
         ? `${session.user.id}:${session.personal_workspace_id}`
         : null;
 
+      if (confirmedIdentity !== null && identity !== confirmedIdentity)
+        clearPendingInvitation();
       if (identity !== confirmedIdentity || identityController.signal.aborted) {
         identityController.abort();
         identityController = new AbortController();

@@ -1,4 +1,4 @@
-import { Navigate, Outlet, useParams } from "react-router-dom";
+import { Navigate, Outlet, useLocation, useParams } from "react-router-dom";
 import { useAuth } from "../auth/auth-context";
 import { getPersonalLibraryPath } from "../auth/auth-navigation";
 import { useWorkspace } from "../hooks/useWorkspace";
@@ -20,11 +20,13 @@ export function RequireWorkspace() {
 function WorkspaceScope({ workspaceId }: { workspaceId: string }) {
   const { sessionSignal } = useAuth();
   const view = useWorkspace(workspaceId, sessionSignal);
+  const location = useLocation();
+  const settings = location.pathname === `/w/${workspaceId}/settings`;
   if (view.fallbackId)
     return <Navigate to={getPersonalLibraryPath(view.fallbackId)} replace />;
   return (
     <WorkspaceContext value={view}>
-      {view.canRead && view.contentSignal ? (
+      {(view.canRead || (settings && view.workspace)) && view.contentSignal ? (
         <Outlet key={view.contentVersion} />
       ) : (
         <div className="app-shell">
@@ -51,6 +53,9 @@ function WorkspaceScope({ workspaceId }: { workspaceId: string }) {
                     : view.error ||
                       "Выберите доступное пространство или повторите загрузку."}
                 </p>
+                {view.workspace?.status === "pending_deletion" && (
+                  <Navigate to={`/w/${workspaceId}/settings`} replace />
+                )}
                 <button
                   type="button"
                   className="upload-cancel-button"

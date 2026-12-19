@@ -18,7 +18,7 @@ export function WorkspaceHeader({
 }: {
   workspaceId: string;
   sessionSignal: AbortSignal;
-  tab: "library" | "chats" | "account";
+  tab: "library" | "chats" | "account" | "workspaces";
   canRead: boolean;
   canWrite: boolean;
 }) {
@@ -80,6 +80,13 @@ export function WorkspaceHeader({
           to={`/w/${encodeURIComponent(workspaceId)}/chats`}
         >
           <Icon name="message-dots" size={18} /> Чаты
+        </Link>
+        <Link
+          to={`/w/${encodeURIComponent(workspaceId)}/settings`}
+          className={`nav-tab ${tab === "workspaces" ? "nav-tab--active" : ""}`}
+          aria-current={tab === "workspaces" ? "page" : undefined}
+        >
+          Пространство
         </Link>
         <Link
           to="/account"

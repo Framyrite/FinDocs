@@ -503,10 +503,12 @@ it("Beta pending_deletion показывает срок, но не открыв�
   mount(teamLibrary);
   expect(
     await screen.findByRole("heading", {
-      name: "Пространство ожидает удаления",
+      name: "Настройки пространства",
     }),
   ).toBeInTheDocument();
-  expect(screen.getByRole("alert")).toHaveTextContent("Удаление запланировано");
+  expect(screen.getByText(/Содержимое недоступно/)).toHaveTextContent(
+    "Удаление запланировано",
+  );
   expect(documentsApi.listDocuments).not.toHaveBeenCalled();
   expect(chatsApi.listChats).not.toHaveBeenCalled();
 });

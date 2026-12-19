@@ -1,11 +1,17 @@
 // Возвращаем пользователя только на известные приватные маршруты.
 // UUID соответствует форме из OpenAPI; query и fragment здесь не сохраняются.
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
-const PRIVATE_PATH = new RegExp(`^/w/${UUID}/(?:library|chats(?:/${UUID})?)$`);
+const PRIVATE_PATH = new RegExp(
+  `^/w/${UUID}/(?:library|settings|chats(?:/${UUID})?)$`,
+);
 
 function isPrivatePath(path: string): boolean {
   return (
-    path === path.trim() && (path === "/account" || PRIVATE_PATH.test(path))
+    path === path.trim() &&
+    (path === "/invite" ||
+      path === "/account" ||
+      path === "/workspaces/new" ||
+      PRIVATE_PATH.test(path))
   );
 }
 

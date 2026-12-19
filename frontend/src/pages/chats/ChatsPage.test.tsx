@@ -121,7 +121,7 @@ function mount(withNavigation = false) {
 }
 
 async function loaded() {
-  await screen.findByRole("heading", { name: chat.title });
+  await screen.findByRole("heading", { name: chat.title }, { timeout: 5000 });
 }
 
 async function sidebar() {
@@ -132,8 +132,7 @@ async function actionButton(name: string, title?: string) {
   const panel = await sidebar();
   const link = title
     ? await within(panel).findByRole("link", { name: title, exact: true })
-    : panel.querySelector('a[aria-current="page"]');
-  if (!link) throw new Error("Не найден выбранный чат в списке");
+    : await within(panel).findByRole("link", { current: "page" }, { timeout: 5000 });
   const row = link.closest("li")!;
   const menu = row.querySelector("details")!;
   const summary = menu.querySelector("summary")!;

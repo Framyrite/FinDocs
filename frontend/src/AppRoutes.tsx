@@ -1,3 +1,6 @@
+import { InvitePage } from "./pages/workspaces/InvitePage";
+import { CreateWorkspacePage } from "./pages/workspaces/CreateWorkspacePage";
+import { WorkspaceSettingsPage } from "./pages/workspaces/WorkspaceSettingsPage";
 import { AccountPage } from "./pages/account/AccountPage";
 import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
 import { RequireAuth } from "./auth/AuthGuards";
@@ -39,10 +42,13 @@ export function AppRoutes() {
       <Route path="/register" element={<AuthPage mode="register" />} />
       <Route path="/set-password" element={<SetPasswordPage />} />
 
+      <Route path="/invite" element={<InvitePage />} />
       <Route path="/account" element={<AccountPage />} />
       <Route element={<RequireAuth />}>
+        <Route path="/workspaces/new" element={<CreateWorkspacePage />} />
         <Route path="/w/:workspaceId" element={<RequireWorkspace />}>
           <Route path="library" element={<LibraryPage />} />
+          <Route path="settings" element={<WorkspaceSettingsPage />} />
           <Route path="chats" element={<ChatsPage />} />
           <Route path="chats/:chatId" element={<ChatsPage />} />
         </Route>

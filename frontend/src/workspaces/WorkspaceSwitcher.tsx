@@ -1,5 +1,5 @@
 import { useContext, useId } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { WorkspaceContext } from "./workspace-context";
 import { getPersonalLibraryPath } from "../auth/auth-navigation";
 
@@ -56,6 +56,7 @@ export function WorkspaceSwitcher() {
           </optgroup>
         ))}
       </select>
+      <Link to="/workspaces/new">Создать пространство</Link>
       {selected && (
         <span className="workspace-role">
           {roles[selected.my_role]} · Участников: {selected.member_count}
