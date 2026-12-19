@@ -4,6 +4,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
+from itertools import groupby
 from typing import Protocol
 
 from app.documents.models import Document, DocumentStatus
@@ -75,6 +76,12 @@ def search_text(text: str, kind: str) -> str:
     return PDF_WORD_BREAK.sub(r"\1", text)
 
 
+# Longer joins are used only for the PDF tie-breaker, not retrieval coverage.
+PDF_LONG_WORD_BREAK = re.compile(
+    r"(?<!\w)([A-Za-zА-Яа-яЁё][a-zа-яё]*)[-\u00ad\u2010][ \t]*\r?\n[ \t]*(?=[a-zа-яё])"
+)
+
+
 WORD_PATTERN = re.compile(r"[^\W_]+", re.UNICODE)
 
 
@@ -144,10 +151,21 @@ def rank_texts(
     if not question_stems:
         return []
     texts = list(texts)
+    formats = list(kinds) if kinds is not None else []
     views = (
-        [search_text(text, kind) for text, kind in zip(texts, kinds, strict=True)]
+        [search_text(text, kind) for text, kind in zip(texts, formats, strict=True)]
         if kinds is not None
         else texts
+    )
+    long_query = (
+        {
+            word[:length]
+            for word in WORD_PATTERN.findall(question.lower().replace("ё", "е"))
+            if word[:5] in question_stems
+            for length in range(7, min(len(word), 12) + 1)
+        }
+        if "pdf" in formats
+        else set()
     )
     named_terms = {
         word.casefold()
@@ -205,7 +223,33 @@ def rank_texts(
     candidates.sort(
         key=lambda item: (-item.acronym_hits, -item.coverage, -item.match_count, item.index)
     )
-    return candidates[:TOP_K]
+    if not long_query:
+        return candidates[:TOP_K]
+
+    def precision(item):
+        # Reward progressively longer common prefixes without changing eligibility.
+        joined = PDF_LONG_WORD_BREAK.sub(r"\1", texts[item.index]).lower().replace("ё", "е")
+        hits = {
+            word[:length]
+            for word in WORD_PATTERN.findall(joined)
+            if word[:5] in question_stems
+            for length in range(7, min(len(word), 12) + 1)
+        }
+        return len(long_query & hits)
+
+    # Stable sorting preserves frequency and input order for equal precision.
+    # Only swap PDF slots, so a PDF cannot displace another format.
+    reordered = []
+    for _, tied in groupby(candidates, key=lambda item: (item.acronym_hits, item.coverage)):
+        group = list(tied)
+        pdf = [item for item in group if formats[item.index] == "pdf"]
+        if len(pdf) > 1:
+            pdf.sort(key=precision, reverse=True)
+        ordered = iter(pdf)
+        reordered.extend(next(ordered) if formats[item.index] == "pdf" else item for item in group)
+        if len(reordered) >= TOP_K:
+            break
+    return reordered[:TOP_K]
 
 
 class LexicalRetriever:
