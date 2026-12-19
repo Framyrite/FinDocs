@@ -4,6 +4,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from http_peer import isolated_test_peer
 from sqlalchemy import text
 
 from app.alpha_dev import create_memory_app
@@ -68,7 +69,11 @@ def test_postgres_reset_token_validation_precedes_password(tmp_path):
     admin = PgAuth(UnitOfWorkFactory(engine, engine), settings)
     email = f"reset-{uuid4()}@example.test"
     try:
-        with TestClient(create_postgres_app(settings), base_url="https://testserver") as client:
+        with TestClient(
+            create_postgres_app(settings),
+            base_url="https://testserver",
+            client=isolated_test_peer(),
+        ) as client:
             registration = client.post(
                 "/api/v1/auth/register",
                 headers=ORIGIN,

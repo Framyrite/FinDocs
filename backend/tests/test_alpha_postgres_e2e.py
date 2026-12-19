@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 import pytest
 import yaml
 from fastapi.testclient import TestClient
+from http_peer import isolated_test_peer
 from jsonschema import Draft202012Validator
 from referencing import Registry
 from referencing.jsonschema import DRAFT202012
@@ -45,11 +46,6 @@ WORKER_DSN = os.getenv("FINDOCS_TEST_WORKER_DATABASE_URL")
 pytestmark = pytest.mark.skipif(
     not APP_DSN or not WORKER_DSN, reason="PostgreSQL test DSNs required"
 )
-
-
-def isolated_test_peer():
-    value = uuid4().int
-    return (f"10.{value % 256}.{(value // 256) % 256}.1", 55000)
 
 
 def assert_contract_response(response, method, path):
