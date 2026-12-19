@@ -44,6 +44,8 @@ def _publish_txt(
     raw_text: str,
     *,
     folder_id=None,
+    vectors=None,
+    epoch=None,
 ) -> tuple:
     now = datetime.now(UTC)
     orig_key = BlobKey(ctx.workspace_id, doc_id, "original")
@@ -134,16 +136,29 @@ def _publish_txt(
         payload={"mode": "initial"},
     )
     with uow_factory.begin_service() as uow:
-        uow.processing.publish_run(
+        options = {}
+        publisher = uow.processing
+        if vectors is not None:
+            from app.domain.embeddings import PublishGuard
+
+            version = uow.conn.scalar(
+                text("SELECT version FROM findocs.documents WHERE id=:doc"), {"doc": doc_id}
+            )
+            publisher = uow.embeddings
+            if epoch is None:
+                epoch = publisher.profiles().epoch
+            options["guard"] = PublishGuard(epoch, version, None)
+        publisher.publish_run(
             uow,
             lease,
             ProcessingRunResult(
                 run_id=run_id,
                 result=res,
                 extracted_text_blob=ext_info,
-                embeddings={},
+                embeddings=vectors or {},
                 stats={},
             ),
+            **options,
         )
         uow.commit()
     return run_id

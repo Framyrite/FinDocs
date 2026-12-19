@@ -185,6 +185,25 @@ jobs:
           psql -v ON_ERROR_STOP=1 -d findocs -c "ALTER ROLE findocs_app WITH PASSWORD 'findocs_app_dev'; ALTER ROLE findocs_worker WITH PASSWORD 'findocs_worker_dev';"
           python -m pytest tests/test_auth_repositories.py tests/test_workspace_repository.py tests/test_auth_reset_session_regressions.py tests/test_a2_storage.py tests/test_a3_jobs_gc.py tests/test_a5_chats_scope.py tests/test_postgres_transactions.py tests/test_alpha_postgres_e2e.py tests/test_alpha_workspace_security.py tests/test_retention_postgres.py -v --strict-markers
 
+      - name: Check Gamma storage in a disposable database
+        working-directory: backend
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGUSER: postgres
+          PGPASSWORD: sqlcheck
+          PYTHONPATH: .
+          FINDOCS_A8_DISPOSABLE: "1"
+          FINDOCS_DATABASE_URL: postgresql+psycopg://findocs_migrator:findocs_migrator_dev@127.0.0.1:5432/findocs_a8
+          FINDOCS_REQUIRE_DB_TESTS: "1"
+          FINDOCS_TEST_APP_DATABASE_URL: postgresql+psycopg://findocs_app:findocs_app_dev@127.0.0.1:5432/findocs_a8
+          FINDOCS_TEST_WORKER_DATABASE_URL: postgresql+psycopg://findocs_worker:findocs_worker_dev@127.0.0.1:5432/findocs_a8
+        run: |
+          psql -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE findocs_a8"
+          psql -v ON_ERROR_STOP=1 -d findocs_a8 -f ../database/00_bootstrap.sql
+          alembic upgrade head
+          python -m pytest -q tests/test_a8_embeddings.py
+
       - name: Check all Beta operations on the PostgreSQL app
         working-directory: backend
         env:
