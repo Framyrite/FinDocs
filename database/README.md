@@ -67,7 +67,7 @@ Bootstrap выполняется администратором PostgreSQL.
 
 Базовые миграции приложения выполняются через Alembic.
 
-SQL-файл 0004_embeddings.sql пока относится к целевой схеме Gamma.
+Ревизия 0013 применяет 0004_embeddings.sql и затем 0013_gamma_registry.sql.
 
 ## Локальный PostgreSQL
 
@@ -156,6 +156,7 @@ Beta:
 - 0010_beta_alpha_merge.
 - 0011_workspace_safety.
 - 0012_workspace_purge_attempts.
+- 0013_gamma_embeddings.
 
 Ревизия 0010_beta_alpha_merge объединяет обе ветки без переписывания их истории.
 
@@ -165,7 +166,7 @@ Beta:
 
 Последняя известная ревизия на 19.12.2026:
 
-0012_workspace_purge_attempts
+0013_gamma_embeddings
 
 Актуальный граф определяется файлами Alembic.
 
@@ -310,13 +311,15 @@ https://github.com/Framyrite/FinDocs/actions
 
 ## Embeddings
 
-SQL-файл 0004_embeddings.sql описывает целевую модель хранения embeddings.
+Ревизия 0013 требует расширения vector из 00_bootstrap.sql. Реестр изначально пуст.
+До подключения worker M13 не запускайте `start_build`. С этого момента для публикации
+потребуются векторы всех обязательных профилей.
 
-Он проверяется SQL-скриптом, но не является текущей ревизией приложения.
-
-Наличие pgvector не означает работающий vector retrieval.
-
-Интеграция embeddings, FTS и hybrid retrieval относится к Gamma.
+Переходы выполняет findocs_worker через `transition_model` при READ COMMITTED.
+Публикация блокирует реестр FOR SHARE перед документом и задачей. Активация
+берёт FOR UPDATE и отдельным запросом проверяет покрытие всех актуальных run.
+Откат до 0012 отменяет незавершённые задания embed_backfill и удаляет профили
+и векторы. Для повторного включения потребуется заново построить индекс.
 
 Окончательные решения принимаются по результатам экспериментов.
 

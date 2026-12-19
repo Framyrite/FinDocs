@@ -5,6 +5,10 @@
 Репозиторий: Framyrite/FinDocs.
 Основная ветка: main.
 
+### Gamma A8 · 19.12.2026
+
+В ветке `feat/mvp2-gamma-storage` ревизия [0013_gamma_embeddings](../../backend/alembic/versions/0013_gamma_embeddings.py) добавляет профили, векторы, реестр и проверку покрытия. В main последняя ревизия 0012.
+
 ## 1. Назначение
 
 Документ содержит технический контекст базы данных:

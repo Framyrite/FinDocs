@@ -287,11 +287,25 @@ python -m alembic heads
 
 Последняя известная ревизия на 19.12.2026:
 
-0012_workspace_purge_attempts
+0013_gamma_embeddings
 
 Актуальное состояние определяется историей Alembic.
 
-SQL-эталон database/0004_embeddings.sql не является текущей ревизией приложения.
+Ревизия 0013 применяет SQL-эталон 0004_embeddings и расширяет его реестром Gamma.
+
+### Интеграция A8 с M13
+
+[Контракты](app/domain/embeddings.py) доступны через `uow.embeddings`.
+В коротком сервисном UoW получите `profiles()`, версию документа и активный run.
+Закройте UoW до инференса. В новом UoW вызовите `publish_run` с `PublishGuard`
+и матрицей `embeddings[model_id][i]` в порядке чанков. При `RegistryChanged`
+откатите UoW, перечитайте профили и рассчитайте недостающие векторы.
+Для `embed_backfill` разделяйте `missing_chunks` и `write_backfill` так же.
+Поиск `fts` и `vector` выполняйте в пользовательском UoW с актуальным scope.
+
+До подключения M13 оставьте реестр пустым. Для интеграционного сценария
+`tests/test_a8_embeddings.py` задавайте `FINDOCS_A8_DISPOSABLE=1` только
+на отдельной одноразовой БД. Тест меняет глобальную активную модель.
 
 ### Обновление существующей БД
 
