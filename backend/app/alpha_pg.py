@@ -52,7 +52,7 @@ from app.services.errors import ServiceError
 from app.services.workspace_access import require_workspace
 
 logger = logging.getLogger("uvicorn.error.findocs")
-REVISION = "0012_workspace_purge_attempts"
+REVISION = "0013_gamma_embeddings"
 
 
 def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
