@@ -21,6 +21,7 @@ from app.repositories.folders import PgFolderRepository
 from app.repositories.gc import PgAuditRepository, PgDeletionJournalRepository
 from app.repositories.invitations import PgInvitationRepository
 from app.repositories.jobs import PgJobRepository
+from app.repositories.monitoring import PgMonitoring
 from app.repositories.preview import PgPreviewRepository
 from app.repositories.processing import PgProcessingRepository
 from app.repositories.scope import PgScopeResolver
@@ -44,6 +45,7 @@ class UnitOfWork:
         self.preview = PgPreviewRepository(conn, self.documents)
         self.embeddings = PgEmbeddingRepository(conn)
         self.processing = PgProcessingRepository(conn)
+        self.monitoring = PgMonitoring(conn)
         self.jobs = PgJobRepository(conn, worker_engine=worker_engine)
         self.audit = PgAuditRepository(conn)
         self.deletions = PgDeletionJournalRepository(conn)
