@@ -24,6 +24,7 @@ from app.repositories.jobs import PgJobRepository
 from app.repositories.monitoring import PgMonitoring
 from app.repositories.preview import PgPreviewRepository
 from app.repositories.processing import PgProcessingRepository
+from app.repositories.recovery import PgRecovery
 from app.repositories.scope import PgScopeResolver
 from app.repositories.workspaces import PgWorkspaceRepository
 
@@ -91,6 +92,7 @@ class UnitOfWorkFactory:
             raise RuntimeError("worker_engine is not configured")
         with self._worker_engine.connect() as conn:
             uow = UnitOfWork(conn, worker_engine=self._worker_engine)
+            uow.recovery = PgRecovery(conn, self._worker_engine)
             try:
                 yield uow
                 if not uow._committed:

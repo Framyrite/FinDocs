@@ -3,8 +3,6 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -14,6 +12,7 @@ from sqlalchemy.exc import DBAPIError
 
 from app.domain.blobs import BlobKey, BlobStorage
 from app.repositories.errors import translate_db_error
+from app.repositories.recovery_journal import JournalMixin
 
 _ORIG_RE = re.compile(r"^ws/([0-9a-f-]{36})/doc/([0-9a-f-]{36})/original$")
 _EXT_RE = re.compile(
@@ -144,53 +143,9 @@ class PgAuditRepository:
             translate_db_error(exc)
 
 
-@dataclass(frozen=True)
-class DeletionJournalEntry:
-    id: int
-    entity_type: str
-    entity_id: UUID
-    workspace_id: UUID | None
-    action: str
-    occurred_at: datetime
+class PgDeletionJournalRepository(JournalMixin):
+    """Existing UoW entry point, now sharing the receipt-verified export path."""
 
-
-class PgDeletionJournalRepository:
     def __init__(self, conn: Connection) -> None:
-        self._conn = conn
-
-    def list_unexported(self, limit: int = 100) -> tuple[DeletionJournalEntry, ...]:
-        rows = self._conn.execute(
-            text(
-                """
-                SELECT id, entity_type, entity_id, workspace_id, action, occurred_at
-                FROM findocs.deletion_journal
-                WHERE exported_at IS NULL
-                ORDER BY id ASC
-                LIMIT :limit
-                """
-            ),
-            {"limit": limit},
-        ).all()
-        return tuple(
-            DeletionJournalEntry(
-                id=r.id,
-                entity_type=r.entity_type,
-                entity_id=r.entity_id,
-                workspace_id=r.workspace_id,
-                action=r.action,
-                occurred_at=r.occurred_at,
-            )
-            for r in rows
-        )
-
-    def mark_exported(self, entry_ids: list[int]) -> int:
-        if not entry_ids:
-            return 0
-        res = self._conn.execute(
-            text(
-                "UPDATE findocs.deletion_journal SET exported_at = :now "
-                "WHERE id = ANY(:ids) AND exported_at IS NULL"
-            ),
-            {"now": datetime.now(UTC), "ids": entry_ids},
-        )
-        return int(res.rowcount or 0)
+        self.conn = conn
+        self.engine = conn.engine
