@@ -1,4 +1,3 @@
-
 # FinDocs — Agent Instructions
 
 ## 1. Назначение
