@@ -47,31 +47,14 @@ def _seed_user(factory: UnitOfWorkFactory):
     ws_id = uuid4()
     email = f"tx_{uid.hex[:10]}@example.com"
     with factory.begin_service() as uow:
-        uow.conn.execute(
-            text(
-                "INSERT INTO findocs.users (id, email, password_hash, display_name) "
-                "VALUES (:id, :email, 'hash', 'User')"
-            ),
-            {"id": uid, "email": email},
-        )
-        uow.conn.execute(
-            text(
-                "INSERT INTO findocs.workspaces "
-                "(id, name, kind, personal_owner_id, created_by) "
-                "VALUES (:ws, 'Personal', 'personal', :uid, :uid)"
-            ),
-            {"ws": ws_id, "uid": uid},
-        )
-        uow.conn.execute(
-            text("INSERT INTO findocs.workspace_usage (workspace_id) VALUES (:ws)"),
-            {"ws": ws_id},
-        )
-        uow.conn.execute(
-            text(
-                "INSERT INTO findocs.workspace_members (workspace_id, user_id, role, added_by) "
-                "VALUES (:ws, :uid, 'owner', :uid)"
-            ),
-            {"ws": ws_id, "uid": uid},
+        uow.users.create_with_personal_workspace(
+            user_id=uid,
+            workspace_id=ws_id,
+            email=email,
+            password_hash="hash",
+            recovery_code_hash=uuid4().bytes + uuid4().bytes,
+            display_name="User",
+            workspace_name="Personal",
         )
         uow.commit()
     return uid, ws_id

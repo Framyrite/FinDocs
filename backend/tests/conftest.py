@@ -1,6 +1,7 @@
 import os
 
 import pytest
+from account_isolation import isolated_accounts
 from queue_isolation import isolate_existing_jobs
 
 from app.repositories.db import create_db_engine
@@ -19,3 +20,13 @@ def isolated_worker_queue():
             yield
     finally:
         engine.dispose()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def release_test_accounts():
+    dsn = os.getenv("FINDOCS_TEST_APP_DATABASE_URL")
+    if not dsn:
+        yield
+        return
+    with isolated_accounts(dsn):
+        yield
