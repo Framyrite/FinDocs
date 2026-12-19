@@ -82,6 +82,11 @@ PDF_LONG_WORD_BREAK = re.compile(
 )
 
 
+QUERY_SOURCE_PHRASES = re.compile(
+    r"\b(?:упомина(?:ется|ются)\s+в|согласно)\s+(?:статье|тексте|тексту|документе|документу|отч[её]те|отч[её]ту)(?!\s*(?:№\s*)?\d)\b",
+    re.IGNORECASE,
+)
+
 WORD_PATTERN = re.compile(r"[^\W_]+", re.UNICODE)
 
 
@@ -145,12 +150,26 @@ class LexicalMatch:
 def rank_texts(
     question: str, texts: Iterable[str], *, kinds: Iterable[str] | None = None
 ) -> list[LexicalMatch]:
-    """Apply the same guarded lexical ranking to any scoped chunk collection."""
+    """Apply guarded lexical ranking, expanding grammar only after a refusal."""
+    texts = list(texts)
+    formats = list(kinds) if kinds is not None else None
+    expanded = QUERY_SOURCE_PHRASES.sub(" ", question)
+    expanded = re.sub(r"\bв\s+какие\s+(годы)\b", r"в \1", expanded, flags=re.IGNORECASE)
+    if not _is_compound(question):
+        expanded = re.sub(r"\b(?:какая|какие|сколько)\b", " ", expanded, flags=re.IGNORECASE)
+    if not (set(normalize_stems(expanded)) - QUERY_FILLER_STEMS) and not _latin_acronyms(question):
+        return []
+    original = _rank_texts(question, texts, formats)
+    if original or expanded == question:
+        return original
+    return _rank_texts(expanded, texts, formats, guard_question=question)
+
+
+def _rank_texts(question, texts, kinds, *, guard_question=None):
     acronyms = _latin_acronyms(question)
     question_stems = (set(normalize_stems(question)) - QUERY_FILLER_STEMS) | acronyms
     if not question_stems:
         return []
-    texts = list(texts)
     formats = list(kinds) if kinds is not None else []
     views = (
         [search_text(text, kind) for text, kind in zip(texts, formats, strict=True)]
@@ -178,10 +197,26 @@ def rank_texts(
         lowered = content.casefold()
         named_terms = {word for word in named_terms if word not in lowered}
     named_term_missing = bool(named_terms)
-    compound = _is_compound(question)
+    guard_words = WORD_PATTERN.findall(guard_question or "")
+    required_names = {
+        w.casefold()
+        for w in guard_words
+        if len(w) >= 3 and w.isascii() and w.isalpha() and w.istitle()
+    }
+    required_numbers = {w for w in guard_words if w.isdecimal()}
+    required_acronyms = _latin_acronyms(guard_question or "")
+    compound = _is_compound(guard_question or question)
     strict: list[LexicalMatch] = []
     fallback: list[LexicalMatch] = []
     for index, (content, view) in enumerate(zip(texts, views, strict=True)):
+        if guard_question is not None:
+            words = {w.casefold() for w in WORD_PATTERN.findall(view)}
+            if not (
+                required_names <= words
+                and required_numbers <= words
+                and required_acronyms <= _latin_acronyms(view)
+            ):
+                continue
         terms = normalize_stems(content)
         for acronym in _latin_acronyms(content):
             if acronym not in terms:
@@ -223,7 +258,8 @@ def rank_texts(
     candidates.sort(
         key=lambda item: (-item.acronym_hits, -item.coverage, -item.match_count, item.index)
     )
-    if not long_query:
+    query_numbers = set(re.findall(r"(?<!\w)\d+(?!\w)", question))
+    if "pdf" not in formats or (not long_query and not query_numbers):
         return candidates[:TOP_K]
 
     def precision(item):
@@ -235,7 +271,8 @@ def rank_texts(
             if word[:5] in question_stems
             for length in range(7, min(len(word), 12) + 1)
         }
-        return len(long_query & hits)
+        numbers = set(re.findall(r"(?<!\w)\d+(?!\w)", texts[item.index]))
+        return (len(query_numbers & numbers), len(long_query & hits))
 
     # Stable sorting preserves frequency and input order for equal precision.
     # Only swap PDF slots, so a PDF cannot displace another format.
