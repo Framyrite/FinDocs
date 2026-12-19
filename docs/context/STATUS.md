@@ -435,11 +435,12 @@ insufficient_info до вызова LLM.
 
 ### BUG-003 — критическая уязвимость Vite
 
-Статус: исправление не подтверждено.
+В [PR #36](https://github.com/Framyrite/FinDocs/pull/36) минимальная версия Vite поднята до 8.3.7, в lock-файле закреплена 8.3.8. Проверка npm audit после чистой установки прошла. В main исправление ожидает интеграции.
+
 Подсистема: frontend / dependencies / CI.
 Ответственный: требует согласования.
 
-В frontend/package-lock.json зафиксирован Vite 8.3.5.
+В main на 8fb4f22 в frontend/package-lock.json был зафиксирован Vite 8.3.5.
 
 Frontend CI завершился ошибкой на этапе npm audit
 из-за критической уязвимости Vite.
