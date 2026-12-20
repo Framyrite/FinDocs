@@ -201,6 +201,24 @@ it.each(["already_member", "member_limit_reached"])(
     ).toBeDisabled();
   },
 );
+it("429 при проверке приглашения оставляет одну кнопку повтора", async () => {
+  vi.mocked(invitationsApi.lookupInvitation).mockRejectedValueOnce(
+    new ApiRequestError(429, "too many", undefined, {
+      code: "too_many_requests",
+    }),
+  );
+  const { user } = mount();
+  await screen.findByRole("alert");
+  const retry = screen.getByRole("button", {
+    name: /^(Повторить|Проверить ещё раз)$/,
+  });
+  expect(invitationsApi.lookupInvitation).toHaveBeenCalledTimes(1);
+  await user.click(retry);
+  await screen.findByText("«Совместная учёба»");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(invitationsApi.lookupInvitation).toHaveBeenCalledTimes(2);
+  expect(invitationsApi.acceptInvitation).not.toHaveBeenCalled();
+});
 it("429 не запускает polling; ручная перепроверка снимает ошибку операции", async () => {
   vi.mocked(invitationsApi.acceptInvitation).mockRejectedValueOnce(
     new ApiRequestError(429, "too many", undefined, {

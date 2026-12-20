@@ -187,11 +187,13 @@ export function InvitePage() {
         >
           {operation.busy ? "Принимаем…" : "Принять приглашение"}
         </button>
-        {failure instanceof ApiRequestError && failure.status === 429 && (
-          <button className="fd-auth-secondary" onClick={retry}>
-            Проверить ещё раз
-          </button>
-        )}
+        {preview &&
+          failure instanceof ApiRequestError &&
+          failure.status === 429 && (
+            <button className="fd-auth-secondary" onClick={retry}>
+              Проверить ещё раз
+            </button>
+          )}
         <button
           className="fd-auth-secondary"
           disabled={operation.busy}
