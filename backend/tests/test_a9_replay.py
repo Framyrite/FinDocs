@@ -345,6 +345,9 @@ def test_deletion_committed_between_snapshots_is_replayed(scenario):
         assert uow.recovery.replay(backup, point, [event]) == 1
         uow.commit()
     with factory.begin_service() as uow:
-        assert uow.conn.scalar(
-            text("SELECT deleted_at FROM findocs.documents WHERE id=:doc"), {"doc": doc}
-        ) is not None
+        assert (
+            uow.conn.scalar(
+                text("SELECT deleted_at FROM findocs.documents WHERE id=:doc"), {"doc": doc}
+            )
+            is not None
+        )

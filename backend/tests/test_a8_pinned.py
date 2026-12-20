@@ -68,3 +68,12 @@ def test_pinned_run_and_model(uow_factory, tmp_path):
             u.embeddings.fts(ctx, missing, "Договор", 5)
     with uow_factory.begin(uuid4()) as u, pytest.raises(NotFound, match="workspace_not_found"):
         u.embeddings.fts(ctx, scope, "Договор", 5)
+    with uow_factory.begin(uid) as u:
+        assert not u.embeddings.fts(ctx, scope, "несуществующее", 5)
+        u.documents.soft_delete(ctx, doc)
+        u.commit()
+    with uow_factory.begin(uid) as u:
+        with pytest.raises(ConflictError, match="context_changed"):
+            u.embeddings.fts(ctx, scope, "Договор", 5)
+        with pytest.raises(ConflictError, match="context_changed"):
+            u.embeddings.vector(ctx, scope, 1, V, 5)

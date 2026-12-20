@@ -30,28 +30,19 @@ _CHUNK = """c.id AS chunk_id,c.block_id,c.document_id,c.run_id,c.position,c.cont
             c.start_char,c.end_char,c.anchor"""
 _SCOPE = """
     FROM findocs.chunks c
-    JOIN unnest(CAST(:docs AS uuid[]),CAST(:runs AS uuid[])) s(doc,run)
-        ON (c.document_id,c.run_id)=(s.doc,s.run)
-    JOIN findocs.documents d ON d.id=c.document_id
-        AND d.workspace_id=:ws AND d.deleted_at IS NULL
-    JOIN findocs.workspaces w ON w.id=d.workspace_id AND w.status IN ('active','archived')
+    JOIN pinned p ON (c.document_id,c.run_id)=(p.doc,p.run)
 """
-_FILTER = """c.workspace_id=:ws AND findocs.app_current_user_id()=:uid
-            AND findocs.app_is_member(:ws)"""
 _FTS = text(f"""
     WITH q AS (SELECT findocs.fts_or_query(:query) AS terms)
     SELECT {_CHUNK}, ts_rank_cd(c.tsv,q.terms) AS score
-    {_SCOPE} CROSS JOIN q WHERE {_FILTER} AND c.tsv @@ q.terms
+    {_SCOPE} CROSS JOIN q WHERE c.workspace_id=:ws AND c.tsv @@ q.terms
     ORDER BY score DESC, c.id LIMIT :limit
 """)
 _VECTOR = {
     dim: text(f"""
     SELECT {_CHUNK}, 1-(e.embedding <=> CAST(:vec AS public.vector({dim}))) AS score
     {_SCOPE} JOIN findocs.chunk_embeddings e ON e.chunk_id=c.id AND e.model_id=:mid
-    JOIN findocs.embedding_models m ON m.id=e.model_id AND (m.status='active'
-        OR (m.status='retired' AND m.activated_at IS NOT NULL
-            AND m.retired_at > clock_timestamp()-interval '24 hours'))
-    WHERE {_FILTER} ORDER BY score DESC,c.id LIMIT :limit
+    WHERE c.workspace_id=:ws ORDER BY score DESC,c.id LIMIT :limit
 """)
     for dim in (384, 768, 1024)
 }
@@ -78,14 +69,16 @@ def _encode(spec: ModelSpec, vector: Sequence[float]) -> str:
 def _chunks(rows, mode):
     return tuple(
         RetrievedChunk(
-            **{
-                **{
-                    k: v
-                    for k, v in row._mapping.items()
-                    if k not in ("allowed", "available", "model_ok")
-                },
-                "anchor": _anchor_from_json(row.anchor),
-            },
+            chunk_id=row.chunk_id,
+            block_id=row.block_id,
+            document_id=row.document_id,
+            run_id=row.run_id,
+            position=row.position,
+            content=row.content,
+            start_char=row.start_char,
+            end_char=row.end_char,
+            anchor=_anchor_from_json(row.anchor),
+            score=row.score,
             rank=i,
             retriever=mode,
         )
@@ -266,23 +259,27 @@ class PgEmbeddingRepository:
             """
             EXISTS (SELECT 1 FROM findocs.embedding_models m WHERE m.id=:mid
               AND (m.status='active' OR (m.status='retired' AND m.activated_at IS NOT NULL
-                AND m.retired_at > clock_timestamp()-interval '24 hours')))
+                AND m.retired_at > statement_timestamp()-interval '24 hours')))
         """
             if mode == "vector"
             else "true"
         )
+        # Check the whole pinned set and return hits from the same statement snapshot.
+        # The outer join preserves the verdict even for a legitimate empty search.
         statement = text(f"""
-            WITH validation AS (
+            WITH pinned AS (
+              SELECT s.doc, s.run
+              FROM unnest(CAST(:docs AS uuid[]), CAST(:runs AS uuid[])) s(doc,run)
+              JOIN findocs.documents d ON d.id=s.doc AND d.workspace_id=:ws
+                AND d.deleted_at IS NULL
+              JOIN findocs.workspaces w ON w.id=d.workspace_id
+                AND w.status IN ('active','archived')
+              JOIN findocs.processing_runs r ON r.id=s.run AND r.document_id=d.id
+                AND r.workspace_id=d.workspace_id
+            ), validation AS (
               SELECT COALESCE(findocs.app_current_user_id()=:uid
                 AND findocs.app_is_member(:ws), false) AS allowed,
-                (SELECT count(*) FROM
-                   unnest(CAST(:docs AS uuid[]), CAST(:runs AS uuid[])) s(doc,run)
-                 JOIN findocs.documents d ON d.id=s.doc AND d.workspace_id=:ws
-                   AND d.deleted_at IS NULL
-                 JOIN findocs.workspaces w ON w.id=d.workspace_id
-                   AND w.status IN ('active','archived')
-                 JOIN findocs.processing_runs r ON r.id=s.run AND r.document_id=d.id
-                   AND r.workspace_id=d.workspace_id) = :pair_count AS available,
+                (SELECT count(*) FROM pinned) = :pair_count AS available,
                 {model_check} AS model_ok
             )
             SELECT hits.*, validation.allowed, validation.available, validation.model_ok
