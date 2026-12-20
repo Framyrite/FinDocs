@@ -313,3 +313,38 @@ def test_latest_state_wins_before_expired_purge(scenario):
     assert workspace_state(scenario) == ("active", 3, None)
     with pytest.raises(ValueError, match="identity reused"):
         replay(scenario, [replace(restored, entity_version=4)])
+
+
+@pytest.mark.parametrize(
+    ("backup", "point"),
+    [("10:20:", "10:20:15"), ("10:21:", "10:20:")],
+)
+def test_checkpoint_must_cover_backup_visibility(scenario, backup, point):
+    factory, _, _, _, _ = scenario
+    checkpoint_before = replace(checkpoint(scenario, []), snapshot=point)
+    with (
+        factory.begin_service() as uow,
+        pytest.raises(ValueError, match="checkpoint predates backup"),
+    ):
+        uow.recovery.replay(backup, checkpoint_before, [])
+
+
+def test_deletion_committed_between_snapshots_is_replayed(scenario):
+    factory, _, _, _, doc = scenario
+    with factory.begin_service() as deleting:
+        xid = int(deleting.conn.scalar(text("SELECT pg_current_xact_id()::text")))
+        # Advance xmax on a second connection while the deletion is still in flight.
+        event = replace(make_event(scenario, "document", doc, "soft_deleted", 2), txid=xid)
+        backup = checkpoint(scenario, []).snapshot
+        deleting.commit()
+    point = checkpoint(scenario, [event])
+    # Reversing the snapshots would silently skip this committed deletion.
+    with factory.begin_service() as uow, pytest.raises(ValueError, match="checkpoint predates"):
+        uow.recovery.replay(point.snapshot, replace(point, snapshot=backup), [event])
+    with factory.begin_service() as uow:
+        assert uow.recovery.replay(backup, point, [event]) == 1
+        uow.commit()
+    with factory.begin_service() as uow:
+        assert uow.conn.scalar(
+            text("SELECT deleted_at FROM findocs.documents WHERE id=:doc"), {"doc": doc}
+        ) is not None

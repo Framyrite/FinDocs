@@ -97,6 +97,10 @@ class ReplayMixin:
                 text("""
                 SELECT pg_snapshot_xmax(CAST(:backup AS pg_snapshot))
                     <= pg_snapshot_xmax(CAST(:point AS pg_snapshot))
+                    AND NOT EXISTS (
+                        SELECT 1 FROM pg_snapshot_xip(CAST(:point AS pg_snapshot)) AS x(txid)
+                        WHERE pg_visible_in_snapshot(x.txid, CAST(:backup AS pg_snapshot))
+                    )
             """),
                 snapshots,
             ):
