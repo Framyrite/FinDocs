@@ -200,11 +200,21 @@ jobs:
           FINDOCS_TEST_APP_DATABASE_URL: postgresql+psycopg://findocs_app:findocs_app_dev@127.0.0.1:5432/findocs_a8
           FINDOCS_TEST_WORKER_DATABASE_URL: postgresql+psycopg://findocs_worker:findocs_worker_dev@127.0.0.1:5432/findocs_a8
         run: |
-          psql -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE findocs_a8"
-          psql -v ON_ERROR_STOP=1 -d findocs_a8 -f ../database/00_bootstrap.sql
-          alembic upgrade head
-          python -m pytest -q tests/test_a9_*.py
-          python -m pytest -q tests/test_a8_embeddings.py
+          # Model lifecycle tests change a global registry. Start each file from an empty DB.
+          for suite in a9 a8_embeddings a8_pinned a8_scope_snapshot a8_concurrency; do
+            db="findocs_${suite}"
+            createdb "$db"
+            psql -v ON_ERROR_STOP=1 -d "$db" -f ../database/00_bootstrap.sql
+            export FINDOCS_DATABASE_URL="${FINDOCS_DATABASE_URL%/*}/$db"
+            export FINDOCS_TEST_APP_DATABASE_URL="${FINDOCS_TEST_APP_DATABASE_URL%/*}/$db"
+            export FINDOCS_TEST_WORKER_DATABASE_URL="${FINDOCS_TEST_WORKER_DATABASE_URL%/*}/$db"
+            alembic upgrade head
+            if [[ "$suite" == a9 ]]; then
+              python -m pytest -q tests/test_a9_*.py
+            else
+              python -m pytest -q "tests/test_${suite}.py"
+            fi
+          done
 
       - name: Check all Beta operations on the PostgreSQL app
         working-directory: backend
