@@ -15,7 +15,7 @@ from test_a5_chats_scope import _publish_txt
 from app.domain.chats import WorkspaceScope
 from app.domain.common import AccessContext
 from app.domain.embeddings import ModelSpec, RegistryChanged
-from app.domain.exceptions import IntegrityViolation, LeaseLost
+from app.domain.exceptions import ConflictError, IntegrityViolation, LeaseLost, NotFound
 from app.repositories.blobs import LocalBlobStorage
 from app.repositories.embeddings import _encode
 
@@ -55,7 +55,8 @@ def test_gamma_lifecycle(uow_factory, tmp_path):
         scope = u.scope.resolve(u, ctx, WorkspaceScope())
         assert u.embeddings.fts(ctx, scope, "договора", 5)[0].run_id == run
         stale = replace(scope, documents=(replace(scope.documents[0], run_id=uuid4()),))
-        assert not u.embeddings.fts(ctx, stale, "договора", 5)
+        with pytest.raises(ConflictError, match="context_changed"):
+            u.embeddings.fts(ctx, stale, "договора", 5)
     with uow_factory.begin_service() as u:
         u.embeddings.register(MODEL)
         u.embeddings.register(MODEL)
@@ -93,7 +94,8 @@ def test_gamma_lifecycle(uow_factory, tmp_path):
         assert {h.run_id for h in hits} == {run, second}
         assert [h.rank for h in hits] == [1, 2]
     with uow_factory.begin(uuid4()) as u:
-        assert not u.embeddings.vector(ctx, scope, 1, V, 5)
+        with pytest.raises(NotFound, match="workspace_not_found"):
+            u.embeddings.vector(ctx, scope, 1, V, 5)
         assert not u.conn.scalar(text("SELECT count(*) FROM findocs.chunk_embeddings"))
     with uow_factory.begin_service() as u:
         u.embeddings.register(replace(MODEL, model_id=2, digest="c" * 64))

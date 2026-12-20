@@ -16,7 +16,7 @@ from app.domain.chats import ResolvedScope
 from app.domain.common import AccessContext
 from app.domain.documents import ProcessingRunResult, PublishOutcome
 from app.domain.embeddings import ModelSpec, PublishGuard, Registry, RegistryChanged, Vector
-from app.domain.exceptions import IntegrityViolation, LeaseLost, NotFound
+from app.domain.exceptions import ConflictError, IntegrityViolation, LeaseLost, NotFound
 from app.domain.jobs import JobLease
 from app.domain.retrieval import RetrievedChunk
 from app.repositories.chats import _anchor_from_json
@@ -32,8 +32,8 @@ _SCOPE = """
     FROM findocs.chunks c
     JOIN unnest(CAST(:docs AS uuid[]),CAST(:runs AS uuid[])) s(doc,run)
         ON (c.document_id,c.run_id)=(s.doc,s.run)
-    JOIN findocs.documents d ON d.id=c.document_id AND d.active_run_id=c.run_id
-        AND d.workspace_id=:ws AND d.deleted_at IS NULL AND d.status='ready'
+    JOIN findocs.documents d ON d.id=c.document_id
+        AND d.workspace_id=:ws AND d.deleted_at IS NULL
     JOIN findocs.workspaces w ON w.id=d.workspace_id AND w.status IN ('active','archived')
 """
 _FILTER = """c.workspace_id=:ws AND findocs.app_current_user_id()=:uid
@@ -78,7 +78,16 @@ def _encode(spec: ModelSpec, vector: Sequence[float]) -> str:
 def _chunks(rows, mode):
     return tuple(
         RetrievedChunk(
-            **{**row._mapping, "anchor": _anchor_from_json(row.anchor)}, rank=i, retriever=mode
+            **{
+                **{
+                    k: v
+                    for k, v in row._mapping.items()
+                    if k not in ("allowed", "available", "model_ok")
+                },
+                "anchor": _anchor_from_json(row.anchor),
+            },
+            rank=i,
+            retriever=mode,
         )
         for i, row in enumerate(rows, 1)
     )
@@ -253,20 +262,51 @@ class PgEmbeddingRepository:
         if ctx.workspace_id != scope.workspace_id:
             raise NotFound("workspace_not_found")
         pairs = sorted({(d.document_id, d.run_id) for d in scope.documents})
-        return _chunks(
-            self.conn.execute(
-                stmt,
-                dict(
-                    params,
-                    ws=ctx.workspace_id,
-                    uid=ctx.user_id,
-                    docs=[p[0] for p in pairs],
-                    runs=[p[1] for p in pairs],
-                    limit=limit,
-                ),
-            ),
-            mode,
+        model_check = (
+            """
+            EXISTS (SELECT 1 FROM findocs.embedding_models m WHERE m.id=:mid
+              AND (m.status='active' OR (m.status='retired' AND m.activated_at IS NOT NULL
+                AND m.retired_at > clock_timestamp()-interval '24 hours')))
+        """
+            if mode == "vector"
+            else "true"
         )
+        statement = text(f"""
+            WITH validation AS (
+              SELECT COALESCE(findocs.app_current_user_id()=:uid
+                AND findocs.app_is_member(:ws), false) AS allowed,
+                (SELECT count(*) FROM
+                   unnest(CAST(:docs AS uuid[]), CAST(:runs AS uuid[])) s(doc,run)
+                 JOIN findocs.documents d ON d.id=s.doc AND d.workspace_id=:ws
+                   AND d.deleted_at IS NULL
+                 JOIN findocs.workspaces w ON w.id=d.workspace_id
+                   AND w.status IN ('active','archived')
+                 JOIN findocs.processing_runs r ON r.id=s.run AND r.document_id=d.id
+                   AND r.workspace_id=d.workspace_id) = :pair_count AS available,
+                {model_check} AS model_ok
+            )
+            SELECT hits.*, validation.allowed, validation.available, validation.model_ok
+            FROM validation LEFT JOIN LATERAL ({stmt.text}) hits
+              ON validation.allowed AND validation.available AND validation.model_ok
+            ORDER BY hits.score DESC, hits.chunk_id
+        """)
+        rows = self.conn.execute(
+            statement,
+            dict(
+                params,
+                ws=ctx.workspace_id,
+                uid=ctx.user_id,
+                docs=[p[0] for p in pairs],
+                runs=[p[1] for p in pairs],
+                pair_count=len(pairs),
+                limit=limit,
+            ),
+        ).all()
+        if not rows[0].allowed:
+            raise NotFound("workspace_not_found")
+        if not rows[0].available or not rows[0].model_ok:
+            raise ConflictError("context_changed")
+        return _chunks((r for r in rows if r.chunk_id is not None), mode)
 
     def fts(
         self, ctx: AccessContext, scope: ResolvedScope, query: str, limit: int
@@ -278,7 +318,16 @@ class PgEmbeddingRepository:
     ) -> tuple[RetrievedChunk, ...]:
         if scope.embedding_model_id != model_id:
             raise IntegrityViolation("scope_model_mismatch")
-        spec = self.by_id(model_id)
+        try:
+            spec = self.by_id(model_id)
+        except NotFound:
+            allowed = self.conn.scalar(
+                text("SELECT findocs.app_current_user_id()=:uid AND findocs.app_is_member(:ws)"),
+                {"uid": ctx.user_id, "ws": ctx.workspace_id},
+            )
+            if ctx.workspace_id != scope.workspace_id or not allowed:
+                raise NotFound("workspace_not_found") from None
+            raise ConflictError("context_changed") from None
         return self._search(
             _VECTOR[spec.dimensions],
             ctx,
