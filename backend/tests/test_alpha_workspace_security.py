@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from queue_isolation import isolate_existing_jobs
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
 
@@ -79,20 +80,21 @@ def resources(tmp_path_factory):
                 accounts.append(result.json())
             workspace = f"/api/v1/workspaces/{accounts[0]['personal_workspace_id']}"
             headers = origin | {"x-csrf-token": accounts[0]["csrf_token"]}
-            uploaded = owner.post(
-                workspace + "/documents",
-                headers=headers,
-                files={
-                    "file": ("test.txt", "Ставка налога составляет 7%.".encode()),
-                },
-            )
-            assert uploaded.status_code == 202, uploaded.text
-            doc = workspace + "/documents/" + uploaded.json()["id"]
-            for _ in range(50):
-                worker.run_one()
-                if owner.get(doc).json()["status"] == "ready":
-                    break
-            assert owner.get(doc).json()["status"] == "ready"
+            with isolate_existing_jobs(engine):
+                uploaded = owner.post(
+                    workspace + "/documents",
+                    headers=headers,
+                    files={
+                        "file": ("test.txt", "Ставка налога составляет 7%.".encode()),
+                    },
+                )
+                assert uploaded.status_code == 202, uploaded.text
+                doc = workspace + "/documents/" + uploaded.json()["id"]
+                for _ in range(50):
+                    worker.run_one()
+                    if owner.get(doc).json()["status"] == "ready":
+                        break
+                assert owner.get(doc).json()["status"] == "ready"
             response = owner.post(workspace + "/chats", headers=headers, json={})
             assert response.status_code == 201, response.text
             chat = workspace + "/chats/" + response.json()["id"]
@@ -300,6 +302,7 @@ def test_pg_history_limit_one_keeps_only_most_recent_pair(resources):
     assert adapter.requests[2].history[0].question == questions[1]
 
 
+@pytest.mark.usefixtures("isolated_worker_queue")
 def test_folder_scope_search_respects_subfolders_and_idempotency(resources):
     from app.api.v1.auth import CSRF_COOKIE
 

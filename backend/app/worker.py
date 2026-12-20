@@ -500,6 +500,22 @@ class Worker:
                 ORDER BY w.delete_after, w.id LIMIT 100 FOR UPDATE SKIP LOCKED
             """)
             ).all()
+            # A concurrent sweep can commit after the SELECT snapshot but before
+            # we lock the row. Recheck under the locks with a fresh READ COMMITTED snapshot.
+            if workspaces:
+                busy = set(
+                    uow.conn.scalars(
+                        text("""
+                        SELECT workspace_id FROM findocs.jobs
+                        WHERE workspace_id = ANY(:ids) AND kind = 'purge_workspace'
+                          AND (status IN ('queued', 'running') OR
+                               (status = 'failed' AND finished_at >
+                                clock_timestamp() - interval '8 minutes'))
+                    """),
+                        {"ids": [row.id for row in workspaces]},
+                    )
+                )
+                workspaces = [row for row in workspaces if row.id not in busy]
             for workspace in workspaces:
                 uow.jobs.enqueue(
                     uow,
@@ -532,6 +548,22 @@ class Worker:
                 ORDER BY d.deleted_at, d.id LIMIT 100 FOR UPDATE SKIP LOCKED
                 """)
             ).all()
+            # A concurrent sweep can commit after the SELECT snapshot but before
+            # we lock the row. Recheck under the locks with a fresh READ COMMITTED snapshot.
+            if documents:
+                busy = set(
+                    uow.conn.scalars(
+                        text("""
+                        SELECT document_id FROM findocs.jobs
+                        WHERE document_id = ANY(:ids) AND kind = 'purge_document'
+                          AND (status IN ('queued', 'running') OR
+                               (status = 'failed' AND finished_at >
+                                clock_timestamp() - interval '8 minutes'))
+                    """),
+                        {"ids": [row.id for row in documents]},
+                    )
+                )
+                documents = [row for row in documents if row.id not in busy]
             for document in documents:
                 uow.jobs.enqueue(
                     uow,
