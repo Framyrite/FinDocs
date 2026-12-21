@@ -15,7 +15,7 @@
   - прямой доступ под `findocs_app` без контекста RLS (0 строк) + проверка производственного сброса контекста пула (`RESET findocs.user_id`) через `app.repositories.db.create_db_engine`;
   - полная матрица 4 ролей RBAC (`owner`, `editor`, `viewer`, `stranger` -> `404` для чужих, `403` при нехватке прав);
   - гонка обновлений папок (`200` / `409 version_conflict`), отклонение path-traversal имени файла (`422`), тест `Range` (`206` и `416`) без удаления чужих задач из `findocs.jobs`.
-- **Интеграционный E2E с PostgreSQL (`backend/tests/test_alpha_postgres_e2e.py` + `test_qa_alpha_beta_gaps.py`):** `27/27 PASSED` (инфраструктурный фикс `DEF-02` в `backend/tests/conftest.py` очищает только тестовые задачи `@example.test` / `deleted+...@invalid` / осиротевшие записи в `findocs.jobs` с проверкой локального хоста и тестовой БД).
+- **Интеграционный E2E с PostgreSQL (`backend/tests/test_alpha_postgres_e2e.py` + `test_qa_alpha_beta_gaps.py`):** `27/27 PASSED` (после вливания PR #37 `DEF-02` закрыт без удаления строк из `findocs.jobs`: фикстура `isolated_worker_queue` удерживает блокировки старых задач, чтобы worker пропускал их через `SKIP LOCKED`, а `release_test_accounts` помечает как удалённые только аккаунты, созданные внутри модуля).
 - **Проверка HTTPS-прокси Caddy (`./deploy/stand/check-proxy-errors.sh`):** `PASS` (`503 service_unavailable`, `504 llm_timeout`, `502 proxy_error`, логи без query-параметров и заголовков).
 - **CI (`.github/workflows/security-qa.yml`):** добавлены `gitleaks` (`PASS`) и `pip-audit` (`FAIL`, см. `DEF-03`) без ослабления проверок; в `backend-tests.yml` зафиксированы совместимые версии `schemathesis==3.39.16` и `hypothesis==6.170.26`.
 
@@ -78,7 +78,7 @@
    - **Причина:** `pypdf` извлекает слова с жёсткими переносами (`отечествен-\nной`, `протестан-\nтизма`) и смешением колонок, а лексический ретривер без нормализации/склейки переносов отсекает часть запросов до LLM (`0.05–0.07s`).
 2. **DEF-02 (Low / Test Hygiene — закрыт в тестовой инфраструктуре) — Чувствительность `test_postgres_alpha_vertical` к непустой таблице `findocs.jobs`:**
    - **Где:** `backend/tests/test_alpha_postgres_e2e.py`, `backend/tests/conftest.py`.
-   - **Исправление:** добавлена `session`-фикстура в `backend/tests/conftest.py`, которая проверяет локальный хост/тестовую БД (`FINDOCS_ENV != stand/prod`) и очищает только синтетические тестовые задачи (`@example.test`, `deleted+...@invalid`, осиротевшие записи). Прогон `test_qa_alpha_beta_gaps.py` + `test_alpha_postgres_e2e.py` стабильно даёт `27/27 PASSED`.
+   - **Исправление (влито из `main`, PR #37):** в `backend/tests/conftest.py` используется изоляция без удаления данных (`isolated_worker_queue` + `SKIP LOCKED` для старых задач в `findocs.jobs` и `release_test_accounts` для освобождения мест регистрации только для аккаунтов текущего модуля). В `test_concurrent_folder_version_conflict_and_range_boundaries` подключена `isolated_worker_queue` и добавлен явный `assert status == "ready"` после обработки документа.
 3. **DEF-03 (Medium) — Уязвимые зависимости в `requirements.txt` / `requirements-dev.txt` (`pip-audit`):**
    - **Где:** `backend/requirements.txt`, `backend/requirements-dev.txt` (`Security QA / pip-audit` -> `SEC-21: FAIL`).
    - **Найдено 6 CVE в 3 пакетах:**

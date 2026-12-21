@@ -1,0 +1,28 @@
+name: FRM Notify
+
+on:
+  pull_request:
+    types: [opened, ready_for_review, closed, review_requested]
+  pull_request_review:
+    types: [submitted]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: notify-${{ github.event.pull_request.number }}-${{ github.event.action }}-${{ github.event.requested_reviewer.login || github.event.review.id || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send Telegram notification
+        uses: Val-d-emar/telegram-pr-notifications@v1
+        with:
+          bot_token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          chat_id: ${{ secrets.TELEGRAM_CHAT_ID }}
+          message_thread_id: ${{ secrets.TELEGRAM_THREAD_ID }}
+          user_map: ${{ secrets.TELEGRAM_USER_MAP }}
+          ignore_bots: "true"
+          language: "en"

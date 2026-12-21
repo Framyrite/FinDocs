@@ -216,7 +216,9 @@ def test_rbac_four_roles_matrix_on_shared_workspace(tmp_path: Path) -> None:
         assert editor_acc["user"]["id"] != viewer_acc["user"]["id"]
 
 
-def test_concurrent_folder_version_conflict_and_range_boundaries(tmp_path: Path) -> None:
+def test_concurrent_folder_version_conflict_and_range_boundaries(
+    tmp_path: Path, isolated_worker_queue: None
+) -> None:
     settings = _settings(tmp_path)
     app = create_postgres_app(settings)
     engine = create_db_engine(WORKER_DSN)
@@ -267,6 +269,7 @@ def test_concurrent_folder_version_conflict_and_range_boundaries(tmp_path: Path)
                 worker.run_one()
                 if http.get(doc_url).json()["status"] == "ready":
                     break
+            assert http.get(doc_url).json()["status"] == "ready"
 
             r_ok = http.get(f"{doc_url}/original", headers={"Range": "bytes=2-5"})
             assert r_ok.status_code == 206 and r_ok.content == b"2345"

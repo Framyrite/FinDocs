@@ -9,6 +9,7 @@ from threading import Barrier
 from uuid import uuid4
 
 import pytest
+from account_isolation import isolated_accounts
 from sqlalchemy import text
 
 from app.domain.exceptions import ConflictError
@@ -336,3 +337,30 @@ def test_session_limit_revokes_oldest_created_with_deterministic_tie(uow_factory
         )
         assert revoked == [ids[0]]
         uow.commit()
+
+
+def test_account_cleanup_preserves_existing_users_on_failure(uow_factory):
+    def register():
+        uid = uuid4()
+        with uow_factory.begin() as uow:
+            uow.users.create_with_personal_workspace(
+                user_id=uid,
+                workspace_id=uuid4(),
+                email=f"{uid}@example.test",
+                password_hash="test",
+                recovery_code_hash=_sha256(str(uid)),
+                display_name="Test",
+            )
+            uow.commit()
+        return uid
+
+    existing = register()
+    with (
+        pytest.raises(RuntimeError, match="simulated failure"),
+        isolated_accounts(os.environ["FINDOCS_TEST_APP_DATABASE_URL"]),
+    ):
+        temporary = register()
+        raise RuntimeError("simulated failure")
+    with uow_factory.begin() as uow:
+        assert uow.users.get_by_id(existing).status == "active"
+        assert uow.users.get_by_id(temporary).status == "deleted"
