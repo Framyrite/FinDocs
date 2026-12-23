@@ -44,30 +44,38 @@ def _publish_txt(
     raw_text: str,
     *,
     folder_id=None,
+    vectors=None,
+    epoch=None,
+    previous_run_id=None,
 ) -> tuple:
     now = datetime.now(UTC)
-    orig_key = BlobKey(ctx.workspace_id, doc_id, "original")
-    with uow_factory.begin(ctx.user_id) as uow:
-        uow.blobs.reserve(uow, orig_key, ctx.workspace_id, timedelta(hours=1))
-        uow.commit()
-    with storage.open_writer(orig_key, max_bytes=1024) as w:
-        w.write(raw_text.encode("utf-8"))
-        orig_info = w.finish()
-    with uow_factory.begin(ctx.user_id) as uow:
-        uow.documents.create(
-            ctx,
-            NewDocument(
-                id=doc_id,
-                workspace_id=ctx.workspace_id,
-                folder_id=folder_id,
-                uploaded_by=ctx.user_id,
-                filename=filename,
-                format="txt",
-                blob=orig_info,
-            ),
-            DocumentLimits(max_documents=20, max_storage_bytes=102400),
-        )
-        uow.commit()
+    if previous_run_id is not None:
+        with uow_factory.begin(ctx.user_id) as uow:
+            uow.documents.request_reprocess(uow, ctx, doc_id)
+            uow.commit()
+    else:
+        orig_key = BlobKey(ctx.workspace_id, doc_id, "original")
+        with uow_factory.begin(ctx.user_id) as uow:
+            uow.blobs.reserve(uow, orig_key, ctx.workspace_id, timedelta(hours=1))
+            uow.commit()
+        with storage.open_writer(orig_key, max_bytes=1024) as w:
+            w.write(raw_text.encode("utf-8"))
+            orig_info = w.finish()
+        with uow_factory.begin(ctx.user_id) as uow:
+            uow.documents.create(
+                ctx,
+                NewDocument(
+                    id=doc_id,
+                    workspace_id=ctx.workspace_id,
+                    folder_id=folder_id,
+                    uploaded_by=ctx.user_id,
+                    filename=filename,
+                    format="txt",
+                    blob=orig_info,
+                ),
+                DocumentLimits(max_documents=20, max_storage_bytes=102400),
+            )
+            uow.commit()
 
     run_id = uuid4()
     tok = uuid4()
@@ -75,7 +83,8 @@ def _publish_txt(
         jid = uow.conn.execute(
             text(
                 "UPDATE findocs.jobs SET status = 'running', lease_token = :tok, "
-                "lease_until = :lu, attempts = 1 WHERE document_id = :doc_id RETURNING id"
+                "lease_until = :lu, attempts = 1 WHERE document_id = :doc_id "
+                "AND kind='process_document' AND status='queued' RETURNING id"
             ),
             {"tok": tok, "lu": now + timedelta(minutes=10), "doc_id": doc_id},
         ).scalar_one()
@@ -131,19 +140,32 @@ def _publish_txt(
         lease_until=now + timedelta(minutes=10),
         workspace_id=ctx.workspace_id,
         document_id=doc_id,
-        payload={"mode": "initial"},
+        payload={"mode": "reprocess" if previous_run_id else "initial"},
     )
     with uow_factory.begin_service() as uow:
-        uow.processing.publish_run(
+        options = {}
+        publisher = uow.processing
+        if vectors is not None:
+            from app.domain.embeddings import PublishGuard
+
+            version = uow.conn.scalar(
+                text("SELECT version FROM findocs.documents WHERE id=:doc"), {"doc": doc_id}
+            )
+            publisher = uow.embeddings
+            if epoch is None:
+                epoch = publisher.profiles().epoch
+            options["guard"] = PublishGuard(epoch, version, previous_run_id)
+        publisher.publish_run(
             uow,
             lease,
             ProcessingRunResult(
                 run_id=run_id,
                 result=res,
                 extracted_text_blob=ext_info,
-                embeddings={},
+                embeddings=vectors or {},
                 stats={},
             ),
+            **options,
         )
         uow.commit()
     return run_id

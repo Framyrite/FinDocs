@@ -13,7 +13,8 @@ from sqlalchemy.exc import DBAPIError
 from app.domain.chats import ResolvedScope, RetrievedChunk
 from app.domain.common import AccessContext
 from app.domain.documents import ProcessingRunResult, PublishOutcome
-from app.domain.exceptions import IntegrityViolation, LeaseLost, NotFound
+from app.domain.embeddings import PublishGuard, RegistryChanged
+from app.domain.exceptions import IntegrityViolation, LeaseLost, NotFound, VersionConflict
 from app.domain.jobs import JobLease
 from app.domain.processing import Anchor
 from app.repositories.errors import translate_db_error
@@ -36,10 +37,29 @@ class PgProcessingRepository:
             ),
             {"jid": lease.job_id, "token": lease.lease_token},
         ).one_or_none()
-        if row is None or row.lease_until <= datetime.now(UTC):
+        if row is None or row.lease_until <= self._conn.scalar(text("SELECT clock_timestamp()")):
             raise LeaseLost("lease_lost", "Аренда задачи потеряна.")
 
-    def publish_run(self, uow: Any, lease: JobLease, run: ProcessingRunResult) -> PublishOutcome:
+    def _verify_publication(self, lease: JobLease, doc_id: UUID, ws: UUID) -> None:
+        # The job row is already locked. Check the DB clock after any wait.
+        if not self._conn.scalar(
+            text("""
+            SELECT true FROM findocs.jobs WHERE id=:jid AND lease_token=:token
+              AND status='running' AND NOT cancel_requested AND lease_until>clock_timestamp()
+              AND document_id=:doc AND workspace_id=:ws AND kind='process_document'
+        """),
+            {"jid": lease.job_id, "token": lease.lease_token, "doc": doc_id, "ws": ws},
+        ):
+            raise LeaseLost("lease_lost")
+
+    def publish_run(
+        self,
+        uow: Any,
+        lease: JobLease,
+        run: ProcessingRunResult,
+        *,
+        guard: PublishGuard | None = None,
+    ) -> PublishOutcome:
         now = datetime.now(UTC)
         doc_id = run.result.document_id
         if lease.document_id is not None and lease.document_id != doc_id:
@@ -59,11 +79,12 @@ class PgProcessingRepository:
                 "BlobKey extracted_text не соответствует документу или run_id.",
             )
 
+        profiles = uow.embeddings.lock_profiles()
         # Единый порядок блокировок с soft_delete: сначала documents, затем jobs.
         doc_row = self._conn.execute(
             text(
                 """
-                SELECT id, workspace_id, deleted_at, active_run_id
+                SELECT id, workspace_id, deleted_at, active_run_id, version
                 FROM findocs.documents
                 WHERE id = :doc_id
                 FOR UPDATE
@@ -125,6 +146,24 @@ class PgProcessingRepository:
                 )
                 return PublishOutcome.DOCUMENT_GONE
 
+            required = [m for m in (profiles.active, profiles.building) if m is not None]
+            if guard is not None:
+                if guard.epoch != profiles.epoch:
+                    raise RegistryChanged
+                if (
+                    guard.document_version != doc_row.version
+                    or guard.previous_run_id != doc_row.active_run_id
+                ):
+                    raise VersionConflict(current_version=doc_row.version)
+                if not required:
+                    raise IntegrityViolation("embedding_registry_empty")
+            elif required:
+                raise RegistryChanged
+            if set(run.embeddings) != {m.model_id for m in required} or any(
+                len(rows) != len(run.result.chunks) for rows in run.embeddings.values()
+            ):
+                raise IntegrityViolation("embedding_coverage_incomplete")
+            self._verify_publication(lease, doc_id, doc_row.workspace_id)
             run.result.validate()
             ws_id = doc_row.workspace_id
 
@@ -257,6 +296,14 @@ class PgProcessingRepository:
                 chunk_params,
             )
 
+            for model in required:
+                vectors = run.embeddings[model.model_id]
+                uow.embeddings.insert_vectors(
+                    model,
+                    run.run_id,
+                    {c["id"]: v for c, v in zip(chunk_params, vectors, strict=True)},
+                )
+
             warnings_json = json.dumps(
                 [{"code": w.code, "pages": list(w.pages)} for w in run.result.warnings]
             )
@@ -297,6 +344,7 @@ class PgProcessingRepository:
                     {"old_run_id": doc_row.active_run_id, "now": now},
                 )
 
+            self._verify_publication(lease, doc_id, ws_id)
             self._conn.execute(
                 text(
                     """

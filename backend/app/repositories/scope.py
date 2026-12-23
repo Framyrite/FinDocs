@@ -29,7 +29,9 @@ class PgScopeResolver:
             rows = self._conn.execute(
                 text(
                     """
-                    SELECT id, active_run_id, filename, format
+                    SELECT id, active_run_id, filename, format,
+                           (SELECT id FROM findocs.embedding_models
+                            WHERE status = 'active') AS model_id
                     FROM findocs.documents
                     WHERE workspace_id = :ws
                       AND deleted_at IS NULL
@@ -55,7 +57,7 @@ class PgScopeResolver:
                 workspace_id=ctx.workspace_id,
                 normalized=scope,
                 documents=docs,
-                embedding_model_id=None,
+                embedding_model_id=rows[0].model_id,
                 resolved_at=now,
             )
 
@@ -66,7 +68,9 @@ class PgScopeResolver:
             rows = self._conn.execute(
                 text(
                     """
-                    SELECT id, status, active_run_id, filename, format
+                    SELECT id, status, active_run_id, filename, format,
+                           (SELECT id FROM findocs.embedding_models
+                            WHERE status = 'active') AS model_id
                     FROM findocs.documents
                     WHERE workspace_id = :ws
                       AND deleted_at IS NULL
@@ -100,7 +104,7 @@ class PgScopeResolver:
                 workspace_id=ctx.workspace_id,
                 normalized=DocumentsScope(document_ids=unique_ids),
                 documents=docs,
-                embedding_model_id=None,
+                embedding_model_id=rows[0].model_id,
                 resolved_at=now,
             )
 
@@ -133,12 +137,16 @@ class PgScopeResolver:
                           AND d.active_run_id IS NOT NULL
                           AND d.folder_id IN (SELECT id FROM tree)
                     )
+                    SELECT result.*, (SELECT id FROM findocs.embedding_models
+                            WHERE status = 'active') AS model_id
+                    FROM (
                     SELECT 'folder' AS row_kind, id AS item_id,
                            NULL::uuid AS active_run_id, NULL::text AS filename, NULL::text AS format
                     FROM existing_roots
                     UNION ALL
                     SELECT 'doc' AS row_kind, id AS item_id, active_run_id, filename, format
                     FROM ready_docs
+                    ) AS result
                     ORDER BY row_kind ASC, item_id ASC
                     """
                 ),
@@ -172,7 +180,7 @@ class PgScopeResolver:
                     folder_ids=unique_fids, include_subfolders=scope.include_subfolders
                 ),
                 documents=docs,
-                embedding_model_id=None,
+                embedding_model_id=rows[0].model_id,
                 resolved_at=now,
             )
 

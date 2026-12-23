@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: FinDocs API
-  version: 1.0.0-draft.4
+  version: 1.0.0-draft.5
   summary: Контракт API v1 для FinDocs MVP 2.0 (инкременты α, β, γ).
   description: |
     Машиночитаемый источник истины для контрактов v1. Человекочитаемые правила
@@ -1222,6 +1222,11 @@ paths:
     post:
       tags: [search]
       operationId: searchDiagnostics
+      description: |
+        Только dev/test с включённым флагом, иначе 404. Только editor/owner.
+        Без LLM. При недоступности адаптера hybrid возвращает FTS и degraded=true,
+        явный vector возвращает 503 service_unavailable. Для слишком длинного
+        ввода явного vector возвращается 422 validation_error. Соседи исключены.
       summary: Диагностический поиск без генерации (только при FINDOCS_SEARCH_DIAGNOSTICS=true; не на demo)
       x-rbac-action: search.diagnostics
       x-min-role: editor
@@ -1238,6 +1243,9 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/SearchResult'}
+        '503':
+          description: service_unavailable, запрошенная ветка недоступна
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
@@ -1784,7 +1792,10 @@ components:
         question: {type: string, minLength: 1, maxLength: 2000, description: 'Обрезка пробелов по краям; пустой после обрезки — 422'}
         scope: {$ref: '#/components/schemas/Scope'}
         use_history: {type: boolean, description: 'Обязательное поле: участвует в fingerprint идемпотентности'}
-    AnswerStatus: {type: string, enum: [answered, partial, insufficient_info]}
+    AnswerStatus:
+      type: string
+      enum: [answered, partial, insufficient_info]
+      description: partial только после отдельной приёмки при FINDOCS_ALLOW_PARTIAL и наличии проверенных источников. Иначе при частичной поддержке возвращается insufficient_info.
     UserMessage:
       type: object
       additionalProperties: false
@@ -1798,12 +1809,44 @@ components:
         scope: {$ref: '#/components/schemas/Scope'}
         use_history: {type: boolean}
         created_at: {$ref: '#/components/schemas/Timestamp'}
+    RetrievalMeta:
+      type: object
+      additionalProperties: false
+      required: [retriever, degraded]
+      properties:
+        retriever: {type: string, enum: [lexical, fts, vector, hybrid], description: Фактический режим}
+        degraded: {type: boolean}
+      if:
+        properties:
+          degraded: {const: true}
+      then:
+        properties:
+          retriever: {const: fts}
     AssistantMessage:
       type: object
+      allOf:
+        - if:
+            required: [meta]
+          then:
+            properties:
+              generation_status: {const: completed}
+              redacted: {const: false}
+        - if:
+            properties:
+              status: {const: partial}
+              redacted: {const: false}
+            required: [status, redacted]
+          then:
+            properties:
+              generation_status: {const: completed}
+              sources: {minItems: 1}
       additionalProperties: false
       required: [id, seq, role, reply_to_id, generation_status, status, content, redacted, error, sources, created_at, updated_at]
       properties:
         id: {$ref: '#/components/schemas/Uuid'}
+        meta:
+          description: Только для завершённых нескрытых ответов Gamma. Для старых записей допустимо отсутствие.
+          $ref: '#/components/schemas/RetrievalMeta'
         seq: {type: integer, minimum: 2}
         role: {const: assistant}
         reply_to_id: {$ref: '#/components/schemas/Uuid'}
@@ -1967,12 +2010,29 @@ components:
       type: object
       additionalProperties: false
       required: [retriever, embedding_model, degraded, items]
+      allOf:
+        - if:
+            properties:
+              retriever: {enum: [vector, hybrid]}
+          then:
+            properties:
+              embedding_model: {type: string, minLength: 1}
+          else:
+            properties:
+              embedding_model: {type: 'null'}
+        - if:
+            properties:
+              degraded: {const: true}
+          then:
+            properties:
+              retriever: {const: fts}
       properties:
-        retriever: {type: string}
-        embedding_model: {type: [string, 'null']}
+        retriever: {type: string, enum: [lexical, fts, vector, hybrid], description: Фактический режим}
+        embedding_model: {type: [string, 'null'], description: Публичный псевдоним использованной модели}
         degraded: {type: boolean, description: 'Векторная ветка недоступна, использован только лексический поиск'}
         items:
           type: array
+          maxItems: 50
           items:
             type: object
             additionalProperties: false

@@ -9,7 +9,10 @@ from uuid import UUID
 
 from app.domain.common import UNSET, AccessContext, CursorKey, Page, Unset
 from app.domain.exceptions import StorageLayerError
+from app.domain.gamma_contracts import RetrievalResult as RetrievalResult
+from app.domain.gamma_contracts import Retriever as Retriever
 from app.domain.processing import Anchor, DocumentFormat
+from app.domain.retrieval import RetrievedChunk as RetrievedChunk
 
 RetrieverKind = Literal["lexical", "fts", "vector", "hybrid"]
 AnswerStatus = Literal["answered", "partial", "insufficient_info"]
@@ -62,37 +65,6 @@ class ScopeError(StorageLayerError):
 
 class ScopeResolver(Protocol):
     def resolve(self, uow: Any, ctx: AccessContext, scope: Scope) -> ResolvedScope: ...
-
-
-@dataclass(frozen=True)
-class RetrievedChunk:
-    chunk_id: UUID
-    block_id: UUID
-    document_id: UUID
-    run_id: UUID
-    position: int
-    content: str
-    start_char: int
-    end_char: int
-    anchor: Anchor
-    score: float
-    rank: int
-    retriever: RetrieverKind
-
-
-@dataclass(frozen=True)
-class RetrievalResult:
-    retriever: RetrieverKind
-    chunks: tuple[RetrievedChunk, ...]
-    degraded: bool
-    embedding_model_id: int | None
-    latency_ms: int
-
-
-class Retriever(Protocol):
-    def search(
-        self, uow: Any, ctx: AccessContext, query: str, scope: ResolvedScope, top_k: int
-    ) -> RetrievalResult: ...
 
 
 @dataclass(frozen=True)
