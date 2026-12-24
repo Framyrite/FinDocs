@@ -8,6 +8,7 @@ from typing import Literal, overload
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from app import metrics
 from app.chat.context import MAX_LLM_CONTEXT_CHARS
 from app.core.config import Settings
 from app.llm.adapter import LLMAdapter
@@ -354,10 +355,16 @@ class OllamaLLMAdapter(LLMAdapter):
         try:
             parsed = AlphaModelAnswer.model_validate_json(content)
         except ValidationError as exc:
+            metrics.increment(metrics.inconsistent)
+            if any(error["type"] == "json_invalid" for error in exc.errors()):
+                return INSUFFICIENT
             raise LLMUnavailable("Некорректный формат ответа Ollama.") from exc
-        return validate_generation_result(
+        result = validate_generation_result(
             request, GenerationResult(parsed.supported, parsed.answer, tuple(parsed.used_fragments))
         )
+        if parsed.supported == "full" and result.supported == "none":
+            metrics.increment(metrics.inconsistent)
+        return result
 
     def _request_answer(self, payload: dict) -> str:
         url = f"{str(self._settings.ollama_base_url).rstrip('/')}/api/chat"

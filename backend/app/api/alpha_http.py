@@ -13,6 +13,9 @@ from starlette.formparsers import MultiPartException
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.metrics import event as log_event
+from app.metrics import record_http
+
 logger = logging.getLogger("uvicorn.error.findocs")
 ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 MAX_JSON_BYTES = 1024 * 1024
@@ -48,6 +51,7 @@ def _error_response(
     details: dict | None = None,
     headers: dict[str, str] | None = None,
 ) -> JSONResponse:
+    request.state.error_code = error.code
     return JSONResponse(
         {
             "error": {
@@ -142,31 +146,14 @@ def configure_alpha_http(app: FastAPI) -> None:
         try:
             response = await call_next(request)
         except Exception as exc:
-            frame = exc.__traceback__
-            while frame is not None and frame.tb_next is not None:
-                frame = frame.tb_next
-            logger.error(
-                "request_id=%s error_type=%s location=%s:%s",
-                request.state.request_id,
-                type(exc).__name__,
-                frame.tb_frame.f_code.co_name if frame else "unknown",
-                frame.tb_lineno if frame else 0,
-            )
+            log_event(logger, logging.ERROR, type(exc).__name__, request.state.request_id)
             response = _error_response(
                 request, ApiError(500, "internal_error", "Внутренняя ошибка сервера.")
             )
 
         response.headers["X-Request-ID"] = request.state.request_id
         response.headers.setdefault("Cache-Control", "no-store")
-        route = request.scope.get("route")
-        logger.info(
-            "method=%s route=%s request_id=%s status=%s duration_ms=%.1f",
-            request.method,
-            getattr(route, "path", "<unmatched>"),
-            request.state.request_id,
-            response.status_code,
-            (time.monotonic() - started) * 1000,
-        )
+        record_http(request, response.status_code, time.monotonic() - started)
         return response
 
     @app.exception_handler(ApiError)
