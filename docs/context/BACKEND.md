@@ -1,9 +1,13 @@
 # FinDocs — Backend Context
 
-Дата актуализации: 2026-12-20.
+Дата актуализации: 2026-12-24.
 
 Репозиторий: Framyrite/FinDocs.
 Основная ветка: main.
+
+### Прикладной backend Gamma · 24.12.2026
+
+После [PR #36](https://github.com/Framyrite/FinDocs/pull/36) в main схема 0016. На её основе в отдельной ветке `feat/mvp2-gamma-rag` добавлены локальные провайдеры, метрики, worker и поиск по A8, CLI, журнал и восстановление A9. См. [коммиты и запуск](../../qa/reports/gamma-backend.md) и [runbook](../../deploy/backup/README.md). Для перехода original_missing → error требуется отдельная операция слоя БД. M14 ожидает Q2. M15 ограничен инвентаризацией.
 
 ### Проверка PR #36 · 20.12.2026
 
