@@ -1,0 +1,2 @@
+-r ../../backend/requirements-embeddings.txt
+psutil==7.2.1
