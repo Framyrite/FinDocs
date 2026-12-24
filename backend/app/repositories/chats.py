@@ -364,6 +364,9 @@ class PgChatRepository:
                         redacted=is_redacted,
                         error_code=r.error_code,
                         sources=() if is_redacted else sources_map.get(r.id, ()),
+                        meta=r.meta
+                        if not is_redacted and r.generation_status == "completed"
+                        else None,
                     )
                 )
         return out

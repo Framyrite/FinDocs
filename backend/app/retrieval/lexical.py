@@ -155,6 +155,7 @@ def rank_texts(
     pages: Iterable[int | None] | None = None,
     positions: Iterable[int] | None = None,
     single_document: bool = False,
+    top_k: int = TOP_K,
 ) -> list[LexicalMatch]:
     """Apply guarded lexical ranking, expanding grammar only after a refusal."""
     texts = list(texts)
@@ -167,7 +168,9 @@ def rank_texts(
         and page_list is not None
         and position_list is not None
     ):
-        bibliography = _bibliographic_matches(question, texts, formats, page_list, position_list)
+        bibliography = _bibliographic_matches(
+            question, texts, formats, page_list, position_list, top_k
+        )
         if bibliography:
             return bibliography
     expanded = QUERY_SOURCE_PHRASES.sub(" ", question)
@@ -176,7 +179,7 @@ def rank_texts(
         expanded = re.sub(r"\b(?:какая|какие|сколько)\b", " ", expanded, flags=re.IGNORECASE)
     if not (set(normalize_stems(expanded)) - QUERY_FILLER_STEMS) and not _latin_acronyms(question):
         return []
-    original = _rank_texts(question, texts, formats)
+    original = _rank_texts(question, texts, formats, top_k=top_k)
     if single_document:
         ordinal = _ordinal_match(question, texts, formats)
         if ordinal and all(item.index != ordinal[0].index for item in original):
@@ -187,10 +190,10 @@ def rank_texts(
                 len(original),
             )
             original.insert(position, candidate)
-            return original[:TOP_K]
+            return original[:top_k]
     if original or expanded == question:
         return original
-    return _rank_texts(expanded, texts, formats, guard_question=question)
+    return _rank_texts(expanded, texts, formats, guard_question=question, top_k=top_k)
 
 
 def _ordinal_match(question, texts, formats):
@@ -298,6 +301,7 @@ def _bibliographic_matches(
     formats: list[str],
     pages: list[int | None],
     positions: list[int],
+    top_k: int = TOP_K,
 ) -> list[LexicalMatch]:
     """Use a recognizable first-page header for explicit article metadata questions."""
     words = [word.casefold().replace("ё", "е") for word in WORD_PATTERN.findall(question)]
@@ -337,10 +341,10 @@ def _bibliographic_matches(
         return []
     chosen = authors if author else issues
     # Each returned block contains all requested fields of its metadata class.
-    return [LexicalMatch(i, 1.0, 0, 0) for i in chosen[:TOP_K]]
+    return [LexicalMatch(i, 1.0, 0, 0) for i in chosen[:top_k]]
 
 
-def _rank_texts(question, texts, kinds, *, guard_question=None):
+def _rank_texts(question, texts, kinds, *, guard_question=None, top_k=TOP_K):
     acronyms = _latin_acronyms(question)
     question_stems = (set(normalize_stems(question)) - QUERY_FILLER_STEMS) | acronyms
     if not question_stems:
@@ -435,7 +439,7 @@ def _rank_texts(question, texts, kinds, *, guard_question=None):
     )
     query_numbers = set(re.findall(r"(?<!\w)\d+(?!\w)", question))
     if "pdf" not in formats or (not long_query and not query_numbers):
-        return candidates[:TOP_K]
+        return candidates[:top_k]
 
     def precision(item):
         # Reward progressively longer common prefixes without changing eligibility.
@@ -459,9 +463,9 @@ def _rank_texts(question, texts, kinds, *, guard_question=None):
             pdf.sort(key=precision, reverse=True)
         ordered = iter(pdf)
         reordered.extend(next(ordered) if formats[item.index] == "pdf" else item for item in group)
-        if len(reordered) >= TOP_K:
+        if len(reordered) >= top_k:
             break
-    return reordered[:TOP_K]
+    return reordered[:top_k]
 
 
 class LexicalRetriever:

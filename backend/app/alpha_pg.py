@@ -11,6 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 from starlette.concurrency import run_in_threadpool
 
+from app import metrics
 from app.alpha import create_alpha_app
 from app.api.alpha_health import PersistenceHealth
 from app.api.alpha_http import ApiError, _error_response
@@ -48,6 +49,7 @@ from app.llm.ollama import OllamaLLMAdapter
 from app.repositories.blobs import LocalBlobStorage
 from app.repositories.db import create_db_engine
 from app.repositories.uow import UnitOfWorkFactory
+from app.retrieval.providers import Providers
 from app.services.errors import ServiceError
 from app.services.workspace_access import require_workspace
 
@@ -63,6 +65,7 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
     factory = UnitOfWorkFactory(app_engine)
     storage = LocalBlobStorage(config.blob_dir, min_free_bytes=config.min_free_disk_gb * 1024**3)
     auth = PgAuth(factory, config)
+    providers = Providers(config)
     secret = config.cursor_secret.get_secret_value().encode()
     if not secret:
         raise ValueError("FINDOCS_CURSOR_SECRET не может быть пустым.")
@@ -71,6 +74,8 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
         llm = OllamaLLMAdapter(config) if config.llm_provider == "ollama" else MockLLM()
 
     def probe():
+        if (config.blob_dir / "restore_in_progress").exists():
+            return PersistenceHealth("fail", "fail", "fail")
         db, migrations = "fail", "fail"
         try:
             with database_probe_transaction(factory) as uow:
@@ -92,8 +97,10 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
     @asynccontextmanager
     async def lifespan(_application):
         try:
-            yield
+            with metrics.scrape(config.metrics_port):
+                yield
         finally:
+            providers.close()
             app_engine.dispose()
 
     async def verify_database_mode():
@@ -153,9 +160,32 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
                 secret,
                 config.llm_max_concurrency,
                 config.chat_history_turns,
+                providers=providers,
+                mode=config.retriever,
+                diagnostics=config.search_diagnostics
+                and config.env in ("dev", "test")
+                and config.auth_mode == "accounts",
+                guard=guard if config.auth_mode == "accounts" else None,
             ),
         ),
     )
+
+    @app.middleware("http")
+    async def restore_guard(request, call_next):
+        if (
+            request.url.path not in ("/api/ready", "/api/health")
+            and (config.blob_dir / "restore_in_progress").exists()
+        ):
+            from app.api.alpha_http import _request_id
+
+            request.state.request_id = _request_id()
+            response = _error_response(
+                request, ApiError(503, "service_unavailable", "Восстановление данных.")
+            )
+            response.headers["X-Request-ID"] = request.state.request_id
+            response.headers["Cache-Control"] = "no-store"
+            return response
+        return await call_next(request)
 
     @app.exception_handler(ApiError)
     async def application_error(request: Request, exc: ApiError):
@@ -173,10 +203,8 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
                     meta={"action": action, "status": exc.status},
                 )
             except Exception as audit_error:
-                logger.warning(
-                    "Access denial audit failed: %s request_id=%s",
-                    type(audit_error).__name__,
-                    request.state.request_id,
+                metrics.event(
+                    logger, logging.WARNING, type(audit_error).__name__, request.state.request_id
                 )
         return _error_response(request, exc)
 
@@ -204,11 +232,7 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
             "service_unavailable": 503,
         }.get(exc.code)
         if status is None:
-            logger.error(
-                "Unknown service error type=%s request_id=%s",
-                type(exc).__name__,
-                request.state.request_id,
-            )
+            metrics.event(logger, logging.ERROR, type(exc).__name__, request.state.request_id)
             return await application_error(
                 request, ApiError(500, "internal_error", "Внутренняя ошибка сервера.")
             )
@@ -245,12 +269,13 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
         elif isinstance(exc, StorageUnavailable):
             cause = exc.__cause__
             number = getattr(cause, "errno", None)
-            logger.error(
-                "Storage unavailable: request_id=%s code=%s error_type=%s errno=%s",
+            safe_number = number if isinstance(number, int) else None
+            safe_code = exc.code if re.fullmatch(r"[a-z_]{1,48}", exc.code) else "storage_error"
+            metrics.event(
+                logger,
+                logging.ERROR,
+                f"{safe_code}.{type(cause).__name__} errno={safe_number}",
                 request.state.request_id,
-                exc.code,
-                type(cause).__name__ if cause is not None else "unknown",
-                number if isinstance(number, int) else None,
             )
             status, code = 503, "service_unavailable"
         elif isinstance(exc, (DeleteForbidden, Forbidden)):
@@ -263,11 +288,11 @@ def create_postgres_app(settings: AlphaSettings | None = None, *, llm=None):
             sqlstate = getattr(getattr(cause, "orig", None), "sqlstate", None)
             if not isinstance(sqlstate, str) or re.fullmatch(r"[0-9A-Z]{5}", sqlstate) is None:
                 sqlstate = "unknown"
-            logger.error(
-                "request_id=%s error_type=%s sqlstate=%s",
+            metrics.event(
+                logger,
+                logging.ERROR,
+                f"{type(exc).__name__} sqlstate={sqlstate}",
                 request.state.request_id,
-                type(exc).__name__,
-                sqlstate,
             )
         return await application_error(request, ApiError(status, code, message, details=details))
 

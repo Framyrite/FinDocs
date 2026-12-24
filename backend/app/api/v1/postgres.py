@@ -65,6 +65,7 @@ WORKSPACE_ACTIONS = {
     "listMessages": "chat.own",
     "getSource": "chat.own",
     "askQuestion": "chat.ask",
+    "searchDiagnostics": "search.diagnostics",
 }
 
 

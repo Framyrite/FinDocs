@@ -6,6 +6,8 @@ on:
       - main
     paths:
       - 'backend/**'
+      - 'experiments/**'
+      - 'deploy/backup/**'
       - '.github/workflows/**'
       - 'tests/**'
       - 'scripts/**'
@@ -17,6 +19,8 @@ on:
       - main
     paths:
       - 'backend/**'
+      - 'experiments/**'
+      - 'deploy/backup/**'
       - '.github/workflows/**'
       - 'tests/**'
       - 'scripts/**'
@@ -55,10 +59,10 @@ jobs:
           pwsh -NoProfile -Command '$files = @("../scripts/setup.ps1", "../scripts/check.ps1"); foreach ($file in $files) { $tokens = $null; $errors = $null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path, [ref]$tokens, [ref]$errors); if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_ }; exit 1 } }'
 
       - name: Run Ruff Linter
-        run: python -m ruff check . ../tests/
+        run: python -m ruff check . ../tests/ ../experiments/
 
       - name: Run Ruff Formatter Check
-        run: python -m ruff format --check . ../tests/
+        run: python -m ruff format --check . ../tests/ ../experiments/
 
       - name: Download tokenizer for TXT tests
         run: |
@@ -66,7 +70,7 @@ jobs:
           curl -fL --retry 3 "https://huggingface.co/intfloat/multilingual-e5-small/resolve/ada7b62be30f82b0bc5da131b0477721c8fc14e9/tokenizer.json" -o models/multilingual-e5-small/tokenizer.json
 
       - name: Run all tests (Unit & QA)
-        run: PYTHONPATH=.. python -m pytest tests/ ../tests/ -q
+        run: PYTHONPATH=.. python -m pytest tests/ ../tests/ ../experiments/ -q
 
   db-migrations:
     runs-on: ubuntu-latest
@@ -195,13 +199,14 @@ jobs:
           PYTHONPATH: .
           FINDOCS_A8_DISPOSABLE: "1"
           FINDOCS_A9_DISPOSABLE: "1"
+          FINDOCS_M13_DISPOSABLE: "1"
           FINDOCS_DATABASE_URL: postgresql+psycopg://findocs_migrator:findocs_migrator_dev@127.0.0.1:5432/findocs_a8
           FINDOCS_REQUIRE_DB_TESTS: "1"
           FINDOCS_TEST_APP_DATABASE_URL: postgresql+psycopg://findocs_app:findocs_app_dev@127.0.0.1:5432/findocs_a8
           FINDOCS_TEST_WORKER_DATABASE_URL: postgresql+psycopg://findocs_worker:findocs_worker_dev@127.0.0.1:5432/findocs_a8
         run: |
           # Model lifecycle tests change a global registry. Start each file from an empty DB.
-          for suite in a9 a8_embeddings a8_pinned a8_scope_snapshot a8_concurrency; do
+          for suite in a9 a8_embeddings a8_pinned a8_scope_snapshot a8_concurrency m13_postgres; do
             db="findocs_${suite}"
             createdb "$db"
             psql -v ON_ERROR_STOP=1 -d "$db" -f ../database/00_bootstrap.sql

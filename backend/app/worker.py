@@ -12,16 +12,18 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event, Thread
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from pydantic import TypeAdapter
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
+from app import metrics
 from app.core.alpha_config import AlphaSettings
 from app.domain.blobs import BlobKey
 from app.domain.documents import ProcessingRunResult
-from app.domain.exceptions import LeaseLost
+from app.domain.exceptions import LeaseLost, NotFound
+from app.domain.gamma_contracts import EmbeddingError, PublishGuard, RegistryChanged
 from app.domain.processing import ProcessingResult
 from app.legacy import database_owner
 from app.processing import (
@@ -37,6 +39,7 @@ from app.repositories.db import create_db_engine
 from app.repositories.gc import BlobGarbageCollector
 from app.repositories.retention import PgRetentionRepository
 from app.repositories.uow import UnitOfWorkFactory
+from app.retrieval.providers import Providers
 
 logger = logging.getLogger(__name__)
 APP_ROOT = Path(__file__).resolve().parents[1]
@@ -129,7 +132,9 @@ def parse_txt(data, document_id, lost, *, fmt="txt"):
 
 
 class Worker:
-    def __init__(self, factory, storage):
+    def __init__(self, factory, storage, config=None, *, providers=None):
+        self.config = config or AlphaSettings()
+        self.providers = providers or Providers(self.config)
         self.factory = factory
         self.storage = storage
         self.id = f"{socket.gethostname()}:{uuid4()}"
@@ -145,7 +150,9 @@ class Worker:
         with self.factory.begin_service() as uow:
             lease = uow.jobs.claim(
                 self.id,
-                frozenset({"process_document", "purge_document", "purge_workspace"}),
+                frozenset(
+                    {"process_document", "purge_document", "purge_workspace", "embed_backfill"}
+                ),
                 statement_timeout_ms=2000,
             )
         if lease is None:
@@ -157,7 +164,7 @@ class Worker:
                 else:
                     self.purge(lease)
             except Exception as exc:
-                logger.warning("Purge failed for job %s", lease.job_id)
+                metrics.event(logger, logging.WARNING, "purge_failed")
                 if lock_timed_out(exc):
                     self.defer_after_lock(lease)
                 else:
@@ -174,16 +181,23 @@ class Worker:
                         if uow.jobs.heartbeat(lease, statement_timeout_ms=2000):
                             continue
                 except Exception:
-                    logger.error("Worker heartbeat failed for job %s", lease.job_id)
+                    metrics.event(logger, logging.ERROR, "heartbeat_failed")
                 lost.set()
                 return
 
         heartbeat = Thread(target=renew, daemon=True)
         heartbeat.start()
         try:
-            self.process(lease, lost)
+            if lease.kind == "embed_backfill":
+                self.backfill(lease, lost)
+            else:
+                self.process(lease, lost)
         except LeaseLost:
-            logger.info("Worker lease lost for job %s", lease.job_id)
+            metrics.event(logger, logging.INFO, "lease_lost")
+        except EmbeddingError as exc:
+            metrics.event(logger, logging.ERROR, exc.code)
+            if not lost.is_set():
+                self.mark_failed(lease, "processing_failed", retryable=exc.retryable)
         except Exception as exc:
             lock_timeout = lock_timed_out(exc)
             code = next(
@@ -202,17 +216,7 @@ class Worker:
             )
             if isinstance(exc, OfficeDocumentError):
                 code = exc.code
-            frame = exc.__traceback__
-            while frame is not None and frame.tb_next is not None:
-                frame = frame.tb_next
-            logger.error(
-                "job_id=%s error_type=%s location=%s:%s code=%s",
-                lease.job_id,
-                type(exc).__name__,
-                frame.tb_frame.f_code.co_name if frame else "unknown",
-                frame.tb_lineno if frame else 0,
-                code,
-            )
+            metrics.event(logger, logging.ERROR, code)
             if not lost.is_set() and not lock_timeout:
                 self.mark_failed(
                     lease,
@@ -224,7 +228,7 @@ class Worker:
             stopped.set()
             heartbeat.join(timeout=3)
             if heartbeat.is_alive():
-                logger.warning("Worker heartbeat did not stop for job %s", lease.job_id)
+                metrics.event(logger, logging.WARNING, "heartbeat_timeout")
         if lock_timeout:
             self.defer_after_lock(lease)
         return True
@@ -233,15 +237,17 @@ class Worker:
         with self.job_transaction() as uow:
             uow.jobs.defer_after_lock(lease)
             uow.commit()
-        logger.info("Worker deferred locked job %s", lease.job_id)
+        metrics.event(logger, logging.INFO, "job_deferred")
 
     def mark_failed(self, lease, code, *, retryable):
         try:
             with self.job_transaction() as uow:
                 uow.processing.mark_failed(uow, lease, code, retryable)
                 uow.commit()
+            if not retryable or lease.attempt >= lease.max_attempts:
+                metrics.failed_job(lease.kind, code)
         except LeaseLost:
-            logger.info("Worker lease lost for job %s", lease.job_id)
+            metrics.event(logger, logging.INFO, "lease_lost")
 
     def process(self, lease, lost):
         require_lease(lost)
@@ -263,15 +269,16 @@ class Worker:
                 """),
                 {"doc": lease.document_id, "job": lease.job_id, "token": lease.lease_token},
             )
-            fmt = uow.conn.execute(
-                text("SELECT format FROM findocs.documents WHERE id=:doc AND deleted_at IS NULL"),
-                {"doc": lease.document_id},
-            ).scalar_one_or_none()
-            if fmt is None:
-                raise LeaseLost("document_gone")
             require_lease(lost)
             if not uow.jobs.is_active(lease):
                 raise LeaseLost("lease_lost")
+            registry = uow.embeddings.profiles()
+            # The service lease carries the workspace key consumed by documents.get.
+            try:
+                document = uow.documents.get(lease, lease.document_id)
+            except NotFound:
+                raise LeaseLost("document_gone") from None
+            fmt = document.format
             uow.blobs.reserve(uow, extracted, lease.workspace_id, timedelta(hours=1))
             uow.commit()
         require_lease(lost)
@@ -297,11 +304,60 @@ class Worker:
             "chars": len(result.extracted_text),
             "pages": result.page_count or 0,
         }
-        with self.job_transaction() as uow:
-            uow.processing.publish_run(
-                uow, lease, ProcessingRunResult(run_id, result, blob, {}, stats)
-            )
-            uow.commit()
+        cache = {}
+        for _ in range(4):
+            required = [s for s in (registry.active, registry.building) if s]
+            if self.config.embeddings_required and not required:
+                raise EmbeddingError("unavailable")
+            for spec in required:
+                if spec not in cache:
+                    provider = self.providers.get(spec)
+                    rows = []
+                    for start in range(0, len(result.chunks), spec.max_batch):
+                        require_lease(lost)
+                        batch = result.chunks[start : start + spec.max_batch]
+                        rows.extend(provider.embed_documents([c.content for c in batch]))
+                    cache[spec] = rows
+            require_lease(lost)
+            guard = PublishGuard(registry.epoch, document.version, document.active_run_id)
+            matrix = {spec.model_id: cache[spec] for spec in required}
+            try:
+                with self.job_transaction() as uow:
+                    uow.processing.publish_run(
+                        uow,
+                        lease,
+                        ProcessingRunResult(run_id, result, blob, matrix, stats),
+                        guard=guard if required else None,
+                    )
+                    uow.commit()
+                return
+            except RegistryChanged:
+                with self.job_transaction() as uow:
+                    registry = uow.embeddings.profiles()
+        raise RegistryChanged
+
+    def backfill(self, lease, lost):
+        mid = int(lease.payload["model_id"])
+        rid = UUID(lease.payload["run_id"])
+        while True:
+            require_lease(lost)
+            with self.job_transaction() as uow:
+                spec = uow.embeddings.by_id(mid)
+                batch = uow.embeddings.missing_chunks(lease, mid, rid, spec.max_batch)
+                if not batch:
+                    # missing_chunks locks the registry, document and fenced job.
+                    if not uow.jobs.is_active(lease):
+                        raise LeaseLost("lease_lost")
+                    self.finish_locked_job(uow, lease)
+                    uow.commit()
+                    return
+            provider = self.providers.get(spec)
+            vectors = provider.embed_documents([chunk.content for chunk in batch])
+            rows = dict(zip((c.chunk_id for c in batch), vectors, strict=True))
+            require_lease(lost)
+            with self.job_transaction() as uow:
+                uow.embeddings.write_backfill(lease, mid, rid, rows)
+                uow.commit()
 
     def purge_workspace(self, lease):
         params = {
@@ -385,16 +441,20 @@ class Worker:
                     """),
                     params,
                 )
-            uow.conn.execute(
-                text("""
-                    UPDATE findocs.jobs SET status = 'succeeded', lease_token = NULL,
-                        lease_until = NULL, locked_by = NULL,
-                        finished_at = now(), updated_at = now()
-                    WHERE id = :job
-                """),
-                params,
-            )
+            self.finish_locked_job(uow, lease)
             uow.commit()
+
+    @staticmethod
+    def finish_locked_job(uow, lease):
+        uow.conn.execute(
+            text("""
+                UPDATE findocs.jobs SET status = 'succeeded', lease_token = NULL,
+                    lease_until = NULL, locked_by = NULL,
+                    finished_at = now(), updated_at = now()
+                WHERE id = :job
+            """),
+            {"job": lease.job_id},
+        )
 
     def purge(self, lease):
         params = {"doc": lease.document_id, "job": lease.job_id, "lease": lease.lease_token}
@@ -463,6 +523,7 @@ class Worker:
             ("workspace purge recovery", self.recover_workspace_purges),
             ("document purge recovery", self.recover_document_purges),
             ("retention", self.retention),
+            ("retired vectors", self.cleanup_vectors),
             ("pending chats", lambda: self.recover_chats(timeout_seconds)),
             (
                 "blob gc",
@@ -474,7 +535,12 @@ class Worker:
             try:
                 operation()
             except Exception as exc:
-                logger.error("Worker maintenance=%s error_type=%s", name, type(exc).__name__)
+                metrics.event(logger, logging.ERROR, f"{name}.{type(exc).__name__}")
+
+    def cleanup_vectors(self):
+        with self.job_transaction() as uow:
+            uow.embeddings.cleanup_retired(500)
+            uow.commit()
 
     def reap(self):
         with self.factory.begin_service() as uow:
@@ -528,7 +594,7 @@ class Worker:
                 )
             uow.commit()
             if workspaces:
-                logger.warning("Requeued %s overdue workspace purge(s)", len(workspaces))
+                metrics.event(logger, logging.WARNING, "workspace_purge_requeued")
 
     def recover_document_purges(self):
         # Lock tombstones before inspecting jobs, matching delete/publish/purge lock order.
@@ -575,7 +641,7 @@ class Worker:
                 )
             uow.commit()
             if documents:
-                logger.warning("Requeued %s overdue document purge(s)", len(documents))
+                metrics.event(logger, logging.WARNING, "document_purge_requeued")
 
     def retention(self):
         with self.factory.begin_service() as uow:
@@ -637,12 +703,12 @@ def run_iteration(worker, timeout_seconds, next_sweep):
         try:
             worker.sweep(timeout_seconds)
         except Exception as exc:
-            logger.error("Worker sweep failed: %s", type(exc).__name__)
+            metrics.event(logger, logging.ERROR, f"sweep.{type(exc).__name__}")
     try:
         if not worker.run_one():
             time.sleep(0.5)
     except Exception as exc:
-        logger.error("Worker iteration failed: %s", type(exc).__name__)
+        metrics.event(logger, logging.ERROR, f"iteration.{type(exc).__name__}")
         time.sleep(2)
     return next_sweep
 
@@ -653,13 +719,13 @@ def wait_for_database(factory, mode):
             database_owner(factory, mode)
             return
         except OperationalError:
-            logger.warning("Worker database is unavailable; retrying in %s seconds", delay)
+            metrics.event(logger, logging.WARNING, "database_unavailable")
             time.sleep(delay)
     database_owner(factory, mode)
 
 
 def main():
-    logging.basicConfig(level=logging.INFO)
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     config = AlphaSettings()
     if config.worker_database_url is None:
         raise SystemExit("Требуется FINDOCS_WORKER_DATABASE_URL.")
@@ -669,12 +735,15 @@ def main():
         try:
             wait_for_database(factory, config.auth_mode)
         except Exception as exc:
-            logger.error("Worker cannot verify database mode: %s", type(exc).__name__)
+            metrics.event(logger, logging.ERROR, f"database_mode.{type(exc).__name__}")
             raise SystemExit("Не удалось подтвердить режим БД для воркера.") from None
-        worker = Worker(factory, LocalBlobStorage(config.blob_dir))
+        if (config.blob_dir / "restore_in_progress").exists():
+            raise SystemExit("Восстановление данных не завершено.")
+        worker = Worker(factory, LocalBlobStorage(config.blob_dir), config)
         next_sweep = 0.0
-        while True:
-            next_sweep = run_iteration(worker, config.llm_timeout_seconds, next_sweep)
+        with metrics.scrape(config.metrics_port, metrics.WorkerGauges(factory, config.blob_dir)):
+            while not (config.blob_dir / "restore_in_progress").exists():
+                next_sweep = run_iteration(worker, config.llm_timeout_seconds, next_sweep)
     finally:
         engine.dispose()
 

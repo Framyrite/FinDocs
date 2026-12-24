@@ -22,7 +22,10 @@ def require_workspace(
         raise ServiceError("workspace_not_found", "Пространство не найдено.")
     row = rows[0]
     role, status = row["my_role"], row["status"]
-    if action in ("document.write", "document.delete", "folder.write") and role == "viewer":
+    if (
+        action in ("document.write", "document.delete", "folder.write", "search.diagnostics")
+        and role == "viewer"
+    ):
         raise ServiceError("forbidden", "Недостаточно прав.", details={"required_role": "editor"})
     if (
         action
