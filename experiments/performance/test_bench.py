@@ -19,3 +19,17 @@ def test_refuse_non_test_database(monkeypatch):
         )
     with pytest.raises(SystemExit):
         run(SimpleNamespace(disposable="findocs"))
+
+
+def test_stages_count_errors_without_collecting_payload():
+    from experiments.performance.instrumentation import stage_times
+
+    from app import metrics
+
+    seen = []
+    with stage_times(lambda op, _start, status: seen.append((op, status))):
+        with metrics.observe(metrics.retrieval):
+            pass
+        with pytest.raises(RuntimeError), metrics.observe(metrics.generation):
+            raise RuntimeError("sensitive prompt")
+    assert seen == [("retrieval", 200), ("generation", 500)]

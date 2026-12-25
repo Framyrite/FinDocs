@@ -7,6 +7,8 @@ import math
 import os
 import re
 import secrets
+import subprocess
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -26,23 +28,33 @@ from app.repositories.db import create_db_engine
 from app.repositories.uow import UnitOfWorkFactory
 from app.worker import Worker
 
+if __package__:
+    from .instrumentation import ollama_info, resource_samples, stage_times
+else:
+    from instrumentation import ollama_info, resource_samples, stage_times
 
-def sample(i):
+
+def sample(i, pages=1):
     from docx import Document
     from reportlab.pdfgen.canvas import Canvas
 
     fmt = ("txt", "pdf", "docx")[i % 3]
     text = f"Course {i}. Library: return books within 14 days."
     if fmt == "txt":
-        return fmt, text.encode()
+        return fmt, "\n".join([text] * pages).encode()
     out = io.BytesIO()
     if fmt == "pdf":
         c = Canvas(out)
-        c.drawString(40, 700, text)
+        for n in range(pages):
+            c.drawString(40, 700, text if pages == 1 else f"{text} Page {n + 1}")
+            c.showPage()
         c.save()
     else:
         doc = Document()
-        doc.add_paragraph(text)
+        for n in range(pages):
+            if n:
+                doc.add_page_break()
+            doc.add_paragraph(text)
         doc.save(out)
     return fmt, out.getvalue()
 
@@ -59,6 +71,16 @@ def summarize(rows):
             "errors": sum(not 200 <= r["status"] < 300 for r in matched),
             "limited": sum(r["status"] == 429 for r in matched),
         }
+
+
+def stop_worker(child):
+    if child.poll() is None:
+        child.terminate()
+        try:
+            child.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
 
 
 def run(args):
@@ -91,6 +113,9 @@ def run(args):
         auth_mode="accounts",
         metrics_port=0,
     )
+    if args.repeats < 1:
+        raise ValueError("repeats must be positive")
+    model = ollama_info(cfg)
     args.out.mkdir(parents=True, exist_ok=False)
     rows = []
     proc = psutil.Process()
@@ -107,14 +132,47 @@ def run(args):
         except Exception as exc:
             log(op, t, 0, kind=type(exc).__name__)
             raise
-        log(op, t, r.status_code)
+        extra = {}
+        if op.startswith("answer_") and r.is_success:
+            answer = r.json()["assistant_message"]
+            extra.update(
+                sources=len(answer["sources"]),
+                degraded=answer.get("meta", {}).get("degraded", False),
+            )
+        log(op, t, r.status_code, **extra)
         return r
 
     with ExitStack() as stack:
         engine = create_db_engine(worker_url)
         stack.callback(engine.dispose)
         factory = UnitOfWorkFactory(engine, engine)
-        worker = Worker(factory, LocalBlobStorage(cfg.blob_dir), cfg)
+        processes = {}
+        if args.worker_process:
+            child_env = {k: v for k, v in os.environ.items() if not k.startswith("FINDOCS_")}
+            child_env.update(
+                FINDOCS_ENV="test",
+                FINDOCS_BLOB_DIR=str(cfg.blob_dir.resolve()),
+                FINDOCS_WORKER_DATABASE_URL=worker_url,
+                FINDOCS_EMBEDDING_DIR=str(cfg.embedding_dir.resolve()),
+                FINDOCS_EMBEDDING_PROVIDER=cfg.embedding_provider,
+                FINDOCS_METRICS_PORT="0",
+            )
+            child = subprocess.Popen([sys.executable, "-m", "app.worker"], env=child_env)
+            stack.callback(stop_worker, child)
+            processes["worker"] = (psutil.Process(child.pid), True)
+            processes["api"] = (proc, False)
+            worker = None
+        else:
+            worker = Worker(factory, LocalBlobStorage(cfg.blob_dir), cfg)
+            stack.callback(worker.providers.close)
+            processes["api_worker"] = (proc, True)
+        if args.ollama_pid:
+            server_proc = psutil.Process(args.ollama_pid)
+            if args.llm != "ollama" or server_proc.name().lower() != "ollama":
+                raise ValueError("expected a dedicated Ollama process")
+            processes["ollama"] = (server_proc, True)
+        resources = stack.enter_context(resource_samples(processes))
+        stack.enter_context(stage_times(log))
         app = create_postgres_app(cfg)
         server = stack.enter_context(TestClient(app, base_url="https://testserver"))
         users = []
@@ -149,7 +207,7 @@ def run(args):
             for i in range(5 if args.rel05 else args.count):
                 k = i % 5
                 c, ws, _ = users[k]
-                fmt, payload = sample(i)
+                fmt, payload = sample(i, args.pages)
                 t = time.monotonic()
                 r = call(
                     c,
@@ -173,7 +231,10 @@ def run(args):
                     queue = u.monitoring.queue_stats()
                 state = "timeout"
                 while time.monotonic() - t < 240:
-                    worker.run_one()
+                    if worker:
+                        worker.run_one()
+                    elif child.poll() is not None:
+                        raise RuntimeError("standalone worker exited")
                     state = c.get(doc).json()["status"]
                     if state in ("ready", "error"):
                         break
@@ -183,6 +244,7 @@ def run(args):
                     t,
                     200 if state == "ready" else 500,
                     bytes=len(payload),
+                    pages=args.pages if fmt == "pdf" else None,
                     depth=queue.depth,
                     age=queue.oldest_wait_seconds,
                 )
@@ -264,8 +326,10 @@ def run(args):
                         phase = f"answer_{n}_" + ("warm" if rep else "first")
                         list(pool.map(lambda i, phase=phase: session(i, phase), range(n)))
         finally:
-            worker.providers.close()
+            stack.close()
             result = {
+                "resources": resources,
+                "model": model,
                 "seconds": time.monotonic() - started,
                 "mode": args.mode,
                 "llm": args.llm,
@@ -295,6 +359,9 @@ if __name__ == "__main__":
     )
     p.add_argument("--count", type=int, choices=(50, 500), default=50)
     p.add_argument("--repeats", type=int, default=3)
+    p.add_argument("--pages", type=int, choices=range(1, 21), default=1)
+    p.add_argument("--worker-process", action="store_true")
+    p.add_argument("--ollama-pid", type=int)
     p.add_argument("--llm", choices=("mock", "ollama"), default="mock")
     p.add_argument("--mode", choices=("lexical", "fts", "vector", "hybrid"), default="lexical")
     run(p.parse_args())

@@ -125,3 +125,38 @@ def test_repair_never_reprocesses_missing_original(tmp_path):
     ]
     u.documents.request_reprocess.assert_not_called()
     u.commit.assert_not_called()
+
+
+def test_export_failure_does_not_ack_pending(tmp_path, monkeypatch):
+    factory = MagicMock()
+    u = factory.begin_service.return_value.__enter__.return_value
+    u.recovery.list_unexported.return_value = (deletion(),)
+    archive = Journal(tmp_path, b"x" * 32)
+    monkeypatch.setattr(archive, "append", MagicMock(side_effect=OSError))
+    with pytest.raises(OSError):
+        archive.drain(factory)
+    u.recovery.mark_exported.assert_not_called()
+    u.commit.assert_not_called()
+
+
+def test_restic_failure_preserves_last_good_pair(tmp_path, monkeypatch):
+    factory = MagicMock()
+    rec = factory.begin_service.return_value.__enter__.return_value.recovery
+    archive = Journal(tmp_path, b"x" * 32)
+    previous = tmp_path / "previous.manifest"
+    previous.write_bytes(b"untouched")
+
+    def fail_restic(tool, *args, **kwargs):
+        if tool == "pg_dump":
+            args[-1].write_bytes(b"synthetic dump")
+            return ""
+        assert tool == "restic"
+        raise RuntimeError("restic failed")
+
+    monkeypatch.setattr("app.admin.recovery.command", fail_restic)
+    monkeypatch.setattr("app.admin.recovery.revision", lambda _: "test")
+    with pytest.raises(RuntimeError, match="restic failed"):
+        backup(factory, "postgresql://localhost/test", tmp_path, archive, "test")
+    rec.release.assert_called_once()
+    assert list(tmp_path.glob("*.manifest")) == [previous]
+    assert previous.read_bytes() == b"untouched"
