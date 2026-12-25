@@ -152,6 +152,34 @@
   margin-top: 24px;
 }
 
+.library-page .documents-columns,
+.library-page .document-row {
+  grid-template-columns: 44px minmax(0, 1fr) 190px minmax(0, 1fr) 200px;
+}
+
+.library-page .document-actions {
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.library-page .document-actions details {
+  min-width: 0;
+  flex: 1;
+}
+
+.library-page .document-actions details button {
+  display: block;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.library-page .document-actions summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 700px) {
   .library-page .app-header {
     flex-wrap: wrap;
@@ -167,7 +195,9 @@
     flex-wrap: wrap;
     gap: 12px;
   }
+}
 
+@media (max-width: 1000px) {
   .library-page .documents-columns {
     display: none;
   }
@@ -184,8 +214,10 @@
   }
 
   .library-page .document-actions {
-    grid-column: 2;
-    grid-row: 1;
+    grid-column: 1 / -1;
+    grid-row: 4;
+    justify-content: flex-start;
+    flex-wrap: wrap;
   }
 
   .library-page .document-status-cell {
