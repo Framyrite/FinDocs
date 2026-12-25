@@ -1,6 +1,8 @@
-# Backend Gamma · передача на ревью 24.12.2026
+# Backend Gamma · передача на ревью 26.12.2026
 
-Локальная ветка `feat/mvp2-gamma-rag` от [main после PR #36](https://github.com/Framyrite/FinDocs/commit/64c704fc5789d1740befd6badb7b7225f422f942). Схема 0016_recovery_replay. Код не опубликован. [Контракты Gamma](../../docs/mvp2.0/gamma-contracts.md), OpenAPI, миграции, роли и release gate Beta не изменялись. В репозитории чата добавлено только чтение существующего поля meta. Старые запросы и миграции A8/A9 остаются в зоне владельца БД.
+Повторная проверка перед PR на `b919e7f` — 549 passed, 134 skipped, Ruff без замечаний. Восстановление с проверкой порчи файла заняло 2,52 с. Schemathesis повторно подтвердил 105 ответов по 53 операциям. Добавлен [прогон с отдельным worker и реальным E5-small](gamma-performance-baseline.md). После #36 ветка main обновилась до `a543143`, изменился только frontend/package-lock.json. F4 вошёл в #34, отдельного подтверждения отсутствия legacy-потребителей от Анны пока нет.
+
+Локальная ветка `feat/mvp2-gamma-rag` от [main после PR #36](https://github.com/Framyrite/FinDocs/commit/64c704fc5789d1740befd6badb7b7225f422f942). Схема 0016_recovery_replay. [Контракты Gamma](../../docs/mvp2.0/gamma-contracts.md), OpenAPI, миграции, роли и release gate Beta не изменялись. В репозитории чата добавлено только чтение существующего поля meta. Старые запросы и миграции A8/A9 остаются в зоне владельца БД.
 
 | Изменение | Результат |
 |---|---|
@@ -63,7 +65,7 @@ FINDOCS_M13_DISPOSABLE=1 FINDOCS_M13_MODEL_ROOT=/mnt/models HF_HUB_OFFLINE=1 pyt
 
 | Место | Что проверить перед отключением |
 |---|---|
-| `frontend/src/api/client.ts`, клиенты документов и чатов | Основные запросы идут через v1. Нужны подтверждение F4 Аней и проверка строгого клиента с meta |
+| `frontend/src/api/client.ts`, клиенты документов и чатов | Основные запросы идут через v1. Нужны проверка строгого клиента с meta и подтверждение Ани об отсутствии legacy-потребителей |
 | `scripts/setup.sh:56`, `qa/demo/demo_runbook.md:6` | Остались прямые инструкции запуска app.main:app |
 | `backend/app/main.py`, `documents/repository.py`, `legacy_init.py`, `legacy.py` | Локальный runtime использует LocalFileDocumentRepository. Проверка режима БД из legacy.py нужна API и worker |
 | `tests/test_smoke.py`, `tests/test_api_documents.py`, `backend/tests/test_documents_api.py`, `test_chat_api.py`, `test_document_repository.py` и связанные регрессии | Прямые пользователи старого приложения и файлового хранилища. Разделить исторические и действующие проверки перед удалением |
