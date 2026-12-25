@@ -558,7 +558,7 @@ it("ошибка создания видна внутри открытого с�
 });
 
 it("переход в другой чат сбрасывает явный выбор документов", async () => {
-  mount();
+  mount(true);
   await loaded();
 
   await userEvent.click(
@@ -595,6 +595,27 @@ it("переход в другой чат сбрасывает явный выб
       name: "Область поиска: Документы не выбраны",
     }),
   ).toBeInTheDocument();
+
+  const checksBeforeReturn = vi.mocked(documentsApi.getDocument).mock.calls
+    .length;
+  vi.mocked(chatsApi.getChat).mockResolvedValue(chat);
+  await userEvent.click(
+    screen.getByRole("button", { name: "Исходный чат", exact: true }),
+  );
+  await loaded();
+  await screen.findByRole("button", {
+    name: "Область поиска: Выбрано файлов: 1",
+  });
+  await waitFor(() =>
+    expect(
+      vi.mocked(documentsApi.getDocument).mock.calls.length,
+    ).toBeGreaterThan(checksBeforeReturn),
+  );
+  expect(documentsApi.getDocument).toHaveBeenLastCalledWith(
+    chat.workspace_id,
+    documentFixture.id,
+    expect.any(AbortSignal),
+  );
 });
 
 it("отправляет вопрос, сразу очищает поле и показывает серверные сообщения без дублей", async () => {
@@ -624,9 +645,30 @@ it("отправляет вопрос, сразу очищает поле и п�
   );
   expect(input).toHaveValue("");
   expect(input).toBeDisabled();
+  expect(screen.getAllByText(exchange.user_message.content)).toHaveLength(1);
+  const request = vi.mocked(messagesApi.createMessage).mock.calls[0][2];
+  const user = {
+    ...exchange.user_message,
+    client_message_id: request.client_message_id,
+  };
+  vi.mocked(messagesApi.listMessages).mockResolvedValueOnce({
+    items: [user],
+    next_cursor: null,
+  });
+  fireEvent.focus(window);
+  await waitFor(() =>
+    expect(messagesApi.listMessages).toHaveBeenCalledTimes(2),
+  );
+  await waitFor(() =>
+    expect(
+      document.querySelector(`[data-message-id="${user.id}"]`),
+    ).toHaveTextContent(user.content),
+  );
+  expect(screen.getAllByText(user.content)).toHaveLength(1);
   await act(async () =>
     pending.resolve({
       ...exchange,
+      user_message: user,
       chat,
     } as import("../../types/api-v1").MessageExchange),
   );

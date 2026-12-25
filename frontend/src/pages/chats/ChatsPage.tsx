@@ -28,6 +28,7 @@ import {
 import { useAuth } from "../../auth/auth-context";
 import { WorkspaceHeader } from "../../components/WorkspaceHeader";
 import { useCurrentWorkspace } from "../../hooks/useCurrentWorkspace";
+import { useChatScope } from "../../hooks/useChatScope";
 import { useChatMessages } from "../../hooks/useChatMessages";
 import { useMessageSender } from "../../hooks/useMessageSender";
 import { MessageComposer } from "./MessageComposer";
@@ -304,7 +305,7 @@ function ChatDetails({
     }
   }, [externalBusy]);
   const [chat, setChat] = useState<Chat | null>(null);
-  const [scope, setScope] = useState<ChatScope | null>(null);
+  const [scope, setScope] = useChatScope(sessionSignal, workspaceId, chatId);
   const [scopeReview, setScopeReview] = useState<{
     value: ChatScope | null;
     blocked: boolean;
@@ -735,6 +736,7 @@ function ChatDetails({
             chatId={chat.id}
             sessionSignal={sessionSignal}
             history={history}
+            pendingRequest={sender.phase === "blocked" ? null : sender.request}
             onRefresh={refreshMetadata}
             onRetry={sender.recover}
             retryDisabled={
@@ -747,6 +749,9 @@ function ChatDetails({
           />
           <MessageComposer
             sender={sender}
+            attemptInHistory={
+              sender.phase !== "blocked" && !history.isLoading && !history.error
+            }
             scope={scope}
             generating={generating}
             historyReady={
