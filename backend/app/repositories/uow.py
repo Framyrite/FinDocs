@@ -16,12 +16,15 @@ from app.repositories.auth import (
 from app.repositories.blobs import PgBlobRecordRepository
 from app.repositories.chats import PgChatRepository
 from app.repositories.documents import PgDocumentRepository
+from app.repositories.embeddings import PgEmbeddingRepository
 from app.repositories.folders import PgFolderRepository
 from app.repositories.gc import PgAuditRepository, PgDeletionJournalRepository
 from app.repositories.invitations import PgInvitationRepository
 from app.repositories.jobs import PgJobRepository
+from app.repositories.monitoring import PgMonitoring
 from app.repositories.preview import PgPreviewRepository
 from app.repositories.processing import PgProcessingRepository
+from app.repositories.recovery import PgRecovery
 from app.repositories.scope import PgScopeResolver
 from app.repositories.workspaces import PgWorkspaceRepository
 
@@ -41,7 +44,9 @@ class UnitOfWork:
         self.documents = PgDocumentRepository(conn)
         self.folders = PgFolderRepository(conn)
         self.preview = PgPreviewRepository(conn, self.documents)
+        self.embeddings = PgEmbeddingRepository(conn)
         self.processing = PgProcessingRepository(conn)
+        self.monitoring = PgMonitoring(conn)
         self.jobs = PgJobRepository(conn, worker_engine=worker_engine)
         self.audit = PgAuditRepository(conn)
         self.deletions = PgDeletionJournalRepository(conn)
@@ -87,6 +92,7 @@ class UnitOfWorkFactory:
             raise RuntimeError("worker_engine is not configured")
         with self._worker_engine.connect() as conn:
             uow = UnitOfWork(conn, worker_engine=self._worker_engine)
+            uow.recovery = PgRecovery(conn, self._worker_engine)
             try:
                 yield uow
                 if not uow._committed:

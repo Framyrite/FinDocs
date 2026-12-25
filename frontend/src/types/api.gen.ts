@@ -729,7 +729,13 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Диагностический поиск без генерации (только при FINDOCS_SEARCH_DIAGNOSTICS=true; не на demo) */
+    /**
+     * Диагностический поиск без генерации (только при FINDOCS_SEARCH_DIAGNOSTICS=true; не на demo)
+     * @description Только dev/test с включённым флагом, иначе 404. Только editor/owner.
+     *     Без LLM. При недоступности адаптера hybrid возвращает FTS и degraded=true,
+     *     явный vector возвращает 503 service_unavailable. Для слишком длинного
+     *     ввода явного vector возвращается 422 validation_error. Соседи исключены.
+     */
     post: operations["searchDiagnostics"];
     delete?: never;
     options?: never;
@@ -1102,7 +1108,10 @@ export interface components {
       /** @description Обязательное поле: участвует в fingerprint идемпотентности */
       use_history: boolean;
     };
-    /** @enum {string} */
+    /**
+     * @description partial только после отдельной приёмки при FINDOCS_ALLOW_PARTIAL и наличии проверенных источников. Иначе при частичной поддержке возвращается insufficient_info.
+     * @enum {string}
+     */
     AnswerStatus: "answered" | "partial" | "insufficient_info";
     UserMessage: {
       client_message_id: components["schemas"]["Uuid"];
@@ -1118,13 +1127,20 @@ export interface components {
       use_history: boolean;
       created_at: components["schemas"]["Timestamp"];
     };
-    AssistantMessage: {
-      id: components["schemas"]["Uuid"];
-      seq: number;
+    RetrievalMeta: {
       /**
-       * @description discriminator enum property added by openapi-typescript
+       * @description Фактический режим
        * @enum {string}
        */
+      retriever: "lexical" | "fts" | "vector" | "hybrid";
+      degraded: boolean;
+    };
+    AssistantMessage: {
+      id: components["schemas"]["Uuid"];
+      /** @description Только для завершённых нескрытых ответов Gamma. Для старых записей допустимо отсутствие. */
+      meta?: components["schemas"]["RetrievalMeta"];
+      seq: number;
+      /** @constant */
       role: "assistant";
       reply_to_id: components["schemas"]["Uuid"];
       /** @enum {string} */
@@ -1149,7 +1165,14 @@ export interface components {
       sources: components["schemas"]["Source"][];
       created_at: components["schemas"]["Timestamp"];
       updated_at: components["schemas"]["Timestamp"];
-    };
+    } & (unknown &
+      unknown & {
+        /**
+         * @description discriminator enum property added by openapi-typescript
+         * @enum {string}
+         */
+        role: "assistant";
+      });
     Message:
       | components["schemas"]["UserMessage"]
       | components["schemas"]["AssistantMessage"];
@@ -1274,7 +1297,12 @@ export interface components {
       top_k: number;
     };
     SearchResult: {
-      retriever: string;
+      /**
+       * @description Фактический режим
+       * @enum {string}
+       */
+      retriever: "lexical" | "fts" | "vector" | "hybrid";
+      /** @description Публичный псевдоним использованной модели */
       embedding_model: string | null;
       /** @description Векторная ветка недоступна, использован только лексический поиск */
       degraded: boolean;
@@ -1288,7 +1316,7 @@ export interface components {
         content: string;
         location: components["schemas"]["Location"];
       }[];
-    };
+    } & (unknown & unknown);
     PreviewInfo: {
       document_id: components["schemas"]["Uuid"];
       format: components["schemas"]["DocumentFormat"];
@@ -3018,6 +3046,15 @@ export interface operations {
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
       422: components["responses"]["Validation"];
+      /** @description service_unavailable, запрошенная ветка недоступна */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
     };
   };
 }

@@ -179,10 +179,15 @@ def rank_texts(
     original = _rank_texts(question, texts, formats)
     if single_document:
         ordinal = _ordinal_match(question, texts, formats)
-        if ordinal:
-            return (
-                ordinal + [item for item in original if item.index != ordinal[0].index][: TOP_K - 1]
+        if ordinal and all(item.index != ordinal[0].index for item in original):
+            # Preserve the order of the normal ranking, including PDF tie-breakers.
+            candidate = ordinal[0]
+            position = next(
+                (i for i, hit in enumerate(original) if hit.coverage < candidate.coverage),
+                len(original),
             )
+            original.insert(position, candidate)
+            return original[:TOP_K]
     if original or expanded == question:
         return original
     return _rank_texts(expanded, texts, formats, guard_question=question)
@@ -231,8 +236,21 @@ def _ordinal_match(question, texts, formats):
     if len(found) != 1:
         return []
     query_stems = set(normalize_stems(question)) - QUERY_FILLER_STEMS
-    matches = query_stems & set(normalize_stems(texts[found[0]]))
-    return [LexicalMatch(found[0], len(matches) / len(query_stems), len(matches), 0)]
+    view = search_text(texts[found[0]], formats[found[0]]) if formats else texts[found[0]]
+    matches = query_stems & set(normalize_stems(view))
+    # Two terms alone do not establish the context of a contract or a deadline.
+    # Allow short person questions and periods supported by a nearby date range.
+    meaningful = query_stems - {"кто"}
+    if chronological:
+        meaningful = {stem for stem in meaningful if not stem.startswith("хроно")}
+    if not meaningful or len(matches & meaningful) / len(meaningful) < FALLBACK_COVERAGE:
+        return []
+    if len(matches & meaningful) < MIN_FALLBACK_MATCHES and not (
+        chronological or (stems[0] == "кто" and 3 <= len(stems) <= 5 and stems[2] in ordinals)
+    ):
+        return []
+    coverage = len(matches) / len(query_stems)
+    return [LexicalMatch(found[0], coverage, len(matches), 0)]
 
 
 BIB_AUTHOR = frozenset({"автор", "автора", "автором"})

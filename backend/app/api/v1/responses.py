@@ -3,7 +3,8 @@
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema
+from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from app.api.v1.cursors import MAX_TOKEN_LENGTH
 from app.api.v1.pg_chat_inputs import ScopeInput
@@ -340,6 +341,17 @@ class GenerationError(ApiResponse):
     message: str
 
 
+class RetrievalMeta(ApiResponse):
+    retriever: Literal["lexical", "fts", "vector", "hybrid"]
+    degraded: bool
+
+    @model_validator(mode="after")
+    def check_fallback(self):
+        if self.degraded and self.retriever != "fts":
+            raise ValueError("degraded retrieval requires FTS")
+        return self
+
+
 class AssistantMessage(ApiResponse):
     id: UUID
     seq: Annotated[int, Field(ge=2)]
@@ -353,6 +365,24 @@ class AssistantMessage(ApiResponse):
     sources: Annotated[list[Source], Field(max_length=10)]
     created_at: Timestamp
     updated_at: Timestamp
+
+    meta: RetrievalMeta | SkipJsonSchema[None] = Field(
+        default_factory=lambda: None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def check_retrieval(self):
+        if "meta" in self.model_fields_set and (
+            self.meta is None or self.redacted or self.generation_status != "completed"
+        ):
+            raise ValueError("meta requires a completed, visible answer")
+        if (
+            self.status == "partial"
+            and not self.redacted
+            and (self.generation_status != "completed" or not self.sources)
+        ):
+            raise ValueError("partial answer requires verified sources")
+        return self
 
 
 class MessagePage(ApiResponse):
