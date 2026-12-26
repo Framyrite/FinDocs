@@ -41,7 +41,7 @@ _MAGNITUDE = (
 )
 _PERCENT = r"(?:процент(?:а|ов|у|е|ом|ами|ах|ы)?|percent|per[ \t\u00a0\u202f]+cent)"
 _CURRENCY = (
-    r"(?:руб(?:л(?:ей|я|ь))?\.?|евро|доллар(?:ов|а)?|копе(?:ек|йка|йки)|"
+    r"(?:руб(?:л(?:ей|я|ь))?|евро|доллар(?:ов|а)?|копе(?:ек|йка|йки)|"
     r"rubles?|rub|euros?|eur|dollars?|usd|cents?)"
 )
 NUMERIC_FACT = re.compile(
