@@ -1,3 +1,5 @@
+vi.mock("../../api/folders", () => ({ foldersApi: { list: vi.fn() } }));
+import { foldersApi } from "../../api/folders";
 import {
   act,
   cleanup,
@@ -59,6 +61,7 @@ const page = (
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(foldersApi.list).mockResolvedValue({ items: [] });
 
   vi.mocked(authApi.getMe).mockResolvedValue(authFixture);
   vi.mocked(workspacesApi.listWorkspaces).mockResolvedValue({
@@ -89,7 +92,7 @@ async function loaded() {
   return screen.findByRole("button", { name: document.filename });
 }
 
-it("показывает библиотеку, серверные квоты и только реализованные действия Alpha", async () => {
+it("показывает библиотеку, серверные квоты и переход к папкам", async () => {
   mount();
   await loaded();
 
@@ -102,9 +105,10 @@ it("показывает библиотеку, серверные квоты и 
     within(screen.getByRole("table")).getByText("Готов"),
   ).toBeInTheDocument();
 
+  expect(screen.getByRole("button", { name: "Открыть папки" })).toBeEnabled();
   expect(
     screen.queryByRole("button", {
-      name: /папк|предпросмотр|переобработ|настройки/i,
+      name: /предпросмотр|переобработ|настройки/i,
     }),
   ).not.toBeInTheDocument();
 

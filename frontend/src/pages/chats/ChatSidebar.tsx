@@ -14,6 +14,7 @@ export function ChatSidebar({
   chatId,
   sessionSignal,
   canWrite,
+  canDelete,
   refreshKey,
   id,
   collapsed,
@@ -27,6 +28,7 @@ export function ChatSidebar({
   chatId?: string;
   sessionSignal: AbortSignal;
   canWrite: boolean;
+  canDelete: boolean;
   refreshKey: number;
   id: string;
   collapsed: boolean;
@@ -289,9 +291,7 @@ export function ChatSidebar({
                 {list.chats.map((row) => {
                   const chat = currentChat?.id === row.id ? currentChat : row;
                   const disabled =
-                    !canWrite ||
-                    actionsBusy ||
-                    (chat.id === chatId && currentBlocked);
+                    actionsBusy || (chat.id === chatId && currentBlocked);
                   return (
                     <li key={chat.id} className="sidebar-chat-row">
                       <Link
@@ -308,9 +308,10 @@ export function ChatSidebar({
                         <summary
                           aria-label={`Действия с чатом «${chat.title}»`}
                           title="Действия с чатом"
-                          aria-disabled={disabled}
+                          aria-disabled={disabled || (!canWrite && !canDelete)}
                           onClick={(event) => {
-                            if (disabled) event.preventDefault();
+                            if (disabled || (!canWrite && !canDelete))
+                              event.preventDefault();
                           }}
                         >
                           <Icon name="dots-vertical" size={20} />
@@ -318,7 +319,11 @@ export function ChatSidebar({
                         <div className="chat-row-menu-content">
                           <button
                             type="button"
-                            disabled={disabled || chat.status === "archived"}
+                            disabled={
+                              disabled ||
+                              !canWrite ||
+                              chat.status === "archived"
+                            }
                             onClick={(event) =>
                               action(
                                 event.currentTarget.closest("details"),
@@ -331,7 +336,7 @@ export function ChatSidebar({
                           </button>
                           <button
                             type="button"
-                            disabled={disabled}
+                            disabled={disabled || !canWrite}
                             onClick={(event) =>
                               action(
                                 event.currentTarget.closest("details"),
@@ -346,7 +351,7 @@ export function ChatSidebar({
                           </button>
                           <button
                             type="button"
-                            disabled={disabled}
+                            disabled={disabled || !canDelete}
                             onClick={(event) =>
                               action(
                                 event.currentTarget.closest("details"),

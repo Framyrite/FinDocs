@@ -1,9 +1,16 @@
+import { foldersApi } from "../../api/folders";
+import { useScopedResource } from "../workspaces/useScopedResource";
+import { DocumentEditor, ReprocessButton } from "./DocumentEditor";
+import { FolderBrowser } from "../../folders/FolderBrowser";
+import { useParams } from "react-router-dom";
+import { useContext } from "react";
+import { WorkspaceContext } from "../../workspaces/workspace-context";
 import { formatFileSize } from "../../utils/format-file-size";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../../auth/auth-context";
 import { Icon } from "../../components/Icon";
 import { UploadButton } from "../../components/UploadButton";
-import { usePersonalWorkspace } from "../../hooks/usePersonalWorkspace";
+import { useCurrentWorkspace } from "../../hooks/useCurrentWorkspace";
 import { useDocumentList } from "../../hooks/useDocumentList";
 import type { DocumentFilters } from "../../hooks/useDocumentList";
 import { useDocumentActions } from "../../hooks/useDocumentActions";
@@ -95,13 +102,17 @@ function DeleteConfirmation({
 export function LibraryPage() {
   const { session, sessionSignal, sessionVersion } = useAuth();
 
-  if (!session || sessionSignal.aborted) return null;
+  const inherited = useContext(WorkspaceContext);
+  const { workspaceId: routeId } = useParams();
+  const workspaceId = routeId ?? session?.personal_workspace_id;
+  const privateSignal = inherited?.contentSignal ?? sessionSignal;
+  if (!session || !workspaceId || privateSignal.aborted) return null;
 
   return (
     <LibraryWorkspace
-      key={`${sessionVersion}:${session.personal_workspace_id}`}
-      workspaceId={session.personal_workspace_id}
-      sessionSignal={sessionSignal}
+      key={`${sessionVersion}:${workspaceId}`}
+      workspaceId={workspaceId}
+      sessionSignal={privateSignal}
     />
   );
 }
@@ -116,11 +127,25 @@ function LibraryWorkspace({
   const [filters, setFilters] = useState<DocumentFilters>({});
   const [updates, setUpdates] = useState<Record<string, Document>>({});
   const [removed, setRemoved] = useState<Record<string, boolean>>({});
+  const [editing, setEditing] = useState<Document | null>(null);
   const [deleting, setDeleting] = useState<Document | null>(null);
 
-  const workspace = usePersonalWorkspace(workspaceId, sessionSignal);
+  const workspace = useCurrentWorkspace(workspaceId, sessionSignal);
   const readableId = workspace.canRead ? workspace.workspace!.id : null;
-  const list = useDocumentList(readableId, filters, sessionSignal);
+  const [folder, setFolder] = useState<string | null | undefined>(undefined);
+  const [folderRevision, setFolderRevision] = useState(0);
+  const folders = useScopedResource(
+    readableId ?? "",
+    sessionSignal,
+    folderRevision,
+    foldersApi.list,
+    Boolean(readableId),
+  );
+  const list = useDocumentList(
+    readableId,
+    { ...filters, folder_id: folder === null ? "root" : folder },
+    sessionSignal,
+  );
 
   function invalidate(id: string) {
     setRemoved((previous) => ({ ...previous, [id]: true }));
@@ -170,9 +195,13 @@ function LibraryWorkspace({
   useEffect(() => observe(list.documents), [observe, list.documents]);
 
   const actions = useDocumentActions({
+    folderId: folder ?? undefined,
     workspace: workspace.canRead ? workspace.workspace : null,
     sessionSignal,
-    onUploaded: (document) => observe([document]),
+    onUploaded: (document) => {
+      observe([document]);
+      setFolderRevision((value) => value + 1);
+    },
     onUnavailable: (id) => {
       forget(id);
       invalidate(id);
@@ -181,6 +210,17 @@ function LibraryWorkspace({
     refreshWorkspace: workspace.refresh,
   });
 
+  function documentUpdated(document: Document) {
+    setFolderRevision((value) => value + 1);
+    setUpdates((previous) =>
+      previous[document.id] && previous[document.id].version > document.version
+        ? previous
+        : { ...previous, [document.id]: document },
+    );
+    observe([document]);
+    list.reload();
+    void workspace.refresh();
+  }
   // Polling может получить более свежую версию раньше следующего списка.
   // При равной версии предпочитаем список с актуальными серверными правами.
   const documents = list.documents
@@ -225,7 +265,19 @@ function LibraryWorkspace({
         ) : (
           <section className="documents-panel" aria-label="Список документов">
             <div className="documents-toolbar">
-              <h1 className="library-title">Мои документы</h1>
+              {editing && (
+                <DocumentEditor
+                  document={editing}
+                  signal={sessionSignal}
+                  onUpdated={documentUpdated}
+                  onClose={() => setEditing(null)}
+                />
+              )}
+              <h1 className="library-title">
+                {workspace.workspace?.kind === "shared"
+                  ? "Документы пространства"
+                  : "Мои документы"}
+              </h1>
 
               <UploadButton
                 onUpload={actions.upload}
@@ -239,12 +291,43 @@ function LibraryWorkspace({
               </p>
             )}
             {workspace.workspace?.status === "active" &&
-              !workspace.canUpload && (
+              !workspace.canUpload &&
+              workspace.canEdit && (
                 <p role="alert" className="library-message">
                   Лимит пространства исчерпан. Удалите ненужные документы.
                 </p>
               )}
 
+            {workspace.workspace?.my_role === "viewer" && (
+              <p role="status" className="library-message">
+                Роль «Читатель»: можно читать документы и задавать вопросы.
+                Изменение библиотеки недоступно.
+              </p>
+            )}
+
+            <button
+              type="button"
+              className="upload-cancel-button"
+              disabled={actions.uploading}
+              aria-expanded={folder !== undefined}
+              onClick={() => setFolder(folder === undefined ? null : undefined)}
+            >
+              {folder === undefined ? "Открыть папки" : "Все документы"}
+            </button>
+            {folder !== undefined && readableId && (
+              <FolderBrowser
+                workspace={readableId}
+                signal={sessionSignal}
+                selected={folder}
+                revisionKey={folderRevision}
+                onChanged={() => {
+                  setFolderRevision((value) => value + 1);
+                  list.reload();
+                }}
+                onSelect={setFolder}
+                canEdit={workspace.canEdit}
+              />
+            )}
             <LibraryFilters onChange={setFilters} />
 
             {warning && (
@@ -327,12 +410,29 @@ function LibraryWorkspace({
                           </button>
 
                           <p className="document-size">
+                            {document.format.toUpperCase()} ·{" "}
                             {formatFileSize(document.size_bytes)}
+                            {document.page_count !== null
+                              ? ` · Страниц: ${document.page_count}`
+                              : ""}
+                            {document.uploaded_by.deleted
+                              ? " · Удалённый пользователь"
+                              : ` · ${document.uploaded_by.display_name}`}
                             {actions.downloadingIds.includes(document.id)
                               ? " · Скачиваем…"
                               : ""}
                           </p>
 
+                          <p className="document-size">
+                            {document.folder_id
+                              ? (folders.data?.items.find(
+                                  (folder) => folder.id === document.folder_id,
+                                )?.name ??
+                                (folders.failure
+                                  ? "Папка недоступна"
+                                  : "Загружаем папку…"))
+                              : "Корень"}
+                          </p>
                           {actions.errors[document.id] && (
                             <p role="alert" className="document-error">
                               {actions.errors[document.id]}
@@ -367,6 +467,11 @@ function LibraryWorkspace({
                             }
                           />
                           {labels[document.status]}
+                          {document.operation?.state === "failed"
+                            ? " · обновление не удалось"
+                            : document.operation
+                              ? " · обновляется"
+                              : ""}
                         </span>
 
                         {document.status === "error" && (
@@ -376,6 +481,20 @@ function LibraryWorkspace({
                           </p>
                         )}
 
+                        {document.operation?.error_message && (
+                          <p className="document-error">
+                            {document.operation.error_message}
+                          </p>
+                        )}
+                        {document.warnings.map((warning, index) => (
+                          <p key={index}>
+                            {warning.code === "pages_without_text"
+                              ? `Страницы без текста: ${warning.pages.join(", ")}`
+                              : warning.code === "content_truncated"
+                                ? "Объём извлечённого текста ограничен."
+                                : "Неподдерживаемые элементы пропущены."}
+                          </p>
+                        ))}
                         {polling.pollingErrors[document.id] && (
                           <div className="document-polling-error" role="status">
                             <span>{polling.pollingErrors[document.id]}</span>
@@ -401,19 +520,32 @@ function LibraryWorkspace({
                       </div>
 
                       <div className="document-actions" role="cell">
-                        {document.can_delete &&
-                          workspace.workspace?.status === "active" && (
+                        {workspace.canEdit && (
+                          <details>
+                            <summary>Действия с документом</summary>
                             <button
-                              className="document-menu-button"
-                              aria-label={`Удалить ${document.filename}`}
-                              disabled={actions.deletingIds.includes(
-                                document.id,
-                              )}
-                              onClick={() => setDeleting(document)}
+                              className="upload-cancel-button"
+                              onClick={() => setEditing(document)}
                             >
-                              <Icon name="trash" size={20} />
+                              Изменить документ
                             </button>
-                          )}
+                            <ReprocessButton
+                              document={document}
+                              signal={sessionSignal}
+                              onUpdated={documentUpdated}
+                            />
+                          </details>
+                        )}
+                        {document.can_delete && workspace.canEdit && (
+                          <button
+                            className="document-menu-button"
+                            aria-label={`Удалить ${document.filename}`}
+                            disabled={actions.deletingIds.includes(document.id)}
+                            onClick={() => setDeleting(document)}
+                          >
+                            <Icon name="trash" size={20} />
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -446,7 +578,7 @@ function LibraryWorkspace({
                 <details className="library-limits">
                   <summary>Лимиты</summary>
                   <div className="library-limits-content">
-                    <p>TXT · до 10 МиБ на файл</p>
+                    <p>TXT до 10 МиБ · PDF до 50 МиБ · DOCX до 20 МиБ</p>
                     {usage && (
                       <p>
                         Документы: {usage.document_count} из{" "}

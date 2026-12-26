@@ -7,6 +7,7 @@ import "./message-composer.css";
 interface Props {
   sender: ReturnType<typeof useMessageSender>;
   scope: ChatScope | null;
+  attemptInHistory?: boolean;
   disabled: boolean;
   generating: boolean;
   historyReady?: boolean;
@@ -16,6 +17,7 @@ interface Props {
 
 export function MessageComposer({
   sender,
+  attemptInHistory = false,
   scope,
   disabled,
   generating,
@@ -76,7 +78,7 @@ export function MessageComposer({
       )}
       {sender.error && (
         <div className="chat-notice chat-notice--error" role="alert">
-          {sender.request && (
+          {sender.request && !attemptInHistory && (
             <p className="message-attempt-question">
               {sender.request.question}
             </p>

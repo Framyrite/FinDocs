@@ -280,3 +280,24 @@ describe("Mock аккаунта Alpha", () => {
     expect((await mock("/v1/auth/me")).status).toBe(401);
   });
 });
+
+it("после удаления демо-аккаунта вход и старый токен сброса недействительны", async () => {
+  const mock = createAuthMock();
+  const auth = await (await mock("/v1/auth/login", post(credentials))).json();
+  const remove = (password: string) =>
+    mock("/v1/users/me", {
+      method: "DELETE",
+      headers: { [CSRF_HEADER_NAME]: auth.csrf_token },
+      body: JSON.stringify({ password }),
+    });
+  expect((await remove("incorrect")).status).toBe(401);
+  expect((await mock("/v1/auth/me")).status).toBe(200);
+  expect((await remove(MOCK_PASSWORD)).status).toBe(204);
+  expect((await mock("/v1/auth/me")).status).toBe(401);
+  expect((await mock("/v1/auth/login", post(credentials))).status).toBe(401);
+  const reset = await mock(
+    "/v1/auth/password/set",
+    post({ token: MOCK_RESET_TOKEN, new_password: MOCK_PASSWORD }),
+  );
+  expect((await reset.json()).error.code).toBe("invalid_or_expired_token");
+});

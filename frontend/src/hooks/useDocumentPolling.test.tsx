@@ -416,10 +416,9 @@ it("ошибка очистки недоступного документа да
   expect(result.current.syncError).not.toContain("internal");
 });
 
-it("не опрашивает чужие документы, будущие форматы и неопределённое пространство", async () => {
+it("не опрашивает чужие документы и неопределённое пространство", async () => {
   const { result, rerender, initialProps } = mount([
     { ...doc(), workspace_id: "another" },
-    { ...doc(), format: "pdf" },
   ]);
 
   expect(documentsApi.getDocument).not.toHaveBeenCalled();
@@ -475,4 +474,38 @@ it("свежий завершённый документ очищает ошиб
   await advance(10000);
 
   expect(documentsApi.getDocument).toHaveBeenCalledTimes(1);
+});
+
+it("ready PDF с queued reprocess опрашивается до завершения без потери готового статуса", async () => {
+  const queued: Document = {
+    ...doc("ready", 4),
+    format: "pdf",
+    operation: {
+      kind: "reprocess",
+      state: "queued",
+      error_code: null,
+      error_message: null,
+    },
+  };
+  vi.mocked(documentsApi.getDocument)
+    .mockResolvedValueOnce({
+      ...queued,
+      version: 5,
+      operation: { ...queued.operation!, state: "running" },
+    })
+    .mockResolvedValueOnce({ ...queued, version: 6, operation: null });
+  const { onDocument } = mount([queued]);
+  await advance();
+  expect(onDocument).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      status: "ready",
+      operation: expect.objectContaining({ state: "running" }),
+    }),
+  );
+  await advance(2000);
+  expect(onDocument).toHaveBeenLastCalledWith(
+    expect.objectContaining({ status: "ready", operation: null, version: 6 }),
+  );
+  await advance(10000);
+  expect(documentsApi.getDocument).toHaveBeenCalledTimes(2);
 });

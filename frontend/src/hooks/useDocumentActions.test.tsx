@@ -560,3 +560,35 @@ it.each(["blob_not_found", undefined] as const)(
     expect(result.current.errors[document.id]).toBe("");
   },
 );
+
+it.each(["owner", "editor"] as const)(
+  "Beta %s может загрузить TXT в общее пространство",
+  async (my_role) => {
+    const shared: Workspace = { ...workspace, kind: "shared", my_role };
+    const { result } = mount(shared);
+    await act(async () => result.current.upload(file()));
+    expect(documentsApi.uploadDocument).toHaveBeenCalledOnce();
+  },
+);
+it("Beta viewer может скачать оригинал, но не загрузить или удалить документ", async () => {
+  const { result } = mount({ ...workspace, kind: "shared", my_role: "viewer" });
+  await act(async () => {
+    await expect(result.current.upload(file())).rejects.toThrow("Загрузка");
+    expect(await result.current.remove({ ...document, can_delete: true })).toBe(
+      false,
+    );
+    expect(await result.current.download(document)).toBe(true);
+  });
+  expect(documentsApi.uploadDocument).not.toHaveBeenCalled();
+  expect(documentsApi.deleteDocument).not.toHaveBeenCalled();
+  expect(documentsApi.getOriginal).toHaveBeenCalledOnce();
+});
+it("Beta editor не удаляет чужой документ с can_delete=false", async () => {
+  const { result } = mount({ ...workspace, kind: "shared", my_role: "editor" });
+  await act(async () =>
+    expect(
+      await result.current.remove({ ...document, can_delete: false }),
+    ).toBe(false),
+  );
+  expect(documentsApi.deleteDocument).not.toHaveBeenCalled();
+});

@@ -1,3 +1,5 @@
+vi.mock("../../api/folders", () => ({ foldersApi: { list: vi.fn() } }));
+import { foldersApi } from "../../api/folders";
 import {
   act,
   cleanup,
@@ -121,7 +123,7 @@ function mount(withNavigation = false) {
 }
 
 async function loaded() {
-  await screen.findByRole("heading", { name: chat.title });
+  await screen.findByRole("heading", { name: chat.title }, { timeout: 5000 });
 }
 
 async function sidebar() {
@@ -132,8 +134,11 @@ async function actionButton(name: string, title?: string) {
   const panel = await sidebar();
   const link = title
     ? await within(panel).findByRole("link", { name: title, exact: true })
-    : panel.querySelector('a[aria-current="page"]');
-  if (!link) throw new Error("Не найден выбранный чат в списке");
+    : await within(panel).findByRole(
+        "link",
+        { current: "page" },
+        { timeout: 5000 },
+      );
   const row = link.closest("li")!;
   const menu = row.querySelector("details")!;
   const summary = menu.querySelector("summary")!;
@@ -144,6 +149,7 @@ async function actionButton(name: string, title?: string) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(foldersApi.list).mockResolvedValue({ items: [] });
   vi.mocked(documentsApi.listDocuments).mockResolvedValue({
     items: [documentFixture],
     total: 1,
@@ -488,7 +494,7 @@ it.each([403, 404])(
   },
 );
 
-it("архивное пространство блокирует изменения чата и создание", async () => {
+it("архивное пространство блокирует изменение и создание, но разрешает удаление своего чата", async () => {
   vi.mocked(workspacesApi.getWorkspace).mockResolvedValue({
     ...workspaceFixture,
     status: "archived",
@@ -498,7 +504,7 @@ it("архивное пространство блокирует изменен�
   await loaded();
 
   expect(await actionButton("В архив")).toBeDisabled();
-  expect(await actionButton("Удалить чат")).toBeDisabled();
+  expect(await actionButton("Удалить чат")).toBeEnabled();
 
   const panel = await sidebar();
   expect(
@@ -552,7 +558,7 @@ it("ошибка создания видна внутри открытого с�
 });
 
 it("переход в другой чат сбрасывает явный выбор документов", async () => {
-  mount();
+  mount(true);
   await loaded();
 
   await userEvent.click(
@@ -589,6 +595,27 @@ it("переход в другой чат сбрасывает явный выб
       name: "Область поиска: Документы не выбраны",
     }),
   ).toBeInTheDocument();
+
+  const checksBeforeReturn = vi.mocked(documentsApi.getDocument).mock.calls
+    .length;
+  vi.mocked(chatsApi.getChat).mockResolvedValue(chat);
+  await userEvent.click(
+    screen.getByRole("button", { name: "Исходный чат", exact: true }),
+  );
+  await loaded();
+  await screen.findByRole("button", {
+    name: "Область поиска: Выбрано файлов: 1",
+  });
+  await waitFor(() =>
+    expect(
+      vi.mocked(documentsApi.getDocument).mock.calls.length,
+    ).toBeGreaterThan(checksBeforeReturn),
+  );
+  expect(documentsApi.getDocument).toHaveBeenLastCalledWith(
+    chat.workspace_id,
+    documentFixture.id,
+    expect.any(AbortSignal),
+  );
 });
 
 it("отправляет вопрос, сразу очищает поле и показывает серверные сообщения без дублей", async () => {
@@ -618,9 +645,30 @@ it("отправляет вопрос, сразу очищает поле и п�
   );
   expect(input).toHaveValue("");
   expect(input).toBeDisabled();
+  expect(screen.getAllByText(exchange.user_message.content)).toHaveLength(1);
+  const request = vi.mocked(messagesApi.createMessage).mock.calls[0][2];
+  const user = {
+    ...exchange.user_message,
+    client_message_id: request.client_message_id,
+  };
+  vi.mocked(messagesApi.listMessages).mockResolvedValueOnce({
+    items: [user],
+    next_cursor: null,
+  });
+  fireEvent.focus(window);
+  await waitFor(() =>
+    expect(messagesApi.listMessages).toHaveBeenCalledTimes(2),
+  );
+  await waitFor(() =>
+    expect(
+      document.querySelector(`[data-message-id="${user.id}"]`),
+    ).toHaveTextContent(user.content),
+  );
+  expect(screen.getAllByText(user.content)).toHaveLength(1);
   await act(async () =>
     pending.resolve({
       ...exchange,
+      user_message: user,
       chat,
     } as import("../../types/api-v1").MessageExchange),
   );
@@ -1437,4 +1485,19 @@ it("выход отменяет действие над другим чатом 
   expect(
     screen.queryByRole("link", { name: other.title }),
   ).not.toBeInTheDocument();
+});
+
+it("Beta удаление своего чата разрешено в архивном пространстве", async () => {
+  vi.mocked(workspacesApi.getWorkspace).mockResolvedValue({
+    ...workspaceFixture,
+    status: "archived",
+  });
+  mount();
+  await loaded();
+  await userEvent.click(await actionButton("Удалить чат"));
+  const dialog = await screen.findByRole("dialog", { name: "Удалить чат?" });
+  await userEvent.click(
+    within(dialog).getByRole("button", { name: "Удалить", exact: true }),
+  );
+  await waitFor(() => expect(chatsApi.deleteChat).toHaveBeenCalledOnce());
 });

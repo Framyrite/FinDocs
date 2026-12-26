@@ -14,12 +14,19 @@ import { authApi } from "../api/auth";
 import { ApiNetworkError, ApiRequestError } from "../api/errors";
 import { notifySessionExpired } from "../api/session-events";
 import { AuthProvider } from "./AuthProvider";
-import { RequireAuth, RequirePersonalWorkspace } from "./AuthGuards";
+import { RequireAuth } from "./AuthGuards";
+import { RequireWorkspace } from "../workspaces/WorkspaceBoundary";
+import { workspacesApi } from "../api/workspaces";
+import workspaceFixture from "../../../qa/contracts/fixtures/workspace.json";
 
 vi.mock("../api/auth", () => ({
   authApi: {
     getMe: vi.fn(),
   },
+}));
+
+vi.mock("../api/workspaces", () => ({
+  workspacesApi: { listWorkspaces: vi.fn(), getWorkspace: vi.fn() },
 }));
 
 const openedWorkspace = vi.fn();
@@ -29,6 +36,10 @@ const chat = `/w/${workspaceId}/chats/44444444-4444-4444-8444-444444444444`;
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(workspacesApi.listWorkspaces).mockResolvedValue({
+    items: [workspaceFixture],
+  });
+  vi.mocked(workspacesApi.getWorkspace).mockResolvedValue(workspaceFixture);
 
   vi.mocked(authApi.getMe).mockResolvedValue({
     ...authFixture,
@@ -67,10 +78,7 @@ function renderRoutes(entry: string) {
           <Route path="/login" element={<LoginProbe />} />
 
           <Route element={<RequireAuth />}>
-            <Route
-              path="/w/:workspaceId"
-              element={<RequirePersonalWorkspace />}
-            >
+            <Route path="/w/:workspaceId" element={<RequireWorkspace />}>
               <Route path="library" element={<LibraryProbe />} />
               <Route path="chats/:chatId" element={<p>Приватный чат</p>} />
             </Route>
@@ -123,7 +131,7 @@ describe("Защита маршрутов", () => {
     expect(authApi.getMe).toHaveBeenCalledTimes(2);
   });
 
-  it("до открытия библиотеки заменяет чужой workspace личным", async () => {
+  it("до открытия содержимого заменяет недоступный workspace доступным личным", async () => {
     renderRoutes("/w/33333333-3333-4333-8333-333333333333/library");
 
     expect(await screen.findByText("Личная библиотека")).toBeInTheDocument();

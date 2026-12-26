@@ -79,6 +79,8 @@ export function useDocumentList(
       sessionSignal,
       params: {
         limit: filters.limit ?? 50,
+        format: filters.format,
+        folder_id: filters.folder_id,
         q: filters.q,
         status: filters.status,
         created_from: filters.created_from,
@@ -91,6 +93,8 @@ export function useDocumentList(
       workspaceId,
       sessionSignal,
       filters.limit,
+      filters.format,
+      filters.folder_id,
       filters.q,
       filters.status,
       filters.created_from,

@@ -8,6 +8,7 @@ interface Options {
   workspaceId: string;
   sessionSignal: AbortSignal;
   writable: boolean;
+  canDelete?: boolean;
   onUpdated: (chat: Chat) => void;
   onDeleted: (chatId: string) => void;
   onUnavailable: (chatId: string) => void;
@@ -70,7 +71,9 @@ export function useChatListActions(options: Options) {
       !context ||
       context.busy ||
       context.controller.signal.aborted ||
-      !latest.current.writable ||
+      !(patch
+        ? latest.current.writable
+        : (latest.current.canDelete ?? latest.current.writable)) ||
       chat.workspace_id !== latest.current.workspaceId
     )
       return;
@@ -157,7 +160,9 @@ export function useChatListActions(options: Options) {
       context.busy ||
       context.dialog ||
       context.controller.signal.aborted ||
-      !latest.current.writable ||
+      !(kind === "delete"
+        ? (latest.current.canDelete ?? latest.current.writable)
+        : latest.current.writable) ||
       chat.workspace_id !== latest.current.workspaceId
     )
       return;

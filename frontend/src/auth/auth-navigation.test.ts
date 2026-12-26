@@ -24,11 +24,11 @@ describe("Возврат после входа", () => {
     },
   );
 
-  it("после входа отбрасывает путь другого workspace", () => {
+  it("сохраняет путь общего workspace для последующей серверной проверки", () => {
     const path = `/w/${otherWorkspaceId}/chats/${chatId}`;
 
     expect(getLoginReturnState(path)).toEqual({ returnTo: path });
-    expect(getSafeReturnPath(path, workspaceId)).toBe(library);
+    expect(getSafeReturnPath(path, workspaceId)).toBe(path);
   });
 
   it.each([

@@ -1,3 +1,4 @@
+import { copyScope, sameScope } from "../utils/message-scope";
 import {
   useCallback,
   useEffect,
@@ -58,13 +59,7 @@ function empty(owner: Owner): State {
 function copy(request: MessageCreate): MessageCreate {
   return {
     ...request,
-    scope:
-      request.scope.type === "workspace"
-        ? { type: "workspace" }
-        : {
-            type: "documents",
-            document_ids: [...request.scope.document_ids],
-          },
+    scope: copyScope(request.scope),
   };
 }
 
@@ -74,13 +69,7 @@ function sameDraft(left: MessageDraft, right: MessageDraft): boolean {
     left.use_history !== right.use_history
   )
     return false;
-  if (left.scope.type === "workspace" || right.scope.type === "workspace")
-    return left.scope.type === right.scope.type;
-  const ids = [...left.scope.document_ids].sort();
-  const other = [...right.scope.document_ids].sort();
-  return (
-    ids.length === other.length && ids.every((id, index) => id === other[index])
-  );
+  return sameScope(left.scope, right.scope);
 }
 
 function draftError(draft: MessageDraft): string | null {
@@ -91,7 +80,9 @@ function draftError(draft: MessageDraft): string | null {
 
   if (
     !draft.scope ||
-    (draft.scope.type !== "workspace" && draft.scope.type !== "documents")
+    (draft.scope.type !== "workspace" &&
+      draft.scope.type !== "documents" &&
+      draft.scope.type !== "folders")
   )
     return "Выберите документы для вопроса.";
 
@@ -105,6 +96,15 @@ function draftError(draft: MessageDraft): string | null {
   )
     return "Выберите от 1 до 100 разных документов.";
 
+  if (
+    draft.scope.type === "folders" &&
+    (draft.scope.folder_ids.length < 1 ||
+      draft.scope.folder_ids.length > 20 ||
+      new Set(draft.scope.folder_ids).size !== draft.scope.folder_ids.length ||
+      draft.scope.folder_ids.some((id) => !id.trim()) ||
+      typeof draft.scope.include_subfolders !== "boolean")
+  )
+    return "Выберите от 1 до 20 разных папок.";
   if (typeof draft.use_history !== "boolean")
     return "Укажите, нужно ли учитывать историю чата.";
 

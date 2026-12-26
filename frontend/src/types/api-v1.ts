@@ -12,6 +12,14 @@ export type Workspace = Schemas["Workspace"];
 export type WorkspaceListResponse =
   operations["listWorkspaces"]["responses"][200]["content"]["application/json"];
 
+// Управление пространствами Beta. Формы запросов берём из OpenAPI.
+export type WorkspaceCreate = Schemas["WorkspaceCreate"];
+export type WorkspacePatch = Schemas["WorkspacePatch"];
+export type WorkspaceDeleteConfirm = Schemas["WorkspaceDeleteConfirm"];
+export type TransferOwnershipRequest = Schemas["TransferOwnershipRequest"];
+export type WorkspaceVersionRequest =
+  components["requestBodies"]["VersionOnly"]["content"]["application/json"];
+
 // Регистрация, вход и восстановление доступа.
 export type RegisterRequest = Schemas["RegisterRequest"];
 export type RegisterResponse = Schemas["RegisterResponse"];
@@ -30,10 +38,12 @@ export type Document = Schemas["Document"];
 export type DocumentPage = Schemas["DocumentPage"];
 export type DocumentStatus = Schemas["DocumentStatus"];
 
-// В Alpha используем фильтры документов без папок; формат фиксируется как TXT.
+// Фильтры документов Beta, включая формат и папку.
 // Сами поля и допустимые значения берём из операции OpenAPI.
 export type DocumentListParams = Pick<
   NonNullable<operations["listDocuments"]["parameters"]["query"]>,
+  | "format"
+  | "folder_id"
   | "limit"
   | "cursor"
   | "q"
@@ -68,9 +78,8 @@ export type MessageListParams = Pick<
   "limit" | "cursor"
 >;
 
-// Исходящий Alpha scope не включает папки.
-export type MessageScope =
-  Schemas["WorkspaceScope"] | Schemas["DocumentsScope"];
+// Все режимы области поиска определяет OpenAPI.
+export type MessageScope = Schemas["MessageCreate"]["scope"];
 
 export type MessageCreate = Omit<Schemas["MessageCreate"], "scope"> & {
   scope: MessageScope;
@@ -86,3 +95,17 @@ export type PasswordChangeRequest = Schemas["PasswordChangeRequest"];
 export type PasswordConfirm = Schemas["PasswordConfirm"];
 export type SessionList =
   operations["listSessions"]["responses"][200]["content"]["application/json"];
+
+// Участники и приглашения Beta; DTO задаются контрактом.
+export type Member = Schemas["Member"];
+export type MemberPatch = Schemas["MemberPatch"];
+export type MemberList =
+  operations["listMembers"]["responses"][200]["content"]["application/json"];
+export type Invitation = Schemas["Invitation"];
+export type InvitationCreate = Schemas["InvitationCreate"];
+export type InvitationCreated = Schemas["InvitationCreated"];
+export type InvitationPreview = Schemas["InvitationPreview"];
+export type InvitationList =
+  operations["listInvitations"]["responses"][200]["content"]["application/json"];
+export type InvitationTokenRequest =
+  components["requestBodies"]["InvitationToken"]["content"]["application/json"];
