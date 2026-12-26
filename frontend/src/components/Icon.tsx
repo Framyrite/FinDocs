@@ -1,6 +1,6 @@
 import adjustmentsHorizontal from "../assets/icons/adjustments-horizontal.svg";
-import sidebarCollapse from "../assets/icons/layout-sidebar-left-collapse.svg";
-import sidebarExpand from "../assets/icons/layout-sidebar-left-expand.svg";
+import sidebar from "../assets/icons/layout-sidebar.svg";
+import info from "../assets/icons/info-circle.svg";
 import type { CSSProperties } from "react";
 
 import messageDots from "../assets/icons/message-dots.svg";
@@ -23,8 +23,8 @@ import fileDescription from "../assets/icons/file-description.svg";
 // Реестр ограничивает name доступными иконками и проверяется TypeScript.
 const iconSources = {
   "adjustments-horizontal": adjustmentsHorizontal,
-  "sidebar-collapse": sidebarCollapse,
-  "sidebar-expand": sidebarExpand,
+  sidebar,
+  info,
   "message-dots": messageDots,
   files,
   plus,

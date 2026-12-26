@@ -162,10 +162,13 @@
   align-items: center;
   gap: 6px;
   list-style: none;
-  padding-block: 4px;
+  padding: 6px;
+  border-radius: 8px;
 }
-.library-limits:not([open]) .app-icon {
-  transform: rotate(180deg);
+.library-limits summary:hover,
+.library-limits[open] summary {
+  background: var(--fd-accent-soft);
+  color: var(--fd-accent);
 }
 .library-page .documents-columns,
 .library-page .document-row {

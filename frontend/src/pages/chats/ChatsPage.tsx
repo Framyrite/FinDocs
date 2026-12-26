@@ -25,6 +25,7 @@ import {
   getApiErrorMessage,
 } from "../../api/errors";
 import { useAuth } from "../../auth/auth-context";
+import { Icon } from "../../components/Icon";
 import { WorkspaceHeader } from "../../components/WorkspaceHeader";
 import { useCurrentWorkspace } from "../../hooks/useCurrentWorkspace";
 import { useChatScope } from "../../hooks/useChatScope";
@@ -148,25 +149,7 @@ function ChatWorkspace({
       aria-controls={sidebarId}
       onClick={toggleSidebar}
     >
-      <svg
-        aria-hidden="true"
-        width="20"
-        height="20"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      >
-        <path
-          d={
-            collapsed
-              ? "m6 6 6 6-6 6m7-12 6 6-6 6"
-              : "m18 6-6 6 6 6M11 6l-6 6 6 6"
-          }
-        />
-      </svg>
+      <Icon name="sidebar" size={22} />
     </button>
   );
 

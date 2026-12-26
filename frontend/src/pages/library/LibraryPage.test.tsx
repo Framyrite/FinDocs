@@ -102,9 +102,12 @@ it("показывает библиотеку, серверные квоты и 
   await loaded();
 
   expect(screen.queryByText("Корень")).not.toBeInTheDocument();
-  const limits = screen.getByText(/^Занято /).closest("details");
+  const info = screen.getByLabelText("Информация о загрузке и хранилище");
+  const limits = info.closest("details");
+  expect(screen.getByText(/Занято /)).not.toBeVisible();
   expect(limits).not.toHaveAttribute("open");
-  await userEvent.click(screen.getByText(/^Занято /));
+  await userEvent.click(info);
+  expect(screen.getByText(/Занято /)).toBeVisible();
   expect(limits).toHaveAttribute("open");
   expect(screen.getByText(/Документы: 1 из 200/)).toBeVisible();
   expect(

@@ -666,11 +666,11 @@ function LibraryWorkspace({
                   onBlur={dismissDisclosure}
                   onKeyDown={closeOnEscape}
                 >
-                  <summary>
-                    {usage
-                      ? `Занято ${formatFileSize(usage.storage_bytes)} из ${formatFileSize(usage.storage_limit_bytes)}`
-                      : "Хранилище"}{" "}
-                    <Icon name="chevron-down" size={16} />
+                  <summary
+                    aria-label="Информация о загрузке и хранилище"
+                    title="Информация о загрузке и хранилище"
+                  >
+                    <Icon name="info" size={19} />
                   </summary>
                   <div className="library-limits-content">
                     <p>TXT до 10 МиБ · PDF до 50 МиБ · DOCX до 20 МиБ</p>
@@ -678,6 +678,9 @@ function LibraryWorkspace({
                       <p>
                         Документы: {usage.document_count} из{" "}
                         {usage.document_limit}
+                        <br />
+                        Занято {formatFileSize(usage.storage_bytes)} из{" "}
+                        {formatFileSize(usage.storage_limit_bytes)}
                       </p>
                     )}
                   </div>
