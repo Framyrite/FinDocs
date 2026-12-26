@@ -1,0 +1,77 @@
+.pdf-preview {
+  min-width: 0;
+}
+.pdf-preview nav,
+.pdf-preview form {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pdf-preview input {
+  width: 5rem;
+  font: inherit;
+  color: inherit;
+  padding: 5px;
+  border: 1px solid var(--fd-border);
+  border-radius: 6px;
+}
+.pdf-preview-scroll {
+  overflow: auto;
+  margin-top: 12px;
+  background: var(--fd-background);
+}
+.pdf-preview-sheet {
+  position: relative;
+
+  margin: auto;
+  width: max-content;
+}
+.pdf-preview-sheet canvas {
+  display: block;
+}
+.pdf-preview-layer {
+  position: absolute;
+  inset: 0;
+  transform-origin: 0 0;
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+  line-height: 1;
+  text-size-adjust: none;
+  overflow: hidden;
+}
+.pdf-preview-layer[data-main-rotation="90"] {
+  transform: rotate(90deg) translateY(-100%);
+}
+.pdf-preview-layer[data-main-rotation="180"] {
+  transform: rotate(180deg) translate(-100%, -100%);
+}
+.pdf-preview-layer[data-main-rotation="270"] {
+  transform: rotate(270deg) translateX(-100%);
+}
+.pdf-preview-layer > span,
+.pdf-preview-layer > br {
+  position: absolute;
+  white-space: pre;
+  color: transparent;
+  transform-origin: 0 0;
+  font-size: calc(
+    var(--total-scale-factor) * var(--min-font-size) * var(--font-height)
+  );
+  transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1))
+    scale(calc(1 / var(--min-font-size)));
+}
+.pdf-preview-layer mark {
+  background: rgb(255 205 0 / 45%);
+  color: transparent;
+  padding: 0;
+}
+.pdf-preview-links,
+.pdf-preview-links button {
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.pdf-preview-links summary {
+  cursor: pointer;
+}

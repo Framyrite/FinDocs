@@ -1,0 +1,78 @@
+.fd-preview {
+  width: min(1120px, 96vw);
+  height: 90dvh;
+  padding: 0;
+  border: 1px solid var(--fd-border);
+  border-radius: 18px;
+  color: var(--fd-text, #10384b);
+  background: white;
+}
+.fd-preview[open] {
+  display: flex;
+  flex-direction: column;
+}
+.fd-preview::backdrop {
+  background: rgb(8 46 64 / 42%);
+}
+.fd-preview header,
+.fd-preview-version {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 16px 22px;
+  border-bottom: 1px solid var(--fd-border);
+}
+.fd-preview h2 {
+  flex: 1;
+  min-width: 100px;
+  margin: 0;
+  font-size: 1.15rem;
+  overflow-wrap: anywhere;
+}
+.fd-preview button,
+.fd-preview select {
+  border: 1px solid var(--fd-border);
+  background: white;
+  color: #006579;
+  padding: 8px 12px;
+  border-radius: 9px;
+  cursor: pointer;
+  font: inherit;
+  max-width: 100%;
+}
+.fd-preview button[aria-pressed="true"] {
+  background: #006579;
+  color: white;
+}
+.fd-preview button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.fd-preview button:enabled:hover {
+  box-shadow: inset 0 0 0 1px #007486;
+}
+.fd-preview-body {
+  padding: clamp(12px, 2.5vw, 32px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  line-height: 1.65;
+}
+.fd-preview aside,
+.fd-preview-version {
+  background: #edf8fa;
+  padding: 14px 18px;
+  margin-bottom: 20px;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.fd-preview blockquote {
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+  max-height: 18dvh;
+  overflow: auto;
+}
+.fd-preview .text-preview mark {
+  background: #ffdf80;
+  color: #142f3e;
+}
