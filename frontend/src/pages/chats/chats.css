@@ -419,15 +419,23 @@
   height: 40px;
   width: 38px;
 }
-.chats-sidebar--collapsed {
-  flex-basis: 64px;
-  padding: 10px 12px;
+.chats-sidebar[hidden] {
+  display: none;
 }
-.chats-sidebar--collapsed .chat-sidebar-heading {
-  justify-content: center;
+.chat-create-slot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
-.chats-workspace--collapsed .chats-sidebar {
-  flex-basis: 64px;
+.chat-create-slot [role="alert"] {
+  color: var(--fd-status-error);
+  font-size: 13px;
+}
+.chat-title[title] {
+  cursor: pointer;
+  user-select: none;
 }
 .chats-empty-heading {
   display: flex;

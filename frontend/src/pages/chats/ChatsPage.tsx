@@ -71,6 +71,7 @@ function ChatWorkspace({
   const navigate = useNavigate();
   const workspace = useCurrentWorkspace(workspaceId, sessionSignal);
   const writable = workspace.workspace?.status === "active";
+  const [createSlot, setCreateSlot] = useState<HTMLSpanElement | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const sidebarId = useId();
   const selectedActions = useRef<SelectedChatActions | null>(null);
@@ -138,19 +139,22 @@ function ChatWorkspace({
     else listActions.open(target, kind);
   }
   const collapseButton = (
-    <button
-      type="button"
-      className="chat-sidebar-toggle"
-      aria-label={
-        collapsed ? "Развернуть панель чатов" : "Свернуть панель чатов"
-      }
-      title={collapsed ? "Развернуть панель чатов" : "Свернуть панель чатов"}
-      aria-expanded={!collapsed}
-      aria-controls={sidebarId}
-      onClick={toggleSidebar}
-    >
-      <Icon name="sidebar" size={22} />
-    </button>
+    <>
+      <button
+        type="button"
+        className="chat-sidebar-toggle"
+        aria-label={
+          collapsed ? "Развернуть панель чатов" : "Свернуть панель чатов"
+        }
+        title={collapsed ? "Развернуть панель чатов" : "Свернуть панель чатов"}
+        aria-expanded={!collapsed}
+        aria-controls={sidebarId}
+        onClick={toggleSidebar}
+      >
+        <Icon name="sidebar" size={22} />
+      </button>
+      {collapsed && <span className="chat-create-slot" ref={setCreateSlot} />}
+    </>
   );
 
   return (
@@ -179,9 +183,7 @@ function ChatWorkspace({
             </button>
           </div>
         ) : (
-          <div
-            className={`chats-workspace ${collapsed ? "chats-workspace--collapsed" : ""}`}
-          >
+          <div className="chats-workspace">
             <ChatSidebar
               workspaceId={workspaceId}
               chatId={chatId}
@@ -191,6 +193,7 @@ function ChatWorkspace({
               refreshKey={refreshKey}
               id={sidebarId}
               collapsed={collapsed}
+              createSlot={createSlot}
               currentChat={
                 selectedState && selectedState.chatId === chatId
                   ? selectedState.chat
@@ -675,6 +678,9 @@ function ChatDetails({
 
   return (
     <section className="chat-panel chats-detail" aria-label="Выбранный чат">
+      {(loading || error || !chat) && (
+        <div className="chat-header">{collapseButton}</div>
+      )}
       {loading ? (
         <p role="status" className="chats-message">
           Загружаем чат…
@@ -703,7 +709,17 @@ function ChatDetails({
               <>
                 <div className="chat-header">
                   {collapseButton}
-                  <h1 className="chat-title">{chat.title}</h1>
+                  <h1
+                    className="chat-title"
+                    title={
+                      writable && chat.status === "active"
+                        ? "Дважды нажмите, чтобы переименовать чат"
+                        : undefined
+                    }
+                    onDoubleClick={() => currentAction.current("rename")}
+                  >
+                    {chat.title}
+                  </h1>
                   {refreshButton}
                   <ChatScopeSelector
                     workspaceId={workspaceId}

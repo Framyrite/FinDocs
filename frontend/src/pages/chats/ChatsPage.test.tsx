@@ -384,6 +384,8 @@ it("архивирование и возврат используют новые
   await userEvent.click(await actionButton("В архив"));
   await screen.findByText("Чат в архиве. Доступно только чтение.");
 
+  await userEvent.dblClick(screen.getByRole("heading", { name: chat.title }));
+  expect(screen.queryByLabelText("Название чата")).not.toBeInTheDocument();
   expect(await actionButton("Переименовать")).toBeDisabled();
   expect(await actionButton("Удалить чат")).toBeEnabled();
 
@@ -1301,6 +1303,13 @@ it("сворачивание панели сохраняет поиск, обл�
   await userEvent.click(
     screen.getByRole("button", { name: "Свернуть панель чатов" }),
   );
+  expect(panel).not.toBeVisible();
+  expect(
+    within(screen.getByRole("region", { name: "Выбранный чат" })).getByRole(
+      "button",
+      { name: "Новый чат" },
+    ),
+  ).toBeVisible();
   expect(within(panel).getByLabelText("Поиск чатов")).not.toBeVisible();
   expect(screen.getByRole("textbox", { name: "Вопрос" })).toHaveValue(
     "Мой черновик",
@@ -1500,4 +1509,14 @@ it("Beta удаление своего чата разрешено в архив
     within(dialog).getByRole("button", { name: "Удалить", exact: true }),
   );
   await waitFor(() => expect(chatsApi.deleteChat).toHaveBeenCalledOnce());
+});
+
+it("двойной клик по заголовку при скрытой панели открывает переименование текущего чата", async () => {
+  mount();
+  await loaded();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Свернуть панель чатов" }),
+  );
+  await userEvent.dblClick(screen.getByRole("heading", { name: chat.title }));
+  expect(await screen.findByLabelText("Название чата")).toHaveValue(chat.title);
 });

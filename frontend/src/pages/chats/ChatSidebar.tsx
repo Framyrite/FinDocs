@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { chatsApi } from "../../api/chats";
@@ -18,6 +19,7 @@ export function ChatSidebar({
   refreshKey,
   id,
   collapsed,
+  createSlot,
   currentChat,
   currentBlocked,
   actionsBusy,
@@ -32,6 +34,7 @@ export function ChatSidebar({
   refreshKey: number;
   id: string;
   collapsed: boolean;
+  createSlot: HTMLSpanElement | null;
   currentChat: Chat | null;
   currentBlocked: boolean;
   actionsBusy: boolean;
@@ -175,26 +178,39 @@ export function ChatSidebar({
     }
   }
 
+  const createButton = (
+    <button
+      type="button"
+      className="chat-icon-button chat-create"
+      disabled={!canWrite || creating}
+      aria-label={creating ? "Создаём…" : "Новый чат"}
+      title="Новый чат"
+      aria-busy={creating}
+      onClick={() => void create()}
+    >
+      <Icon name={creating ? "loader-2" : "plus"} size={22} />
+    </button>
+  );
   return (
     <section
       id={id}
-      className={`chats-sidebar ${collapsed ? "chats-sidebar--collapsed" : ""}`}
+      className="chats-sidebar"
+      hidden={collapsed}
       aria-label="Список чатов"
       ref={panel}
     >
       <div className="chat-sidebar-heading">
-        <h2 className={collapsed ? "visually-hidden" : undefined}>Чаты</h2>
-        <button
-          type="button"
-          className="chat-icon-button chat-create"
-          disabled={!canWrite || creating}
-          aria-label={creating ? "Создаём…" : "Новый чат"}
-          title="Новый чат"
-          aria-busy={creating}
-          onClick={() => void create()}
-        >
-          <Icon name={creating ? "loader-2" : "plus"} size={22} />
-        </button>
+        <h2>Чаты</h2>
+        {collapsed &&
+          createSlot &&
+          createPortal(
+            <>
+              {createButton}
+              {error && <span role="alert">{error}</span>}
+            </>,
+            createSlot,
+          )}
+        {!collapsed && createButton}
       </div>
       <div className="chat-sidebar-content" hidden={collapsed}>
         <div className="chat-sidebar-tools">
