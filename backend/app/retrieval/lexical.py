@@ -87,6 +87,17 @@ QUERY_SOURCE_PHRASES = re.compile(
     re.IGNORECASE,
 )
 
+# Only an explicit sentence lookup can use the quoted prefix alone.
+SENTENCE_LOOKUP = re.compile(
+    r"(?:приведи(?:те)?|найди(?:те)?|покажи(?:те)?)\s+(?:дословно\s+)?предложение"
+    r"(?:\s+из\s+(?:документа|текста))?,?\s+(?:которое\s+начинается|начинающееся)"
+    r'\s+со\s+слов\s+(?:«([^»]+)»|„([^“]+)“|“([^”]+)”|"([^"]+)")'
+    r"[.!?]?(?:\s+сохрани(?:те)?\s+(?:исходн(?:ую|ое)\s+)?(?:запись|написание)"
+    r"\s+(?:числа|суммы|даты|валюты)(?:\s+и\s+валюты)?"
+    r"(?:\s+как\s+в\s+(?:тексте|оригинале|документе))?\.?)?",
+    re.IGNORECASE,
+)
+
 WORD_PATTERN = re.compile(r"[^\W_]+", re.UNICODE)
 
 
@@ -188,9 +199,33 @@ def rank_texts(
             )
             original.insert(position, candidate)
             return original[:TOP_K]
-    if original or expanded == question:
+    if not original and expanded != question:
+        original = _rank_texts(expanded, texts, formats, guard_question=question)
+    if original:
         return original
-    return _rank_texts(expanded, texts, formats, guard_question=question)
+
+    return _sentence_prefix_matches(question, texts, formats)
+
+
+def _sentence_prefix_matches(question, texts, formats):
+    """Match literal opening words only after normal retrieval found nothing."""
+    lookup = SENTENCE_LOOKUP.fullmatch(question.strip())
+    if not lookup:
+        return []
+    phrase = next(group for group in lookup.groups() if group is not None)
+    terms = normalize_stems(phrase)
+    if len(set(terms)) < 2:
+        return []
+    literal = r"\s+".join(map(re.escape, phrase.split()))
+    pattern = re.compile(r"(?:^|[.!?])\s*" + literal + r"(?!\w)", re.I | re.M)
+    hits = []
+    for index, text in enumerate(texts):
+        view = search_text(text, formats[index]) if formats else text
+        if pattern.search(view):
+            hits.append(LexicalMatch(index, 1.0, len(terms), len(_latin_acronyms(phrase))))
+            if len(hits) == TOP_K:
+                break
+    return hits
 
 
 def _ordinal_match(question, texts, formats):
