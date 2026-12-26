@@ -206,3 +206,24 @@ def test_ordinal_preserves_supported_short_answers():
         kinds=["pdf"],
         single_document=True,
     )
+
+
+def test_sentence_prefix_lookup_preserves_exact_phrase_and_scope():
+    question = (
+        "Приведи дословно предложение из документа, которое начинается со слов "
+        "„Размер резерва составляет“. Сохрани запись числа и валюты как в тексте."
+    )
+    other = "Размер страхового резерва составляет 800 рублей."
+    relevant = "Проект «Иней». Размер резерва составляет 273 500 рублей."
+    for single in (True, False):
+        hits = rank_texts(question, [other, relevant], single_document=single)
+        assert [hit.index for hit in hits] == [1]
+    assert not rank_texts(question, [other])
+    assert not rank_texts(question.replace("резерва", "кредита"), [relevant])
+    assert not rank_texts(question.replace("документа", "документа №42"), [relevant])
+
+
+def test_sentence_lookup_only_matches_opening_words_with_flexible_whitespace():
+    question = "Найдите предложение, начинающееся со слов «План платежей». Сохраните запись даты."
+    hits = rank_texts(question, ["См. также план платежей.", "План\u00a0платежей утверждён."])
+    assert [hit.index for hit in hits] == [1]
