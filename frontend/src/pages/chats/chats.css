@@ -409,7 +409,8 @@
   min-height: 38px;
   padding-block: 7px;
 }
-.chat-sidebar-heading .chat-create {
+.chat-sidebar-heading .chat-create,
+.chat-create-slot .chat-create {
   width: 38px;
   height: 38px;
   background: transparent;

@@ -140,6 +140,7 @@ function ChatWorkspace({
   }
   const collapseButton = (
     <>
+      {collapsed && <span className="chat-create-slot" ref={setCreateSlot} />}
       <button
         type="button"
         className="chat-sidebar-toggle"
@@ -153,7 +154,6 @@ function ChatWorkspace({
       >
         <Icon name="sidebar" size={22} />
       </button>
-      {collapsed && <span className="chat-create-slot" ref={setCreateSlot} />}
     </>
   );
 
