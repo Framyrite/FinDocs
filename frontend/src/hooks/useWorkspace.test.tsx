@@ -230,3 +230,48 @@ it("недоступность другого пространства не сб
   expect(signal?.aborted).toBe(false);
   expect(workspacesApi.listWorkspaces).toHaveBeenCalledOnce();
 });
+
+it("при возврате в окно обновляет роль в другом пространстве без сброса текущего", async () => {
+  const { result } = mount(personal.id);
+  await waitFor(() => expect(result.current.canRead).toBe(true));
+  const signal = result.current.contentSignal;
+  const changed: Workspace = { ...shared, my_role: "viewer" };
+  vi.mocked(workspacesApi.listWorkspaces).mockResolvedValueOnce({
+    items: [personal, changed],
+  });
+  act(() => window.dispatchEvent(new Event("focus")));
+  await waitFor(() =>
+    expect(result.current.workspaces).toEqual([personal, changed]),
+  );
+  expect(result.current.contentSignal).toBe(signal);
+  expect(signal?.aborted).toBe(false);
+  expect(result.current.canEdit).toBe(true);
+});
+
+it("скрывает непроверенные роли при сбое списка и восстанавливает их после обновления", async () => {
+  const { result } = mount();
+  await waitFor(() => expect(result.current.canRead).toBe(true));
+  vi.mocked(workspacesApi.listWorkspaces).mockRejectedValueOnce(
+    new ApiNetworkError(new TypeError()),
+  );
+  await act(async () => result.current.refresh());
+  expect(result.current.workspaces).toEqual([shared]);
+  expect(result.current.refreshError).toBeTruthy();
+  expect(result.current.canRead).toBe(true);
+  await act(async () => result.current.refresh());
+  expect(result.current.workspaces).toEqual([personal, shared]);
+  expect(result.current.refreshError).toBeNull();
+});
+
+it("отменяет доступ, если текущее пространство исчезло между запросами", async () => {
+  const { result } = mount();
+  await waitFor(() => expect(result.current.canRead).toBe(true));
+  const signal = result.current.contentSignal;
+  vi.mocked(workspacesApi.listWorkspaces).mockResolvedValueOnce({
+    items: [personal],
+  });
+  await act(async () => result.current.refresh());
+  expect(signal?.aborted).toBe(true);
+  expect(result.current.canRead).toBe(false);
+  expect(result.current.fallbackId).toBe(personal.id);
+});

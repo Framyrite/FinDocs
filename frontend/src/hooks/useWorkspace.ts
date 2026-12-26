@@ -271,6 +271,45 @@ export function useWorkspace(
                 error: null,
                 refreshError: null,
               }));
+
+              if (!personalOnly) {
+                // Проверяем все роли одним запросом. Сбой списка не отменяет
+                // уже подтверждённые права в открытом пространстве.
+                try {
+                  const list = await workspacesApi.listWorkspaces(
+                    controller.signal,
+                  );
+                  if (!isCurrent()) return;
+                  if (!list.items.some((item) => item.id === workspace.id)) {
+                    context.content.abort();
+                    context.workspace = null;
+                    setState({
+                      ...emptyState(scope, revision),
+                      isLoading: false,
+                      workspaces: list.items,
+                      fallbackId: fallback(list.items, requestedWorkspace),
+                      error: "Пространство больше недоступно.",
+                    });
+                    return;
+                  }
+                  setState((previous) => ({
+                    ...previous,
+                    workspaces: list.items.map((item) =>
+                      item.id === workspace.id ? workspace : item,
+                    ),
+                  }));
+                } catch (error) {
+                  if (!isCurrent()) return;
+                  setState((previous) => ({
+                    ...previous,
+                    workspaces: [workspace],
+                    refreshError: getApiErrorMessage(
+                      error,
+                      "Не удалось обновить список пространств. Попробуйте снова.",
+                    ),
+                  }));
+                }
+              }
             } catch (error) {
               if (!isCurrent()) return;
 
