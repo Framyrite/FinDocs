@@ -10,6 +10,8 @@ import {
   PASSWORD_HINT,
   PASSWORD_MAX_LENGTH,
 } from "../../auth/password-policy";
+import { WorkspaceContext } from "../../workspaces/workspace-context";
+import { useWorkspace } from "../../hooks/useWorkspace";
 import { WorkspaceHeader } from "../../components/WorkspaceHeader";
 import { ApiProblem, RequestDiagnostics } from "../../components/ApiProblem";
 import { RecoveryCode } from "../auth/RecoveryCode";
@@ -316,12 +318,9 @@ export function AccountPage() {
         </main>
       ) : authenticated && !validCode ? (
         <div className="app-shell account-page">
-          <WorkspaceHeader
-            workspaceId={auth.session!.personal_workspace_id}
-            sessionSignal={auth.sessionSignal}
-            tab="account"
-            canRead
-            canWrite={false}
+          <AccountHeader
+            id={auth.session!.personal_workspace_id}
+            signal={auth.sessionSignal}
           />
           <main className="account-main">
             <h1>Аккаунт</h1>
@@ -560,5 +559,20 @@ export function AccountPage() {
         </div>
       ) : null}
     </>
+  );
+}
+
+function AccountHeader({ id, signal }: { id: string; signal: AbortSignal }) {
+  const view = useWorkspace(id, signal);
+  return (
+    <WorkspaceContext value={view}>
+      <WorkspaceHeader
+        workspaceId={id}
+        sessionSignal={signal}
+        tab="account"
+        canRead
+        canWrite={false}
+      />
+    </WorkspaceContext>
   );
 }

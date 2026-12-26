@@ -417,7 +417,7 @@ it("выпуск приглашения защищён от навигации �
     ).toBeEnabled(),
   );
   await user.click(screen.getByRole("button", { name: "Создать приглашение" }));
-  await user.click(screen.getByRole("link", { name: "Документы" }));
+  await user.click(screen.getByRole("button", { name: "Документы" }));
   expect(router.state.location.pathname).toBe(settingsPath);
   const requestSignal = vi.mocked(invitationsApi.createInvitation).mock
     .calls[0][2];
@@ -426,13 +426,13 @@ it("выпуск приглашения защищён от навигации �
   expect(await screen.findByLabelText("Ссылка-приглашение")).toHaveValue(
     invitation.invite_url,
   );
-  await user.click(screen.getByRole("link", { name: "Документы" }));
+  await user.click(screen.getByRole("button", { name: "Документы" }));
   expect(router.state.location.pathname).toBe(settingsPath);
   expect(JSON.stringify({ ...sessionStorage, ...localStorage })).not.toContain(
     invitation.invite_url,
   );
   await user.click(screen.getByRole("button", { name: "Ссылка сохранена" }));
-  await user.click(screen.getByRole("link", { name: "Документы" }));
+  await user.click(screen.getByRole("button", { name: "Документы" }));
   await waitFor(() =>
     expect(router.state.location.pathname).toBe(`/w/${teamId}/library`),
   );
@@ -444,7 +444,7 @@ it("поздний список участников после перехода
   await loaded();
   await waitFor(() => expect(membersApi.listMembers).toHaveBeenCalled());
   const requestSignal = vi.mocked(membersApi.listMembers).mock.calls[0][1];
-  await user.click(screen.getByRole("link", { name: "Документы" }));
+  await user.click(screen.getByRole("button", { name: "Документы" }));
   await screen.findByRole("button", { name: "Загрузить документ" });
   expect(requestSignal?.aborted).toBe(true);
   await act(async () => pending.resolve({ items: [reader] }));

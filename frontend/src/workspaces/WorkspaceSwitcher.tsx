@@ -1,5 +1,6 @@
 import { useContext, useId } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
+import { Icon } from "../components/Icon";
 import { WorkspaceContext } from "./workspace-context";
 import { getPersonalLibraryPath } from "../auth/auth-navigation";
 
@@ -27,7 +28,11 @@ export function WorkspaceSwitcher() {
       </label>
       <select
         id={id}
-        title={selected?.name}
+        title={
+          selected
+            ? `${selected.name} · ${roles[selected.my_role]} · Участников: ${selected.member_count}`
+            : undefined
+        }
         value={selected?.id ?? ""}
         disabled={view.isLoading}
         onChange={(event) => {
@@ -56,12 +61,15 @@ export function WorkspaceSwitcher() {
           </optgroup>
         ))}
       </select>
-      <Link to="/workspaces/new">Создать пространство</Link>
-      {selected && (
-        <span className="workspace-role">
-          {roles[selected.my_role]} · Участников: {selected.member_count}
-        </span>
-      )}
+      <button
+        type="button"
+        className="workspace-add"
+        aria-label="Создать пространство"
+        title="Создать пространство"
+        onClick={() => navigate("/workspaces/new")}
+      >
+        <Icon name="plus" size={18} />
+      </button>
     </div>
   );
 }

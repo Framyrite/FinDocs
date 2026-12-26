@@ -518,7 +518,7 @@ it("переход в библиотеку и Назад во время вып�
     screen.getByRole("button", { name: "Выпустить новый код" }),
   );
   const signal = vi.mocked(accountApi.regenerateRecoveryCode).mock.calls[0][1];
-  await userEvent.click(screen.getByRole("link", { name: /Мои документы/ }));
+  await userEvent.click(screen.getByRole("button", { name: /Мои документы/ }));
   expect(screen.getByTestId("path")).toHaveTextContent("/account");
   expect(signal?.aborted).toBe(false);
   await act(async () => {

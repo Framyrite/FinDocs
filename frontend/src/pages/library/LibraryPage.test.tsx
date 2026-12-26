@@ -101,16 +101,17 @@ it("показывает библиотеку, серверные квоты и 
   mount();
   await loaded();
 
-  const limits = screen.getByText("Лимиты").closest("details");
+  expect(screen.queryByText("Корень")).not.toBeInTheDocument();
+  const limits = screen.getByText(/^Занято /).closest("details");
   expect(limits).not.toHaveAttribute("open");
-  await userEvent.click(screen.getByText("Лимиты"));
+  await userEvent.click(screen.getByText(/^Занято /));
   expect(limits).toHaveAttribute("open");
   expect(screen.getByText(/Документы: 1 из 200/)).toBeVisible();
   expect(
     within(screen.getByRole("table")).getByText("Готов"),
   ).toBeInTheDocument();
 
-  expect(screen.getByRole("button", { name: "Открыть папки" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Папки" })).toBeEnabled();
   expect(
     screen.queryByRole("button", {
       name: /переобработ|настройки/i,

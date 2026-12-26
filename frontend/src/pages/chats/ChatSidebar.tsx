@@ -243,7 +243,20 @@ export function ChatSidebar({
                 filters.status === "archived" ? "chat-filter-active" : undefined
               }
             >
-              <Icon name="adjustments-horizontal" size={21} />
+              <svg
+                aria-hidden="true"
+                width="20"
+                height="20"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+              >
+                <path d="M3 7h3m5 0h10M3 17h10m5 0h3" />
+                <circle cx="8.5" cy="7" r="2.5" />
+                <circle cx="15.5" cy="17" r="2.5" />
+              </svg>
             </summary>
             <div className="chat-filter-content">
               <label>

@@ -346,7 +346,7 @@ it("из библиотеки открывает список чатов и вы
   await screen.findByText("Здесь будут ваши документы");
 
   await userEvent.click(
-    screen.getByRole("link", { name: "Чаты", exact: true }),
+    screen.getByRole("button", { name: "Чаты", exact: true }),
   );
   await userEvent.click(
     await screen.findByRole("link", { name: chatFixture.title }),
@@ -439,7 +439,7 @@ it("Beta viewer читает документы, но загрузка забл�
     screen.queryByText(/Лимит пространства исчерпан/),
   ).not.toBeInTheDocument();
   await userEvent.click(
-    screen.getByRole("link", { name: "Чаты", exact: true }),
+    screen.getByRole("button", { name: "Чаты", exact: true }),
   );
   expect(
     await screen.findByRole("button", { name: "Новый чат" }),

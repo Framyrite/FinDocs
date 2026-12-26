@@ -206,7 +206,7 @@ it("постоянный список не закрывается Escape, вкл
   ).toHaveAttribute("href", path);
   await userEvent.keyboard("{Escape}");
   expect(panel).toBeInTheDocument();
-  const tab = screen.getByRole("link", { name: "Чаты", exact: true });
+  const tab = screen.getByRole("button", { name: "Чаты", exact: true });
   expect(tab).toHaveAttribute("aria-current", "page");
   await userEvent.click(tab);
   await screen.findByRole("heading", { name: "Ваши чаты" });
@@ -1236,7 +1236,7 @@ it("переход между списком и разговором сохра�
   await userEvent.click(within(panel).getByRole("button", { name: "Найти" }));
   await within(panel).findByRole("link", { name: chat.title });
   await userEvent.click(
-    screen.getByRole("link", { name: "Чаты", exact: true }),
+    screen.getByRole("button", { name: "Чаты", exact: true }),
   );
   await screen.findByRole("heading", { name: "Ваши чаты" });
   expect(screen.getByLabelText("Поиск чатов")).toHaveValue("аренда");

@@ -1,3 +1,12 @@
+.chats-detail .message-composer-area {
+  padding: 8px clamp(12px, 3vw, 32px) 12px;
+}
+.message-composer-area .chat-composer {
+  padding: 6px 8px;
+}
+.message-composer-area .chat-composer-note {
+  margin-top: 4px;
+}
 .message-composer-area > .chat-notice,
 .message-send-status {
   max-width: 840px;
@@ -13,7 +22,7 @@
   align-items: center;
   gap: 8px;
   max-width: 840px;
-  margin: 0 auto 10px;
+  margin: 0 auto 6px;
   font-size: 12px;
 }
 .message-history-option input {

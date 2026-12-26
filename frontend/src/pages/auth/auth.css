@@ -149,7 +149,8 @@
   place-items: center;
   border-radius: 9px;
   color: var(--fd-accent);
-  background: var(--fd-accent-soft);
+  background: #fff;
+  border: 1px solid var(--fd-border);
 }
 
 .fd-auth-quote {

@@ -114,7 +114,7 @@ export function DocumentEditor({
             defaultValue={document.folder_id ?? ""}
             disabled={operation.busy || folders.loading || !!folders.failure}
           >
-            <option value="">Корень</option>
+            <option value="">Без папки</option>
             {document.folder_id &&
               folders.data &&
               !tree.byId.has(document.folder_id) && (

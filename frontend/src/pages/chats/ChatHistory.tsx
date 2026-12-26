@@ -1,5 +1,6 @@
 import { DocumentPreview } from "../preview/DocumentPreview";
 import {
+  type ReactNode,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -24,6 +25,7 @@ interface Props {
   chatId: string;
   sessionSignal: AbortSignal;
   history?: ReturnType<typeof useChatMessages>;
+  renderHeader?: (refreshButton: ReactNode) => ReactNode;
   onRefresh?: () => void;
   onRetry?: (answer: AssistantMessage) => void;
   retryDisabled?: boolean;
@@ -290,6 +292,7 @@ function History({
   chatId,
   sessionSignal,
   history,
+  renderHeader,
   onRefresh,
   onRetry,
   retryDisabled = false,
@@ -402,20 +405,34 @@ function History({
     setSelection(null);
   }
 
-  return (
+  const refreshButton = (
+    <button
+      type="button"
+      className="chat-history-refresh"
+      aria-label="Обновить историю"
+      title="Обновить историю"
+      disabled={history.isLoading}
+      onClick={refresh}
+    >
+      <svg
+        aria-hidden="true"
+        width="18"
+        height="18"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M20 10a8 8 0 1 0-.8 6M20 4v6h-6" />
+      </svg>
+    </button>
+  );
+
+  const content = (
     <div className="chat-history-layout">
       <section className="chat-history-main" aria-label="История чата">
-        <div className="chat-history-toolbar">
-          <button
-            type="button"
-            className="upload-cancel-button"
-            disabled={history.isLoading}
-            onClick={refresh}
-          >
-            Обновить историю
-          </button>
-        </div>
-
         {notice && !sessionSignal.aborted && (
           <p role="status" className="chat-notice">
             {notice}
@@ -559,5 +576,12 @@ function History({
         />
       )}
     </div>
+  );
+
+  return (
+    <>
+      {renderHeader ? renderHeader(refreshButton) : refreshButton}
+      {content}
+    </>
   );
 }

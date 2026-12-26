@@ -69,7 +69,7 @@ export function FolderBrowser({
           disabled={operation.busy}
           onClick={() => select(null)}
         >
-          Корень
+          Верхний уровень
         </button>
         <button
           type="button"
@@ -211,7 +211,7 @@ export function FolderBrowser({
                             .path(folder.id)
                             .map((item) => item.name)
                             .join(" / ")
-                        : "Корень"}
+                        : "Верхний уровень"}
                     </option>
                   ))}
                 </select>

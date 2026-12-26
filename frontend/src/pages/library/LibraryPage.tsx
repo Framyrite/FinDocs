@@ -22,6 +22,18 @@ import { WorkspaceHeader } from "../../components/WorkspaceHeader";
 import "../../App.css";
 import "./library.css";
 
+function dismissDisclosure(event: React.FocusEvent<HTMLDetailsElement>) {
+  if (!event.currentTarget.contains(event.relatedTarget))
+    event.currentTarget.open = false;
+}
+
+function closeOnEscape(event: React.KeyboardEvent<HTMLDetailsElement>) {
+  if (event.key === "Escape") {
+    event.currentTarget.open = false;
+    event.currentTarget.querySelector("summary")?.focus();
+  }
+}
+
 const labels: Record<DocumentStatus, string> = {
   uploaded: "В очереди",
   processing: "Обрабатывается",
@@ -300,6 +312,29 @@ function LibraryWorkspace({
                   : "Мои документы"}
               </h1>
 
+              <button
+                type="button"
+                className="upload-cancel-button library-folders"
+                disabled={actions.uploading}
+                aria-expanded={folder !== undefined}
+                onClick={() =>
+                  setFolder(folder === undefined ? null : undefined)
+                }
+              >
+                <svg
+                  aria-hidden="true"
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  strokeLinejoin="round"
+                >
+                  <path d="M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
+                </svg>
+                {folder === undefined ? "Папки" : "Все документы"}
+              </button>
               <UploadButton
                 onUpload={actions.upload}
                 disabled={!workspace.canUpload || actions.uploading}
@@ -326,15 +361,6 @@ function LibraryWorkspace({
               </p>
             )}
 
-            <button
-              type="button"
-              className="upload-cancel-button"
-              disabled={actions.uploading}
-              aria-expanded={folder !== undefined}
-              onClick={() => setFolder(folder === undefined ? null : undefined)}
-            >
-              {folder === undefined ? "Открыть папки" : "Все документы"}
-            </button>
             {folder !== undefined && readableId && (
               <FolderBrowser
                 workspace={readableId}
@@ -444,16 +470,16 @@ function LibraryWorkspace({
                               : ""}
                           </p>
 
-                          <p className="document-size">
-                            {document.folder_id
-                              ? (folders.data?.items.find(
-                                  (folder) => folder.id === document.folder_id,
-                                )?.name ??
+                          {document.folder_id && (
+                            <p className="document-size">
+                              {folders.data?.items.find(
+                                (folder) => folder.id === document.folder_id,
+                              )?.name ??
                                 (folders.failure
                                   ? "Папка недоступна"
-                                  : "Загружаем папку…"))
-                              : "Корень"}
-                          </p>
+                                  : "Загружаем папку…")}
+                            </p>
+                          )}
                           {document.status === "ready" && (
                             <button
                               type="button"
@@ -561,19 +587,39 @@ function LibraryWorkspace({
 
                       <div className="document-actions" role="cell">
                         {workspace.canEdit && (
-                          <details>
-                            <summary>Действия с документом</summary>
-                            <button
-                              className="upload-cancel-button"
-                              onClick={() => setEditing(document)}
+                          <details
+                            className="document-menu-wrapper"
+                            name="document-actions"
+                            onBlur={dismissDisclosure}
+                            onKeyDown={closeOnEscape}
+                          >
+                            <summary
+                              className="document-menu-button"
+                              aria-label={`Действия с документом ${document.filename}`}
                             >
-                              Изменить документ
-                            </button>
-                            <ReprocessButton
-                              document={document}
-                              signal={sessionSignal}
-                              onUpdated={documentUpdated}
-                            />
+                              <Icon name="dots-vertical" />
+                            </summary>
+                            <div className="document-menu">
+                              <button
+                                className="upload-cancel-button"
+                                onClick={(event) => {
+                                  const menu =
+                                    event.currentTarget.closest("details");
+                                  if (menu) {
+                                    menu.open = false;
+                                    menu.querySelector("summary")?.focus();
+                                  }
+                                  setEditing(document);
+                                }}
+                              >
+                                Изменить документ
+                              </button>
+                              <ReprocessButton
+                                document={document}
+                                signal={sessionSignal}
+                                onUpdated={documentUpdated}
+                              />
+                            </div>
                           </details>
                         )}
                         {document.can_delete && workspace.canEdit && (
@@ -615,16 +661,23 @@ function LibraryWorkspace({
                         : "Показать ещё"}
                   </button>
                 )}
-                <details className="library-limits">
-                  <summary>Лимиты</summary>
+                <details
+                  className="library-limits"
+                  onBlur={dismissDisclosure}
+                  onKeyDown={closeOnEscape}
+                >
+                  <summary>
+                    {usage
+                      ? `Занято ${formatFileSize(usage.storage_bytes)} из ${formatFileSize(usage.storage_limit_bytes)}`
+                      : "Хранилище"}{" "}
+                    <Icon name="chevron-down" size={16} />
+                  </summary>
                   <div className="library-limits-content">
                     <p>TXT до 10 МиБ · PDF до 50 МиБ · DOCX до 20 МиБ</p>
                     {usage && (
                       <p>
                         Документы: {usage.document_count} из{" "}
                         {usage.document_limit}
-                        {" · "}Место: {formatFileSize(usage.storage_bytes)} из{" "}
-                        {formatFileSize(usage.storage_limit_bytes)}
                       </p>
                     )}
                   </div>

@@ -3,7 +3,6 @@ import { WorkspaceContext } from "../../workspaces/workspace-context";
 import type { ReactNode } from "react";
 import { ChatDialog } from "./ChatDialog";
 import { useChatListActions } from "../../hooks/useChatListActions";
-import { Icon } from "../../components/Icon";
 import type {
   ChatActionKind,
   SelectedChatActions,
@@ -149,10 +148,25 @@ function ChatWorkspace({
       aria-controls={sidebarId}
       onClick={toggleSidebar}
     >
-      <Icon
-        name={collapsed ? "sidebar-expand" : "sidebar-collapse"}
-        size={22}
-      />
+      <svg
+        aria-hidden="true"
+        width="20"
+        height="20"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path
+          d={
+            collapsed
+              ? "m6 6 6 6-6 6m7-12 6 6-6 6"
+              : "m18 6-6 6 6 6M11 6l-6 6 6 6"
+          }
+        />
+      </svg>
     </button>
   );
 
@@ -697,45 +711,49 @@ function ChatDetails({
         </div>
       ) : (
         <>
-          <div className="chat-header">
-            {collapseButton}
-            <h1 className="chat-title">{chat.title}</h1>
-            <ChatScopeSelector
-              workspaceId={workspaceId}
-              sessionSignal={sessionSignal}
-              value={scope}
-              onChange={setScope}
-              onValidationChange={reviewScope}
-              disabled={
-                !writable ||
-                busy ||
-                refreshing ||
-                externalBusy ||
-                sender.hasAttempt ||
-                chat.status === "archived"
-              }
-            />
-          </div>
-
-          {!dialog && (notice || metadataWarning) && (
-            <p role="alert" className="chats-message">
-              {notice || metadataWarning}
-            </p>
-          )}
-
-          {(!writable || chat.status === "archived") && (
-            <p className="chats-message" role="status">
-              {!writable
-                ? "Пространство в архиве. Доступно только чтение."
-                : "Чат в архиве. Доступно только чтение."}
-            </p>
-          )}
-
           <ChatHistory
             workspaceId={workspaceId}
             chatId={chat.id}
             sessionSignal={sessionSignal}
             history={history}
+            renderHeader={(refreshButton) => (
+              <>
+                <div className="chat-header">
+                  {collapseButton}
+                  <h1 className="chat-title">{chat.title}</h1>
+                  {refreshButton}
+                  <ChatScopeSelector
+                    workspaceId={workspaceId}
+                    sessionSignal={sessionSignal}
+                    value={scope}
+                    onChange={setScope}
+                    onValidationChange={reviewScope}
+                    disabled={
+                      !writable ||
+                      busy ||
+                      refreshing ||
+                      externalBusy ||
+                      sender.hasAttempt ||
+                      chat.status === "archived"
+                    }
+                  />
+                </div>
+
+                {!dialog && (notice || metadataWarning) && (
+                  <p role="alert" className="chats-message">
+                    {notice || metadataWarning}
+                  </p>
+                )}
+
+                {(!writable || chat.status === "archived") && (
+                  <p className="chats-message" role="status">
+                    {!writable
+                      ? "Пространство в архиве. Доступно только чтение."
+                      : "Чат в архиве. Доступно только чтение."}
+                  </p>
+                )}
+              </>
+            )}
             pendingRequest={sender.phase === "blocked" ? null : sender.request}
             onRefresh={refreshMetadata}
             onRetry={sender.recover}
