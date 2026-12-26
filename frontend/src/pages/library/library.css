@@ -236,3 +236,14 @@
     align-items: flex-start;
   }
 }
+
+.library-open-preview {
+  padding: 4px 0;
+  background: transparent;
+  border: 0;
+  color: var(--fd-accent);
+  font-size: 13px;
+}
+.library-open-preview:hover {
+  text-decoration: underline;
+}

@@ -1,3 +1,4 @@
+import { DocumentPreview } from "../preview/DocumentPreview";
 import {
   useCallback,
   useEffect,
@@ -49,6 +50,7 @@ function SourceCard({
   onClose: () => void;
   onUnavailable: (messageId: string) => void;
 }) {
+  const [preview, setPreview] = useState<SourceDetail | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<{
     selection: Selection;
@@ -114,13 +116,16 @@ function SourceCard({
   const visible =
     state?.selection === selection && state.attempt === attempt ? state : null;
   const detail = visible?.detail;
+  const context = detail?.context;
+  const hasContext = context && (context.before.trim() || context.after.trim());
+  const previewOpen = detail && preview === detail;
 
   return (
     <aside
       className="chat-sources-panel"
       aria-label="Источник ответа"
       onKeyDown={(event) => {
-        if (event.key === "Escape") {
+        if (event.key === "Escape" && !previewOpen) {
           event.stopPropagation();
           onClose();
         }
@@ -169,16 +174,36 @@ function SourceCard({
                 {detail.quote}
               </blockquote>
 
-              {detail.context ? (
+              <button
+                type="button"
+                className="upload-cancel-button"
+                aria-haspopup="dialog"
+                onClick={() => setPreview(detail)}
+              >
+                Открыть в документе
+              </button>
+              {previewOpen && (
+                <DocumentPreview
+                  workspaceId={workspaceId}
+                  documentId={detail.document_id}
+                  filename={detail.filename}
+                  signal={selection.signal}
+                  source={detail}
+                  onClose={() => setPreview(null)}
+                  onUnavailable={() => onUnavailable(selection.messageId)}
+                />
+              )}
+
+              {hasContext ? (
                 <div className="chat-source-context">
                   <h3>Контекст</h3>
-                  <p>{detail.context.before}</p>
+                  <p>{context.before}</p>
                   <p>{detail.quote}</p>
-                  <p>{detail.context.after}</p>
+                  <p>{context.after}</p>
                 </div>
-              ) : (
+              ) : context === null ? (
                 <p>Дополнительный контекст недоступен.</p>
-              )}
+              ) : null}
             </article>
           )
         )}

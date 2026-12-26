@@ -1,3 +1,8 @@
+import { getPreview } from "../../api/preview";
+vi.mock("../../api/preview", () => ({
+  getPreview: vi.fn(),
+  listPreviewBlocks: vi.fn(),
+}));
 import {
   act,
   cleanup,
@@ -420,4 +425,52 @@ it("новые сообщения прокручиваются вниз толь
   );
   expect(thread.scrollTop).toBe(0);
   expect(messagesApi.listMessages).not.toHaveBeenCalled();
+});
+
+it("показывает цитату один раз при пустом контексте и открывает исходную версию", async () => {
+  vi.mocked(messagesApi.getSource).mockResolvedValue({
+    ...detail,
+    availability: "reprocessed",
+    context: { before: "", after: "  " },
+  });
+  vi.mocked(getPreview).mockReturnValueOnce(new Promise(() => {}));
+  const { session } = mount();
+  await loaded();
+  await openSource();
+  await screen.findByText(detail.quote);
+  expect(screen.queryByText("Контекст")).toBeNull();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Открыть в документе" }),
+  );
+  expect(getPreview).toHaveBeenCalledWith(
+    exchange.chat.workspace_id,
+    detail.document_id,
+    detail.run_id,
+    expect.any(AbortSignal),
+  );
+  const dialog = screen.getByRole("dialog");
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  fireEvent(dialog, new Event("cancel", { cancelable: true }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByText(detail.quote)).toBeVisible();
+  act(() => session.abort());
+  expect(screen.queryByText(detail.quote)).toBeNull();
+});
+
+it("после потери доступа в просмотре удаляет цитату и закрывает источник", async () => {
+  vi.mocked(getPreview).mockRejectedValueOnce(
+    new ApiRequestError(410, "source_unavailable"),
+  );
+  mount();
+  await loaded();
+  await openSource();
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Открыть в документе" }),
+  );
+  await waitFor(() =>
+    expect(messagesApi.listMessages).toHaveBeenCalledTimes(2),
+  );
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByText(detail.quote)).toBeNull();
+  expect(screen.queryByRole("complementary")).toBeNull();
 });

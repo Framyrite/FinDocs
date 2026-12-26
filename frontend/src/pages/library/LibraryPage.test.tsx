@@ -1,3 +1,8 @@
+import { getPreview } from "../../api/preview";
+vi.mock("../../api/preview", () => ({
+  getPreview: vi.fn(),
+  listPreviewBlocks: vi.fn(),
+}));
 vi.mock("../../api/folders", () => ({ foldersApi: { list: vi.fn() } }));
 import { foldersApi } from "../../api/folders";
 import {
@@ -108,7 +113,7 @@ it("показывает библиотеку, серверные квоты и 
   expect(screen.getByRole("button", { name: "Открыть папки" })).toBeEnabled();
   expect(
     screen.queryByRole("button", {
-      name: /предпросмотр|переобработ|настройки/i,
+      name: /переобработ|настройки/i,
     }),
   ).not.toBeInTheDocument();
 
@@ -498,4 +503,40 @@ it("blob_not_found оставляет документ в библиотеке �
     document.id,
     expect.any(AbortSignal),
   );
+});
+
+it("показывает активную версию отдельно от скачивания в архивном пространстве", async () => {
+  vi.mocked(workspacesApi.getWorkspace).mockResolvedValue({
+    ...workspaceFixture,
+    status: "archived",
+  });
+  vi.mocked(getPreview).mockReturnValueOnce(new Promise(() => {}));
+  mount();
+  await loaded();
+  await userEvent.click(
+    screen.getByRole("button", { name: `Открыть ${document.filename}` }),
+  );
+  expect(getPreview).toHaveBeenCalledWith(
+    workspaceFixture.id,
+    document.id,
+    undefined,
+    expect.any(AbortSignal),
+  );
+  expect(documentsApi.getOriginal).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog", { name: document.filename })).toBeVisible();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Закрыть предпросмотр" }),
+  );
+  expect(vi.mocked(getPreview).mock.calls[0][3]?.aborted).toBe(true);
+});
+
+it("не открывает предпросмотр документа с ошибкой обработки", async () => {
+  vi.mocked(documentsApi.listDocuments).mockResolvedValue(
+    page([{ ...document, status: "error" }]),
+  );
+  mount();
+  await loaded();
+  expect(
+    screen.queryByRole("button", { name: `Открыть ${document.filename}` }),
+  ).toBeNull();
 });

@@ -1,3 +1,4 @@
+import { DocumentPreview } from "../preview/DocumentPreview";
 import { foldersApi } from "../../api/folders";
 import { useScopedResource } from "../workspaces/useScopedResource";
 import { DocumentEditor, ReprocessButton } from "./DocumentEditor";
@@ -127,6 +128,10 @@ function LibraryWorkspace({
   const [filters, setFilters] = useState<DocumentFilters>({});
   const [updates, setUpdates] = useState<Record<string, Document>>({});
   const [removed, setRemoved] = useState<Record<string, boolean>>({});
+  const [preview, setPreview] = useState<{
+    id: string;
+    signal: AbortSignal;
+  } | null>(null);
   const [editing, setEditing] = useState<Document | null>(null);
   const [deleting, setDeleting] = useState<Document | null>(null);
 
@@ -230,6 +235,13 @@ function LibraryWorkspace({
     )
     .filter((item) => !filters.status || item.status === filters.status);
 
+  const previewDocument =
+    preview?.signal === sessionSignal
+      ? documents.find(
+          (item) => item.id === preview.id && item.status === "ready",
+        )
+      : undefined;
+
   // После отзыва доступа содержимое пространства сразу скрывается.
   const readable = workspace.canRead && !sessionSignal.aborted;
   const usage = workspace.workspace?.usage;
@@ -265,6 +277,15 @@ function LibraryWorkspace({
         ) : (
           <section className="documents-panel" aria-label="Список документов">
             <div className="documents-toolbar">
+              {previewDocument && (
+                <DocumentPreview
+                  workspaceId={workspaceId}
+                  documentId={previewDocument.id}
+                  filename={previewDocument.filename}
+                  signal={sessionSignal}
+                  onClose={() => setPreview(null)}
+                />
+              )}
               {editing && (
                 <DocumentEditor
                   document={editing}
@@ -433,6 +454,25 @@ function LibraryWorkspace({
                                   : "Загружаем папку…"))
                               : "Корень"}
                           </p>
+                          {document.status === "ready" && (
+                            <button
+                              type="button"
+                              className="library-open-preview"
+                              aria-haspopup="dialog"
+                              aria-label={`Открыть ${document.filename}`}
+                              disabled={actions.deletingIds.includes(
+                                document.id,
+                              )}
+                              onClick={() =>
+                                setPreview({
+                                  id: document.id,
+                                  signal: sessionSignal,
+                                })
+                              }
+                            >
+                              Открыть
+                            </button>
+                          )}
                           {actions.errors[document.id] && (
                             <p role="alert" className="document-error">
                               {actions.errors[document.id]}
