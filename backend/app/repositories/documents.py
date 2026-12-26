@@ -347,6 +347,9 @@ class PgDocumentRepository:
         return self.get(ctx, document_id)
 
     def soft_delete(self, ctx: AccessContext, document_id: UUID) -> None:
+        self._soft_delete(ctx.workspace_id, document_id)
+
+    def _soft_delete(self, workspace_id: UUID, document_id: UUID) -> None:
         now = datetime.now(UTC)
         try:
             row = self._conn.execute(
@@ -359,7 +362,7 @@ class PgDocumentRepository:
                     RETURNING size_bytes
                     """
                 ),
-                {"id": document_id, "ws": ctx.workspace_id, "now": now},
+                {"id": document_id, "ws": workspace_id, "now": now},
             ).one_or_none()
             if row is None:
                 raise NotFound("document_not_found", "Документ не найден.")
@@ -395,7 +398,7 @@ class PgDocumentRepository:
                     WHERE workspace_id = :ws
                     """
                 ),
-                {"ws": ctx.workspace_id, "size": row.size_bytes},
+                {"ws": workspace_id, "size": row.size_bytes},
             )
 
             self._conn.execute(
@@ -414,7 +417,7 @@ class PgDocumentRepository:
                 {
                     "jid": uuid4(),
                     "dedup": f"purge_doc:{document_id}",
-                    "ws": ctx.workspace_id,
+                    "ws": workspace_id,
                     "doc_id": document_id,
                     "now": now,
                 },
@@ -428,7 +431,7 @@ class PgDocumentRepository:
                     ) VALUES ('document', :doc_id, :ws, 'soft_deleted', :now)
                     """
                 ),
-                {"doc_id": document_id, "ws": ctx.workspace_id, "now": now},
+                {"doc_id": document_id, "ws": workspace_id, "now": now},
             )
         except DBAPIError as exc:
             translate_db_error(exc)

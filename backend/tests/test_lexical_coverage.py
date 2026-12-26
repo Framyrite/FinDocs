@@ -171,3 +171,38 @@ def test_title_question_is_not_confused_with_author():
         [1, 1],
         [0, 1],
     )
+
+
+def test_ordinal_requires_context_and_respects_better_ordinary_results():
+    cases = (
+        (
+            "Когда по договору аренды требуется первый платеж?",
+            "Первый платеж по кредиту составляет 500 рублей",
+        ),
+        (
+            "Какой срок поставки установлен на первый квартал?",
+            "Первый квартал учебного года завершен",
+        ),
+    )
+    for question, text in cases:
+        assert not rank_texts(question, [text], single_document=True)
+    matches = rank_texts(
+        "Кто внедрил первый поточный конвейер?",
+        ["Г. Форд, создав первый конвейер", "Форд внедрил первый поточный конвейер."],
+        single_document=True,
+    )
+    assert matches[0].index == 1
+
+
+def test_ordinal_preserves_supported_short_answers():
+    assert rank_texts(
+        "Кто внедрил первый поточный конвейер?",
+        ["Г. Форд, создав первый конвейер"],
+        single_document=True,
+    )
+    assert rank_texts(
+        "Какой хронологический период охватывает первый период?",
+        ["Первый период продолжался с 1720 года до 1750 года."],
+        kinds=["pdf"],
+        single_document=True,
+    )

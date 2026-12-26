@@ -347,7 +347,10 @@ class Worker:
                 current
                 and current.status == "pending_deletion"
                 and current.version == params["version"]
-                and current.delete_after <= datetime.now(UTC)
+                and uow.conn.execute(
+                    text("SELECT :delete_after <= clock_timestamp()"),
+                    {"delete_after": current.delete_after},
+                ).scalar_one()
             ):
                 uow.conn.execute(
                     text("""

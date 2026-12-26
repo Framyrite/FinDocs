@@ -13,6 +13,7 @@ from app.domain.jobs import JobLease
 
 if TYPE_CHECKING:
     from app.domain.chats import ResolvedScope, RetrievedChunk
+    from app.domain.embeddings import PublishGuard
 from app.domain.processing import DocumentFormat, DocumentWarning, ProcessingResult
 
 
@@ -104,7 +105,12 @@ class PublishOutcome(Enum):
 
 class ProcessingRepository(Protocol):
     def publish_run(
-        self, uow: Any, lease: JobLease, run: ProcessingRunResult
+        self,
+        uow: Any,
+        lease: JobLease,
+        run: ProcessingRunResult,
+        *,
+        guard: PublishGuard | None = None,
     ) -> PublishOutcome: ...
     def mark_failed(self, uow: Any, lease: JobLease, error_code: str, retryable: bool) -> None: ...
 
