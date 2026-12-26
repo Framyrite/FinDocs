@@ -1,3 +1,4 @@
+import { clearPendingInvitation } from "../workspaces/pending-invitation";
 import { accountApi } from "../api/account";
 import { authApi } from "../api/auth";
 import { USE_MOCK } from "../api/config";
@@ -87,6 +88,8 @@ export function createAuthStore() {
         ? `${session.user.id}:${session.personal_workspace_id}`
         : null;
 
+      if (confirmedIdentity !== null && identity !== confirmedIdentity)
+        clearPendingInvitation();
       if (identity !== confirmedIdentity || identityController.signal.aborted) {
         identityController.abort();
         identityController = new AbortController();
@@ -102,6 +105,12 @@ export function createAuthStore() {
       sessionVersion: snapshot.sessionVersion + 1,
       sessionSignal: privateController.signal,
     });
+  }
+
+  function finishSession() {
+    replaceSession("anonymous", null);
+    update({ sessionEnded: false });
+    sessionSync?.publish();
   }
 
   function clearSession() {
@@ -391,26 +400,15 @@ export function createAuthStore() {
           sessionSync?.publish();
         },
       ),
-    logoutAll: () =>
+    deleteAccount: (password: string) =>
       accountAction(
-        (signal) => accountApi.logoutAll(signal),
-        () => {
-          replaceSession("anonymous", null);
-          update({ sessionEnded: false });
-          sessionSync?.publish();
-        },
+        (signal) => accountApi.deleteMe(password, signal),
+        finishSession,
       ),
-
+    logoutAll: () =>
+      accountAction((signal) => accountApi.logoutAll(signal), finishSession),
     // При сбое logout сессия сохраняется; UI сможет предложить повторить выход.
-    logout: () =>
-      submit(
-        (signal) => authApi.logout(signal),
-        () => {
-          replaceSession("anonymous", null);
-          update({ sessionEnded: false });
-          sessionSync?.publish();
-        },
-      ),
+    logout: () => submit((signal) => authApi.logout(signal), finishSession),
 
     setPassword: (data: TokenPasswordRequest) =>
       submit(

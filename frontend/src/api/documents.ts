@@ -1,3 +1,4 @@
+import type { components } from "../types/api.gen";
 import type {
   Document,
   DocumentListParams,
@@ -7,12 +8,13 @@ import { request, requestFile } from "./client";
 import type { DownloadedFile } from "./download";
 import { isDocument, isDocumentPage } from "./validators-v1";
 
-// Непрозрачный cursor передаём без разбора. Явный список параметров
-// не пропускает folder_id и другие поля будущих инкрементов.
+// Cursor остаётся непрозрачным. Передаём только контрактные фильтры.
 function documentsQuery(params: DocumentListParams): string {
-  const query = new URLSearchParams({ format: "txt" });
+  const query = new URLSearchParams();
 
   const keys = [
+    "format",
+    "folder_id",
     "limit",
     "cursor",
     "q",
@@ -28,7 +30,7 @@ function documentsQuery(params: DocumentListParams): string {
     if (value !== undefined) query.set(key, String(value));
   }
 
-  return query.toString();
+  return query.size ? `?${query}` : "";
 }
 
 function documentsPath(workspaceId: string): string {
@@ -55,7 +57,7 @@ export const documentsApi = {
     signal?: AbortSignal,
   ): Promise<DocumentPage> {
     return request<DocumentPage>(
-      `${documentsPath(workspaceId)}?${documentsQuery(params)}`,
+      `${documentsPath(workspaceId)}${documentsQuery(params)}`,
       { signal },
       (value): value is DocumentPage =>
         isDocumentPage(value) &&
@@ -81,11 +83,13 @@ export const documentsApi = {
     workspaceId: string,
     file: File,
     signal?: AbortSignal,
+    folderId?: string,
   ): Promise<Document> {
     const body = new FormData();
+    if (folderId) body.append("folder_id", folderId);
     body.append("file", file);
 
-    // Один POST — один файл. folder_id в Alpha не отправляем.
+    // Для корня поле folder_id отсутствует.
     // Content-Type с boundary устанавливает браузер; CSRF — общий клиент.
     // HTTP 202 означает принятие файла, а не завершение обработки.
     return request<Document>(
@@ -95,6 +99,30 @@ export const documentsApi = {
     );
   },
 
+  updateDocument(
+    workspace: string,
+    id: string,
+    data: components["schemas"]["DocumentPatch"],
+    signal?: AbortSignal,
+  ) {
+    return request<Document>(
+      `${documentsPath(workspace)}/${encodeURIComponent(id)}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+        signal,
+      },
+      (value): value is Document => isWorkspaceDocument(value, workspace, id),
+    );
+  },
+  reprocessDocument(workspace: string, id: string, signal?: AbortSignal) {
+    return request<Document>(
+      `${documentsPath(workspace)}/${encodeURIComponent(id)}/reprocess`,
+      { method: "POST", signal },
+      (value): value is Document => isWorkspaceDocument(value, workspace, id),
+    );
+  },
   getOriginal(
     workspaceId: string,
     documentId: string,

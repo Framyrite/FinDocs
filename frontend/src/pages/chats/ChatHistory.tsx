@@ -10,7 +10,11 @@ import { messagesApi } from "../../api/messages";
 import { Icon } from "../../components/Icon";
 import { useChatMessages } from "../../hooks/useChatMessages";
 import { recoverMessageRequest } from "../../utils/message-recovery";
-import type { AssistantMessage, SourceDetail } from "../../types/api-v1";
+import type {
+  AssistantMessage,
+  MessageCreate,
+  SourceDetail,
+} from "../../types/api-v1";
 import "../../App.css";
 import "./chat-history.css";
 
@@ -22,6 +26,7 @@ interface Props {
   onRefresh?: () => void;
   onRetry?: (answer: AssistantMessage) => void;
   retryDisabled?: boolean;
+  pendingRequest?: MessageCreate | null;
 }
 
 interface Selection {
@@ -263,8 +268,19 @@ function History({
   onRefresh,
   onRetry,
   retryDisabled = false,
+  pendingRequest,
 }: Props & { history: ReturnType<typeof useChatMessages> }) {
   const { reload, redact } = history;
+  const pendingQuestion =
+    pendingRequest &&
+    !sessionSignal.aborted &&
+    !history.messages.some(
+      (message) =>
+        message.role === "user" &&
+        message.client_message_id === pendingRequest.client_message_id,
+    )
+      ? pendingRequest.question
+      : null;
   const [selection, setSelection] = useState<Selection | null>(null);
   const [notice, setNotice] = useState("");
   const thread = useRef<HTMLDivElement>(null);
@@ -298,7 +314,12 @@ function History({
 
       anchor.current = null;
     }
-  }, [history.messages, history.isLoading, history.isLoadingOlder]);
+  }, [
+    history.messages,
+    history.isLoading,
+    history.isLoadingOlder,
+    pendingQuestion,
+  ]);
 
   const refresh = useCallback(() => {
     setSelection(null);
@@ -437,7 +458,7 @@ function History({
 
               {history.olderError && <p role="alert">{history.olderError}</p>}
 
-              {history.messages.length === 0 ? (
+              {history.messages.length === 0 && !pendingQuestion ? (
                 <p className="chat-welcome">В этом чате пока нет сообщений.</p>
               ) : (
                 <ol className="chat-messages chat-history-messages">
@@ -490,6 +511,11 @@ function History({
                         )}
                     </li>
                   ))}
+                  {pendingQuestion && (
+                    <li className="chat-user-message" aria-label="Ваш вопрос">
+                      {pendingQuestion}
+                    </li>
+                  )}
                 </ol>
               )}
             </>

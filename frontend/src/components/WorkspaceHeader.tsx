@@ -1,3 +1,6 @@
+import { useContext } from "react";
+import { WorkspaceContext } from "../workspaces/workspace-context";
+import { WorkspaceSwitcher } from "../workspaces/WorkspaceSwitcher";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { getApiErrorMessage } from "../api/errors";
@@ -15,11 +18,12 @@ export function WorkspaceHeader({
 }: {
   workspaceId: string;
   sessionSignal: AbortSignal;
-  tab: "library" | "chats" | "account";
+  tab: "library" | "chats" | "account" | "workspaces";
   canRead: boolean;
   canWrite: boolean;
 }) {
   const { logout, isSubmitting } = useAuth();
+  const view = useContext(WorkspaceContext);
   const [error, setError] = useState("");
 
   async function signOut() {
@@ -54,13 +58,16 @@ export function WorkspaceHeader({
         </span>
       </Link>
 
+      <WorkspaceSwitcher />
+
       <nav className="main-nav" aria-label="Основная навигация">
         <Link
           className={`nav-tab ${tab === "library" ? "nav-tab--active" : ""}`}
           aria-current={tab === "library" ? "page" : undefined}
           to={getPersonalLibraryPath(workspaceId)}
         >
-          <Icon name="files" size={18} /> Мои документы
+          <Icon name="files" size={18} />{" "}
+          {view?.workspace?.kind === "shared" ? "Документы" : "Мои документы"}
         </Link>
 
         <Link
@@ -73,6 +80,13 @@ export function WorkspaceHeader({
           to={`/w/${encodeURIComponent(workspaceId)}/chats`}
         >
           <Icon name="message-dots" size={18} /> Чаты
+        </Link>
+        <Link
+          to={`/w/${encodeURIComponent(workspaceId)}/settings`}
+          className={`nav-tab ${tab === "workspaces" ? "nav-tab--active" : ""}`}
+          aria-current={tab === "workspaces" ? "page" : undefined}
+        >
+          Пространство
         </Link>
         <Link
           to="/account"

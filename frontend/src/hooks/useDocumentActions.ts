@@ -13,6 +13,7 @@ import { getUploadFileError } from "../utils/upload-validation";
 import { saveFile } from "../utils/save-file";
 
 interface Options {
+  folderId?: string;
   workspace: Workspace | null;
   sessionSignal: AbortSignal;
   onUploaded: (document: Document) => void;
@@ -58,9 +59,7 @@ function emptyState(scope: Scope): ActionState {
 
 export function useDocumentActions(options: Options) {
   const workspaceId =
-    options.workspace?.kind === "personal" &&
-    options.workspace.my_role === "owner" &&
-    options.workspace.status !== "pending_deletion"
+    options.workspace && options.workspace.status !== "pending_deletion"
       ? options.workspace.id
       : null;
 
@@ -90,8 +89,6 @@ export function useDocumentActions(options: Options) {
       !context.scope.sessionSignal.aborted &&
       current.sessionSignal === context.scope.sessionSignal &&
       current.workspace?.id === context.scope.workspaceId &&
-      current.workspace.kind === "personal" &&
-      current.workspace.my_role === "owner" &&
       current.workspace.status !== "pending_deletion"
     );
   }, []);
@@ -224,7 +221,11 @@ export function useDocumentActions(options: Options) {
       const context = getContext();
       const workspace = latest.current.workspace;
 
-      if (!workspace || workspace.status !== "active") {
+      if (
+        !workspace ||
+        workspace.status !== "active" ||
+        workspace.my_role === "viewer"
+      ) {
         throw new Error("Загрузка в это пространство недоступна.");
       }
 
@@ -232,14 +233,14 @@ export function useDocumentActions(options: Options) {
       if (invalid) throw new Error(invalid);
 
       if (workspace.usage.document_count >= workspace.usage.document_limit) {
-        throw new Error("Достигнут лимит документов в личном пространстве.");
+        throw new Error("Достигнут лимит документов в пространстве.");
       }
 
       if (
         workspace.usage.storage_bytes + file.size >
         workspace.usage.storage_limit_bytes
       ) {
-        throw new Error("Недостаточно места в личном пространстве.");
+        throw new Error("Недостаточно места в пространстве.");
       }
 
       if (context.requests.has("upload")) {
@@ -256,6 +257,7 @@ export function useDocumentActions(options: Options) {
           workspace.id,
           file,
           controller.signal,
+          ...(latest.current.folderId ? [latest.current.folderId] : []),
         );
 
         if (!requestIsCurrent(context, "upload", controller)) {
@@ -303,10 +305,6 @@ export function useDocumentActions(options: Options) {
         return "Документ недоступен в этом пространстве.";
       }
 
-      if (document.format !== "txt") {
-        return "Поддерживаются только файлы TXT.";
-      }
-
       return null;
     },
     [],
@@ -327,6 +325,9 @@ export function useDocumentActions(options: Options) {
         documentProblem(context, document) ||
         (latest.current.workspace?.status !== "active"
           ? "Удаление в этом пространстве недоступно."
+          : null) ||
+        (latest.current.workspace?.my_role === "viewer"
+          ? "Удаление этого файла недоступно."
           : null) ||
         (!document.can_delete ? "Удаление этого файла недоступно." : null);
 

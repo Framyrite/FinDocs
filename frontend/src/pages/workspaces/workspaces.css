@@ -1,0 +1,114 @@
+.workspace-settings {
+  width: min(1120px, calc(100% - 48px));
+  margin: 28px auto;
+  color: var(--color-text, #123f53);
+}
+.workspace-settings h1 {
+  font-size: 28px;
+  margin-bottom: 24px;
+}
+.workspace-card {
+  background: white;
+  border: 1px solid #d5eaf2;
+  border-radius: 18px;
+  padding: 24px;
+  margin-bottom: 20px;
+  min-width: 0;
+}
+.workspace-card h2 {
+  margin: 0 0 16px;
+  font-size: 21px;
+  overflow-wrap: anywhere;
+}
+.workspace-card p,
+.workspace-dialog p {
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.workspace-card label,
+.workspace-dialog label {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 16px;
+}
+.workspace-card input,
+.workspace-card select,
+.workspace-dialog input,
+.workspace-dialog select {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #cde2eb;
+  border-radius: 9px;
+  padding: 11px;
+  font: inherit;
+  color: inherit;
+  background: white;
+}
+.workspace-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  margin-top: 16px;
+}
+.workspace-actions label {
+  margin-bottom: 0;
+}
+.workspace-actions input[type="number"] {
+  width: 110px;
+}
+.workspace-members {
+  padding: 0;
+  list-style: none;
+}
+.workspace-members li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 16px 0;
+  border-bottom: 1px solid #e1eef4;
+}
+.workspace-members li label {
+  margin: 0;
+}
+.workspace-member-name {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1;
+  min-width: 160px;
+  overflow-wrap: anywhere;
+}
+.workspace-member-name small {
+  color: #527b91;
+}
+.workspace-dialog {
+  width: min(560px, calc(100vw - 48px));
+  box-sizing: border-box;
+}
+.workspace-invite-result {
+  border: 1px solid #bddfe9;
+  background: #f3fbfd;
+  padding: 18px;
+  margin-top: 18px;
+  border-radius: 12px;
+}
+.workspace-card :focus-visible,
+.workspace-dialog :focus-visible {
+  outline: 2px solid #007b8e;
+  outline-offset: 3px;
+}
+@media (max-width: 700px) {
+  .workspace-settings {
+    width: calc(100% - 28px);
+  }
+  .workspace-card {
+    padding: 18px;
+  }
+  .workspace-members li {
+    align-items: start;
+  }
+}

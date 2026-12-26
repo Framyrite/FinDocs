@@ -154,7 +154,12 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
             );
 
             setStep({ kind: "form" });
-            navigate(libraryPath, { replace: true });
+            navigate(
+              readReturnTo(location.state) === "/invite"
+                ? "/invite"
+                : libraryPath,
+              { replace: true },
+            );
           }}
         />
 
@@ -167,7 +172,7 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
   // до получения recovery_code. После этого первым сработает блок выше.
   if (status === "authenticated" && session && !registering) {
     const target =
-      mode === "login"
+      mode === "login" || readReturnTo(location.state) === "/invite"
         ? getSafeReturnPath(
             readReturnTo(location.state),
             session.personal_workspace_id,

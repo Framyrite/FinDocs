@@ -1,3 +1,4 @@
+import { copyScope, sameScope } from "../utils/message-scope";
 import type {
   MessageListParams,
   MessagePage,
@@ -27,13 +28,7 @@ export const messagesApi = {
     const body = {
       client_message_id: data.client_message_id,
       question: data.question.trim(),
-      scope:
-        data.scope.type === "workspace"
-          ? { type: "workspace" as const }
-          : {
-              type: "documents" as const,
-              document_ids: [...data.scope.document_ids],
-            },
+      scope: copyScope(data.scope),
       use_history: data.use_history,
     };
 
@@ -56,20 +51,7 @@ export const messagesApi = {
         )
           return false;
 
-        const returned = value.user_message.scope;
-
-        if (body.scope.type === "workspace")
-          return returned.type === "workspace";
-
-        const expected = [...body.scope.document_ids].sort();
-
-        return (
-          returned.type === "documents" &&
-          returned.document_ids.length === body.scope.document_ids.length &&
-          [...returned.document_ids]
-            .sort()
-            .every((id, index) => id === expected[index])
-        );
+        return sameScope(body.scope, value.user_message.scope);
       },
     );
   },

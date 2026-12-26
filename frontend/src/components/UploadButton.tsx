@@ -217,14 +217,14 @@ export function UploadButton({
             </div>
 
             <p id={descriptionId} className="upload-description">
-              Выберите один или несколько файлов TXT. До 10 МиБ на каждый файл.
-              Повторный выбор добавляет файлы к списку.
+              Выберите один или несколько документов. Повторный выбор добавляет
+              файлы к списку.
             </p>
 
             <input
               ref={inputRef}
               type="file"
-              accept=".txt,text/plain"
+              accept=".txt,.pdf,.docx"
               multiple
               hidden
               disabled={isBusy}
@@ -249,7 +249,7 @@ export function UploadButton({
                   ? "Добавить файлы"
                   : "Выбрать файлы на компьютере"}
               </span>
-              <span>TXT · до 10 МиБ на файл</span>
+              <span>TXT до 10 МиБ · PDF до 50 МиБ · DOCX до 20 МиБ</span>
             </button>
 
             {items.length > 0 && (

@@ -139,3 +139,25 @@ it("не считает произвольный JSON 200 успешной см�
     }),
   ).rejects.toBeInstanceOf(ApiResponseError);
 });
+
+it("удаляет аккаунт с паролем и CSRF, принимает только 204", async () => {
+  fetchMock
+    .mockResolvedValueOnce(response(null, 204))
+    .mockResolvedValueOnce(response({}));
+  await accountApi.deleteMe("test password");
+  expect(fetchMock).toHaveBeenCalledWith(
+    "/api/v1/users/me",
+    expect.objectContaining({
+      method: "DELETE",
+      credentials: "same-origin",
+      body: JSON.stringify({ password: "test password" }),
+    }),
+  );
+  expect(
+    new Headers(fetchMock.mock.calls[0][1]?.headers).get("X-CSRF-Token"),
+  ).toBe("account-csrf");
+  await expect(accountApi.deleteMe("test password")).rejects.toBeInstanceOf(
+    ApiResponseError,
+  );
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});

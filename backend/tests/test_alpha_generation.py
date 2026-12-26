@@ -396,3 +396,24 @@ def test_bridge_supports_adapter_implementing_only_alpha_protocol(generation_req
     adapter = AlphaAdapterBridge(NewAdapter())
     prepared = adapter.prepare_generation(generation_request)
     assert adapter.generate_prepared(prepared).supported == "none"
+
+
+def test_ruble_sentence_period_does_not_change_amount_or_quote(generation_request):
+    text = "Размер резерва составляет 273 500 рублей. Срок — 17 мая 2028 года."
+    part = generation_request.fragments[0]
+    chunk = replace(part.chunk, content=text, start_char=0, end_char=len(text))
+    request = replace(generation_request, fragments=(replace(part, chunk=chunk),))
+
+    def sources(answer):
+        return build_alpha_sources(
+            request,
+            GenerationResult("full", answer, ("F1",)),
+            {chunk.run_id: text},
+            {chunk.document_id: "reserve.txt"},
+        )
+
+    assert not sources("273 501 рублей")
+    assert not sources("273 500 евро")
+    assert not sources("273 500 тысяч рублей")
+    assert sources("273 500 рублей")[0].quote == text
+    assert sources("273 500 рублей.")[0].quote == text

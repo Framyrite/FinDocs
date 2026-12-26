@@ -1,4 +1,10 @@
 import type {
+  Member,
+  MemberList,
+  Invitation,
+  InvitationList,
+  InvitationCreated,
+  InvitationPreview,
   AuthResponse,
   Document,
   DocumentPage,
@@ -417,5 +423,73 @@ export function isMessageExchange(value: unknown): value is MessageExchange {
     value.assistant_message.id !== value.user_message.id &&
     value.assistant_message.reply_to_id === value.user_message.id &&
     value.assistant_message.seq === value.user_message.seq + 1
+  );
+}
+
+function isUserRef(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isNonEmptyString(value.id) &&
+    typeof value.display_name === "string" &&
+    typeof value.deleted === "boolean"
+  );
+}
+function isInvitedRole(value: unknown): boolean {
+  return value === "viewer" || value === "editor";
+}
+export function isMember(value: unknown): value is Member {
+  return (
+    isRecord(value) &&
+    isUserRef(value.user) &&
+    typeof value.email === "string" &&
+    (value.role === "owner" || isInvitedRole(value.role)) &&
+    typeof value.joined_at === "string"
+  );
+}
+export function isMemberList(value: unknown): value is MemberList {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.items) &&
+    value.items.length <= 200 &&
+    value.items.every(isMember)
+  );
+}
+export function isInvitation(value: unknown): value is Invitation {
+  return (
+    isRecord(value) &&
+    isNonEmptyString(value.id) &&
+    isInvitedRole(value.role) &&
+    (value.status === "pending" ||
+      value.status === "accepted" ||
+      value.status === "revoked" ||
+      value.status === "expired") &&
+    (value.invited_by === null || isUserRef(value.invited_by)) &&
+    typeof value.created_at === "string" &&
+    typeof value.expires_at === "string"
+  );
+}
+export function isInvitationList(value: unknown): value is InvitationList {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.items) &&
+    value.items.length <= 50 &&
+    value.items.every(isInvitation)
+  );
+}
+export function isInvitationCreated(
+  value: unknown,
+): value is InvitationCreated {
+  return (
+    isRecord(value) && isNonEmptyString(value.invite_url) && isInvitation(value)
+  );
+}
+export function isInvitationPreview(
+  value: unknown,
+): value is InvitationPreview {
+  return (
+    isRecord(value) &&
+    typeof value.workspace_name === "string" &&
+    isInvitedRole(value.role) &&
+    typeof value.expires_at === "string"
   );
 }
