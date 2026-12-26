@@ -1,9 +1,13 @@
 # FinDocs — Current Project Status
 
-Дата актуализации: 2026-12-24.
+Дата актуализации: 2026-12-26.
 
 Репозиторий: Framyrite/FinDocs.
 Основная ветка: main.
+
+### A9 · 26.12.2026
+
+В [PR #40](https://github.com/Framyrite/FinDocs/pull/40) добавлен перевод документа без оригинала в `error/original_missing` через `verify-storage --repair`. Совместная проверка восстановления и независимое учение G7 остаются открыты.
 
 ### Прикладной backend Gamma · 24.12.2026
 

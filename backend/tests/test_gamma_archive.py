@@ -70,13 +70,15 @@ def test_storage_check_read_only(tmp_path):
     factory = MagicMock()
     u = factory.begin_service.return_value.__enter__.return_value
     u.recovery.storage_refs.return_value = [
-        StorageRef(uuid4(), None, "original", "ws/x", 3, "0" * 64)
+        StorageRef(uuid4(), None, "original", "ws/x", 3, "0" * 64, 1)
     ]
     assert verify(factory, tmp_path)["errors"] == ["original_missing"]
     (tmp_path / "ws").mkdir()
     file = tmp_path / "ws/x"
     file.write_bytes(b"abc")
     assert verify(factory, tmp_path)["errors"] == ["original_corrupt"]
+    assert verify(factory, tmp_path, repair=True)["errors"] == ["original_corrupt"]
+    u.recovery.mark_original_missing.assert_not_called()
     assert file.read_bytes() == b"abc"
     u.commit.assert_not_called()
 
@@ -116,15 +118,18 @@ def test_repair_never_reprocesses_missing_original(tmp_path):
     u = factory.begin_service.return_value.__enter__.return_value
     doc = uuid4()
     u.recovery.storage_refs.return_value = [
-        StorageRef(doc, None, "original", "ws/x", 3, "0" * 64),
-        StorageRef(doc, uuid4(), "extracted_text", "ws/y", 3, "0" * 64),
+        StorageRef(doc, None, "original", "ws/x", 3, "0" * 64, 1),
+        StorageRef(doc, uuid4(), "extracted_text", "ws/y", 3, "0" * 64, 1),
     ]
     assert verify(factory, tmp_path, repair=True)["errors"] == [
         "original_missing",
         "extracted_text_missing",
     ]
     u.documents.request_reprocess.assert_not_called()
-    u.commit.assert_not_called()
+    u.recovery.mark_original_missing.assert_called_once_with(
+        u.recovery.storage_refs.return_value[0]
+    )
+    u.commit.assert_called_once()
 
 
 def test_export_failure_does_not_ack_pending(tmp_path, monkeypatch):

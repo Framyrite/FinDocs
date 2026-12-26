@@ -220,6 +220,15 @@ class WorkspaceKey:
     workspace_id: UUID
 
 
+def _missing(path):
+    # Permission and I/O errors must never trigger a database repair.
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
 def verify(factory, root, *, repair=False):
     if not root.is_dir() or root.is_symlink():
         raise ValueError("invalid blob root")
@@ -227,20 +236,34 @@ def verify(factory, root, *, repair=False):
         refs = list(u.recovery.storage_refs())
     errors = []
     originals = set()
+    missing_originals = []
     missing = []
     for ref in refs:
         path = root / ref.key
         if not path.resolve().is_relative_to(root.resolve()) or path.is_symlink():
             raise ValueError("unsafe blob path")
-        if not path.is_file():
+        if _missing(path):
             errors.append(ref.kind + "_missing")
-            if ref.kind == "extracted_text":
+            if ref.kind == "original":
+                missing_originals.append(ref)
+            else:
                 missing.append(ref)
-        elif path.stat().st_size != ref.size_bytes or sha256(path) != ref.sha256:
+        elif (
+            not path.is_file()
+            or path.stat().st_size != ref.size_bytes
+            or sha256(path) != ref.sha256
+        ):
             errors.append(ref.kind + "_corrupt")
         elif ref.kind == "original":
             originals.add(ref.document_id)
     if repair:
+        for ref in missing_originals:
+            with factory.begin_service() as u:
+                if u.recovery.mark_original_missing(ref):
+                    # Roll back if the file reappeared while waiting for the document lock.
+                    path = root / ref.key
+                    if _missing(path):
+                        u.commit()
         for ref in missing:
             if ref.document_id not in originals:
                 continue

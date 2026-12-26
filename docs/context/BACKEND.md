@@ -1,9 +1,13 @@
 # FinDocs — Backend Context
 
-Дата актуализации: 2026-12-24.
+Дата актуализации: 2026-12-26.
 
 Репозиторий: Framyrite/FinDocs.
 Основная ветка: main.
+
+### A9 · 26.12.2026
+
+В [PR #40](https://github.com/Framyrite/FinDocs/pull/40) режим `--repair` сохраняет внутренний код `original_missing`. В API v1 он отображается как `processing_failed`. Пока оригинал отсутствует, проверка продолжает возвращать ошибку.
 
 ### Прикладной backend Gamma · 24.12.2026
 
