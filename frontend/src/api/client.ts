@@ -329,3 +329,50 @@ export async function requestFile(
 
   return { blob, filename };
 }
+
+// Интервал PDF.js полуоткрытый, а HTTP Range включает последний байт.
+export async function requestPdfRange(
+  workspaceId: string,
+  documentId: string,
+  begin: number,
+  end: number,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted();
+  const response = await requestResponse(
+    `/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(documentId)}/original`,
+    { signal, headers: { Range: `bytes=${begin}-${end - 1}` } },
+  );
+  signal.throwIfAborted();
+  const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(
+    response.headers.get("Content-Range") ?? "",
+  );
+  const size = Number(range?.[3]);
+  const stop = Math.min(end, size);
+  if (
+    response.status !== 206 ||
+    response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !==
+      "application/octet-stream" ||
+    !range ||
+    !Number.isSafeInteger(size) ||
+    size > 50 * 1024 * 1024 ||
+    stop <= begin ||
+    Number(range[1]) !== begin ||
+    Number(range[2]) !== stop - 1
+  ) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new ApiResponseError(response.status);
+  }
+
+  let bytes: Uint8Array;
+  try {
+    bytes = new Uint8Array(await response.arrayBuffer());
+  } catch (error) {
+    if (isAbortError(error)) throw error;
+    throw new ApiNetworkError(error);
+  }
+  signal.throwIfAborted();
+  if (bytes.length !== stop - begin)
+    throw new ApiResponseError(response.status);
+  return { size, bytes };
+}
