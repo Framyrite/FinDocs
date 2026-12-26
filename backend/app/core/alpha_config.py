@@ -23,10 +23,17 @@ class AlphaSettings(Settings):
     argon2_max_concurrency: int = Field(default=2, ge=1)
     registration_mode: Literal["open", "closed"] = "open"
     workspace_delete_days: int = Field(default=7, ge=1)
+    metrics_port: int = Field(default=0, ge=0, le=65535)
     max_users: int = Field(default=50, ge=1)
     max_storage_bytes: int = Field(default=1024**3, ge=1)
     llm_max_concurrency: int = Field(default=1, ge=1)
     chat_history_turns: int = Field(default=2, ge=0, le=2)
+    retriever: Literal["lexical", "fts", "vector", "hybrid"] = "lexical"
+    search_diagnostics: bool = False
+    embedding_provider: Literal["sentence_transformers", "mock"] = "sentence_transformers"
+    embedding_dir: Path = BACKEND_DIR / "models" / "gamma"
+    embedding_concurrency: int = Field(default=1, ge=1, le=8)
+    embeddings_required: bool = False
 
     @field_validator("allowed_origins")
     @classmethod
@@ -57,6 +64,8 @@ class AlphaSettings(Settings):
 
     @model_validator(mode="after")
     def validate_environment(self) -> "AlphaSettings":
+        if self.env == "stand" and self.embedding_provider == "mock":
+            raise ValueError("MockEmbedding доступен только в dev/test.")
         if self.max_txt_size_mb != 10:
             raise ValueError("Alpha поддерживает только FINDOCS_MAX_TXT_SIZE_MB=10.")
         if self.auth_mode == "legacy_single_user" and self.trusted_proxies:

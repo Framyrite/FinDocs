@@ -132,6 +132,7 @@ class MessageView:
     redacted: bool = False
     error_code: str | None = None
     sources: tuple[SourceView, ...] = ()
+    meta: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)

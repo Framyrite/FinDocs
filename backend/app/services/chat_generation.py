@@ -1,11 +1,15 @@
 """Application service for an Alpha chat generation."""
 
 import asyncio
-from dataclasses import dataclass, replace
+from collections import Counter
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from uuid import UUID
 
 from anyio.to_thread import run_sync
+from sqlalchemy.exc import OperationalError
 
+from app import metrics
 from app.chat.alpha_requests import (
     Scope,
     ScopeInputError,
@@ -25,7 +29,7 @@ from app.domain.chats import (
     StoredExchange,
     WorkspaceScope,
 )
-from app.domain.exceptions import NotFound, StorageUnavailable
+from app.domain.exceptions import ConflictError, NotFound, StorageUnavailable
 from app.llm.errors import LLMTimeout, LLMUnavailable
 from app.llm.generation import (
     AlphaLLMAdapter,
@@ -34,7 +38,9 @@ from app.llm.generation import (
     HistoryTurn,
     bounded_fragments,
 )
-from app.retrieval.lexical import rank_texts
+from app.retrieval.gamma import pinned_profile
+from app.retrieval.gamma import retrieve as run_search
+from app.retrieval.lexical import TOP_K
 from app.services.errors import ServiceError
 from app.services.workspace_access import require_workspace
 
@@ -67,8 +73,47 @@ def select_recent_history(candidates, allowed):
     return history
 
 
+class GenerationLimit:
+    """One event loop per API process. No user can fill the shared wait queue."""
+
+    def __init__(self, concurrency):
+        self.capacity = concurrency
+        self.shared = asyncio.Semaphore(concurrency)
+        self.active = Counter()
+
+    @asynccontextmanager
+    async def slot(self, user):
+        if self.active[user] >= self.capacity:
+            raise ServiceError("too_many_requests", "Уже выполняется генерация.", retry_after=5)
+        self.active[user] += 1
+        try:
+            try:
+                await asyncio.wait_for(self.shared.acquire(), timeout=5)
+            except TimeoutError as exc:
+                raise ServiceError(
+                    "too_many_requests", "Очередь генерации занята.", retry_after=5
+                ) from exc
+            try:
+                yield
+            finally:
+                self.shared.release()
+        finally:
+            self.active[user] -= 1
+            if not self.active[user]:
+                del self.active[user]
+
+
 async def ask_question(
-    factory, storage, llm: AlphaLLMAdapter, semaphore, command: AskCommand, history_turns: int
+    factory,
+    storage,
+    llm: AlphaLLMAdapter,
+    semaphore: GenerationLimit,
+    command: AskCommand,
+    history_turns: int,
+    *,
+    providers=None,
+    mode="lexical",
+    check_session=None,
 ) -> AskResult:
     user, workspace_id, chat_id = command.user_id, command.workspace_id, command.chat_id
     try:
@@ -144,12 +189,12 @@ async def ask_question(
     if replay is not None:
         return replay
 
-    def generate():
+    def retrieve():
         allowed = {row.document_id: row for row in resolved.documents}
         history = []
         with factory.begin(user) as uow:
             ctx = require_workspace(uow, user, workspace_id)
-            chunks = uow.processing.chunks_for_scope(ctx, resolved)
+            spec = pinned_profile(uow, resolved, mode)
             if command.use_history and history_turns:
                 candidates = uow.chats.history_candidates(uow, ctx, chat_id, ticket.seq)
                 history = select_recent_history(candidates, allowed.keys())[:history_turns]
@@ -157,18 +202,27 @@ async def ask_question(
         expanded = bool(history and should_expand_search(query))
         if expanded:
             query += " " + history[0][0].question
-        chunks = sorted(chunks, key=lambda row: (row.document_id, row.position))
-        ranked = [
-            replace(chunks[match.index], score=match.coverage)
-            for match in rank_texts(
-                query,
-                (chunk.content for chunk in chunks),
-                kinds=(chunk.anchor.kind for chunk in chunks),
-                pages=(chunk.anchor.page for chunk in chunks),
-                positions=(chunk.position for chunk in chunks),
-                single_document=len(resolved.documents) == 1,
-            )
-        ]
+        result, meta = run_search(factory, user, providers, resolved, query, mode, spec, TOP_K)
+        return result.chunks, history, expanded, allowed, query, meta
+
+    def generate():
+        with metrics.observe(metrics.retrieval):
+            try:
+                ranked, history, expanded, allowed, query, meta = retrieve()
+            except ConflictError as exc:
+                if exc.code == "context_changed":
+                    raise ServiceError(
+                        "context_changed", "Документы контекста изменились.", details=details
+                    ) from exc
+                raise
+            except ServiceError as exc:
+                if exc.code == "service_unavailable":
+                    exc.details = details
+                raise
+            except (StorageUnavailable, OperationalError) as exc:
+                raise ServiceError(
+                    "service_unavailable", "Поиск недоступен.", details=details
+                ) from exc
         if not ranked:
             searched = history_dependencies(history, (), used_for_search=expanded)
             return GenerationOutput(
@@ -176,7 +230,7 @@ async def ask_question(
                 "Недостаточно информации.",
                 tuple(allowed[did] for did in sorted(searched)),
                 (),
-                {},
+                meta,
             )
         fragments = tuple(
             ContextFragment(f"F{i}", row, allowed[row.document_id].filename)
@@ -189,7 +243,8 @@ async def ask_question(
         )
         prompt = llm.prepare_generation(prompt)
         fragments = prompt.fragments
-        result = llm.generate_prepared(prompt)
+        with metrics.observe(metrics.generation):
+            result = llm.generate_prepared(prompt)
         extracted = {}
         used_history = history_dependencies(
             history,
@@ -227,6 +282,8 @@ async def ask_question(
             extracted,
             {item.document_id: item.filename for item in allowed.values()},
         )
+        if not citations and result.supported == "full":
+            metrics.increment(metrics.inconsistent)
         chunks_by_id = {frag.chunk.chunk_id: frag.chunk for frag in fragments}
         sources = tuple(
             NewSource(
@@ -241,7 +298,7 @@ async def ask_question(
                 row.start_char,
                 row.end_char,
                 chunks_by_id[row.chunk_id].anchor,
-                "lexical",
+                meta["retriever"],
                 chunks_by_id[row.chunk_id].score,
             )
             for row in citations
@@ -251,7 +308,7 @@ async def ask_question(
             result.answer if sources else "Недостаточно информации.",
             tuple(allowed[did] for did in sorted(context)),
             sources,
-            {},
+            meta,
         )
 
     details = {"assistant_message_id": str(ticket.assistant_message_id)}
@@ -297,25 +354,24 @@ async def ask_question(
             )
 
     try:
-        try:
-            await asyncio.wait_for(semaphore.acquire(), timeout=5)
-        except TimeoutError as exc:
-            raise ServiceError(
-                "too_many_requests",
-                "Очередь генерации занята.",
-                retry_after=5,
-            ) from exc
-        try:
+        async with semaphore.slot(user):
             output = await run_sync(generate)
-        finally:
-            semaphore.release()
+            if check_session is not None:
+                await check_session()
     except LLMUnavailable as exc:
         code = "llm_timeout" if isinstance(exc, LLMTimeout) else "llm_unavailable"
         result = await run_sync(finish, None, code)
         if result is None:
             raise model_error(code) from exc
-    except Exception:
-        result = await run_sync(finish, None, "generation_interrupted")
+    except Exception as exc:
+        code = (
+            "context_changed"
+            if isinstance(exc, ServiceError) and exc.code == "context_changed"
+            else "generation_interrupted"
+            if isinstance(exc, ServiceError) and exc.code == "too_many_requests"
+            else "internal_error"
+        )
+        result = await run_sync(finish, None, code)
         if result is None:
             raise
     else:

@@ -1,9 +1,17 @@
 # FinDocs — Backend Context
 
-Дата актуализации: 2026-12-20.
+Дата актуализации: 2026-12-26.
 
 Репозиторий: Framyrite/FinDocs.
 Основная ветка: main.
+
+### A9 · 26.12.2026
+
+В [PR #40](https://github.com/Framyrite/FinDocs/pull/40) режим `--repair` сохраняет внутренний код `original_missing`. В API v1 он отображается как `processing_failed`. Пока оригинал отсутствует, проверка продолжает возвращать ошибку.
+
+### Прикладной backend Gamma · 24.12.2026
+
+После [PR #36](https://github.com/Framyrite/FinDocs/pull/36) в main схема 0016. На её основе в отдельной ветке `feat/mvp2-gamma-rag` добавлены локальные провайдеры, метрики, worker и поиск по A8, CLI, журнал и восстановление A9. См. [коммиты и запуск](../../qa/reports/gamma-backend.md) и [runbook](../../deploy/backup/README.md). Для перехода original_missing → error требуется отдельная операция слоя БД. M14 ожидает Q2. M15 ограничен инвентаризацией.
 
 ### Проверка PR #36 · 20.12.2026
 

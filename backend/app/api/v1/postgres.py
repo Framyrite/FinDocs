@@ -65,6 +65,7 @@ WORKSPACE_ACTIONS = {
     "listMessages": "chat.own",
     "getSource": "chat.own",
     "askQuestion": "chat.ask",
+    "searchDiagnostics": "search.diagnostics",
 }
 
 
@@ -131,8 +132,12 @@ def workspace_route(factory, upload_preflight=None):
 
 
 def document_view(record: DocumentRecord, ctx: AccessContext) -> dict:
-    # Older reaper versions persisted the internal lease error on documents.
-    error_code = "processing_failed" if record.error_code == "lease_expired" else record.error_code
+    # Recovery and lease diagnostics stay internal.
+    error_code = (
+        "processing_failed"
+        if record.error_code in ("lease_expired", "original_missing")
+        else record.error_code
+    )
     return {
         "id": record.id,
         "workspace_id": record.workspace_id,

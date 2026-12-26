@@ -1,9 +1,13 @@
 # FinDocs — QA Context
 
-Дата актуализации: 2026-12-20.
+Дата актуализации: 2026-12-24.
 
 Репозиторий: Framyrite/FinDocs.
 Основная ветка: main.
+
+### Прикладной backend Gamma · 24.12.2026
+
+[PR #36](https://github.com/Framyrite/FinDocs/pull/36) вошёл в main. В локальной ветке `feat/mvp2-gamma-rag` выполнены [авторские проверки Gamma](../../qa/reports/gamma-backend.md), [замеры с mock LLM](../../qa/reports/gamma-performance-baseline.md) и [локальное восстановление](../../qa/reports/gamma-backup-restore.md). Независимые Q2, G7, проверка сервера с Qwen и приёмка F4 остаются открытыми. Release gate Beta сохранён.
 
 ### Проверка PR #36 · 20.12.2026
 

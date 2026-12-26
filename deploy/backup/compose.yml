@@ -1,0 +1,52 @@
+# Overlay for compose.stand.yml. The archive is an independent private mount.
+x-tool: &tool
+  image: findocs-stand-backup
+  build:
+    context: .
+    dockerfile: deploy/backup/Dockerfile
+  profiles: [backup]
+  networks: [private]
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  depends_on:
+    db: {condition: service_healthy}
+  environment: &common
+    PGPASSFILE: /run/private/pgpass
+    FINDOCS_WORKER_DATABASE_URL: postgresql+psycopg://findocs_worker@db/findocs
+    FINDOCS_ARCHIVE_DIR: /archive/journal
+    FINDOCS_ARCHIVE_KEY_FILE: /run/private/archive.key
+    FINDOCS_METRICS_PORT: "9103"
+
+services:
+  backup:
+    <<: *tool
+    command: [backup]
+    environment:
+      <<: *common
+      FINDOCS_APP_VERSION: ${FINDOCS_APP_VERSION:-}
+      FINDOCS_BLOB_DIR: /var/lib/findocs/blobs
+      RESTIC_REPOSITORY: /archive/restic
+      RESTIC_PASSWORD_FILE: /run/private/restic.password
+      RESTIC_CACHE_DIR: /tmp/cache
+    volumes:
+      - blobs:/var/lib/findocs/blobs:ro
+      - type: bind
+        source: ${FINDOCS_ARCHIVE_MOUNT:?Set private archive mount}
+        target: /archive
+        bind: {create_host_path: false}
+      - ./.stand-secrets/backup.pgpass:/run/private/pgpass:ro
+      - ./.stand-secrets/archive.key:/run/private/archive.key:ro
+      - ./.stand-secrets/restic.password:/run/private/restic.password:ro
+  journal:
+    <<: *tool
+    command: [export-deletions, --from-db, --watch]
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: ${FINDOCS_ARCHIVE_MOUNT:?Set private archive mount}/journal
+        target: /archive/journal
+        bind: {create_host_path: false}
+      - ./.stand-secrets/journal.pgpass:/run/private/pgpass:ro
+      - ./.stand-secrets/archive.key:/run/private/archive.key:ro
